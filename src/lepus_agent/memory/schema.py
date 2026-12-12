@@ -1,0 +1,58 @@
+"""Versioned additions to the original Lepus session database."""
+
+import sqlite3
+
+_V1 = (
+    "ALTER TABLE turns ADD COLUMN turn_id TEXT",
+    "ALTER TABLE turns ADD COLUMN workspace TEXT",
+    "CREATE UNIQUE INDEX turns_by_run ON turns(turn_id)",
+    """CREATE TABLE memories (
+        id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL,
+        version INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0
+    )""",
+    "CREATE INDEX memories_by_workspace ON memories(workspace, archived)",
+    """CREATE TABLE memory_versions (
+        id INTEGER PRIMARY KEY, memory_id TEXT NOT NULL REFERENCES memories ON DELETE CASCADE,
+        version INTEGER NOT NULL, content TEXT NOT NULL, aliases TEXT NOT NULL,
+        recorded_at REAL NOT NULL, occurred_at REAL, valid_from REAL NOT NULL,
+        valid_until REAL, closed_by TEXT, UNIQUE(memory_id, version)
+    )""",
+    """CREATE VIRTUAL TABLE memory_fts USING fts5(terms, aliases, tokenize='unicode61')""",
+    """CREATE TABLE memory_aliases (
+        alias TEXT NOT NULL, version_id INTEGER NOT NULL REFERENCES memory_versions ON DELETE CASCADE,
+        PRIMARY KEY(alias, version_id)
+    )""",
+    "CREATE INDEX aliases_by_version ON memory_aliases(version_id)",
+    """CREATE TRIGGER memory_remove_index AFTER DELETE ON memory_versions
+       BEGIN DELETE FROM memory_fts WHERE rowid=old.id; END""",
+    """CREATE TABLE memory_sources (
+        version_id INTEGER NOT NULL REFERENCES memory_versions ON DELETE CASCADE,
+        turn_id TEXT NOT NULL, operation_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        PRIMARY KEY(turn_id, operation_id)
+    )""",
+    """CREATE TABLE memory_edges (
+        src INTEGER NOT NULL REFERENCES memory_versions ON DELETE CASCADE,
+        dst INTEGER NOT NULL REFERENCES memory_versions ON DELETE CASCADE,
+        relation TEXT NOT NULL, weight REAL NOT NULL CHECK(weight > 0 AND weight <= 1),
+        PRIMARY KEY(src, dst, relation), CHECK(src != dst)
+    )""",
+    "CREATE INDEX memory_incoming ON memory_edges(dst)",
+    """CREATE TABLE memory_forgotten (
+        turn_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+        PRIMARY KEY(turn_id,operation_id)
+    )""",
+)
+
+
+def migrate(db: sqlite3.Connection) -> None:
+    db.execute("PRAGMA foreign_keys=ON")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > 1:
+        raise ValueError("记忆库版本较新，请先升级 Lepus")
+    if version == 0:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                for statement in _V1:
+                    db.execute(statement)
+                db.execute("PRAGMA user_version=1")

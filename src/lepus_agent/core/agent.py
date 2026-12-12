@@ -30,7 +30,7 @@ async def run_agent(
     """Run one turn against a profile and commit its messages on success."""
     if session_id is None:
         session_id = uuid4().hex
-    with open_session(home, session_id) as session:
+    with open_session(home, session_id, workspace) as session:
 
         def publish(event: RunEvent, messages: Sequence[Message] | None = None) -> None:
             session.record_event(event, messages)

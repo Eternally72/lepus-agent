@@ -95,12 +95,12 @@ class Conversation:
         return self.settings.model if self.settings else "尚未配置模型"
 
     def sessions(self) -> list[SessionSummary]:
-        return list_sessions(self.home)
+        return list_sessions(self.home, Path.cwd())
 
     def select(self, session_id: str | None = None) -> None:
         if session_id is not None and not session_id.strip():
             raise ValueError("会话名称不能为空")
-        messages = read_history(self.home, session_id) if session_id else []
+        messages = read_history(self.home, session_id, Path.cwd()) if session_id else []
         self.session_id = session_id or uuid4().hex
         self.history: list[tuple[str, str]] = []
         self.events.clear()
@@ -126,7 +126,7 @@ class Conversation:
         ]
         calls = {}
         entries = []
-        for message in read_history(self.home, self.session_id):
+        for message in read_history(self.home, self.session_id, Path.cwd()):
             if isinstance(message, AssistantMessage):
                 calls = {call.id: call for call in message.tool_calls}
             elif isinstance(message, ToolResult) and message.tool_call_id in calls:

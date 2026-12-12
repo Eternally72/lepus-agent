@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from filelock import FileLock, Timeout
 
 from lepus_agent.events import RunEvent
+from lepus_agent.memory.schema import migrate
 from lepus_agent.provider.base import AssistantMessage, Message, TextMessage
 from lepus_agent.tools.base import ToolCall, ToolResult
 
@@ -36,36 +37,57 @@ def _reader(home: Path) -> Iterator[sqlite3.Connection | None]:
         yield db if exists else None
 
 
-def list_sessions(home: Path) -> list[SessionSummary]:
+def _scope(db: sqlite3.Connection, workspace: Path | None) -> tuple[str, tuple]:
+    # Read-only clients can open a pre-migration database before the first turn.
+    if (
+        workspace is None
+        or not db.execute(
+            "SELECT 1 FROM pragma_table_info('turns') WHERE name='workspace'"
+        ).fetchone()
+    ):
+        return "", ()
+    return " AND (workspace IS NULL OR workspace=?)", (str(workspace.resolve()),)
+
+
+def list_sessions(home: Path, workspace: Path | None = None) -> list[SessionSummary]:
     """List completed conversations, newest first, without creating a profile."""
     with _reader(home) as db:
         if db is None:
             return []
-        rows = db.execute("""
+        scope, params = _scope(db, workspace)
+        rows = db.execute(
+            f"""
             SELECT s.session_id, substr(json_extract(t.messages, '$[0].content'), 1, 80), s.turns
             FROM (
                 SELECT session_id, MIN(id) AS first_id, MAX(id) AS last_id, COUNT(*) AS turns
-                FROM turns GROUP BY session_id
+                FROM turns WHERE 1 {scope} GROUP BY session_id
             ) AS s JOIN turns AS t ON t.id = s.first_id
             ORDER BY s.last_id DESC
-        """)
+        """,
+            params,
+        )
         return [
             SessionSummary(sid, " ".join((title or "").split()), count)
             for sid, title, count in rows
         ]
 
 
-def _load(db: sqlite3.Connection, session_id: str) -> list[Message]:
+def _load(
+    db: sqlite3.Connection, session_id: str, workspace: Path | None
+) -> list[Message]:
+    scope, params = _scope(db, workspace)
     rows = db.execute(
-        "SELECT messages FROM turns WHERE session_id = ? ORDER BY id DESC LIMIT ?",
-        (session_id, REPLAY_TURNS),
+        f"SELECT messages FROM turns WHERE session_id = ? {scope} ORDER BY id DESC LIMIT ?",
+        (session_id, *params, REPLAY_TURNS),
     ).fetchall()
     return [_decode(item) for (turn,) in reversed(rows) for item in json.loads(turn)]
 
 
-def read_history(home: Path, session_id: str) -> list[Message]:
+def read_history(
+    home: Path, session_id: str, workspace: Path | None = None
+) -> list[Message]:
     with _reader(home) as db:
-        return _load(db, session_id) if db is not None else []
+        return _load(db, session_id, workspace) if db is not None else []
 
 
 def _encode(message: Message) -> dict:
@@ -89,9 +111,12 @@ def _decode(row: dict) -> Message:
 
 
 class SessionHistory:
-    def __init__(self, db: sqlite3.Connection, session_id: str):
+    def __init__(
+        self, db: sqlite3.Connection, session_id: str, workspace: Path | None = None
+    ):
         self.db = db
         self.session_id = session_id
+        self.workspace = workspace.resolve() if workspace else None
         db.execute("""
             CREATE TABLE IF NOT EXISTS turns (
                 id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, messages TEXT NOT NULL
@@ -110,17 +135,25 @@ class SessionHistory:
         db.execute(
             "CREATE INDEX IF NOT EXISTS events_by_session ON run_events(session_id, id)"
         )
+        migrate(db)
 
     def load(self) -> list[Message]:
-        return _load(self.db, self.session_id)
+        return _load(self.db, self.session_id, self.workspace)
 
-    def _insert_turn(self, messages: Sequence[Message]) -> None:
+    def _insert_turn(
+        self, messages: Sequence[Message], turn_id: str | None = None
+    ) -> None:
         payload = json.dumps(
             [_encode(message) for message in messages], ensure_ascii=False
         )
         self.db.execute(
-            "INSERT INTO turns(session_id, messages) VALUES (?, ?)",
-            (self.session_id, payload),
+            "INSERT INTO turns(session_id, messages, turn_id, workspace) VALUES (?, ?, ?, ?)",
+            (
+                self.session_id,
+                payload,
+                turn_id,
+                str(self.workspace) if self.workspace else None,
+            ),
         )
 
     def append_turn(self, messages: Sequence[Message]) -> None:
@@ -132,7 +165,7 @@ class SessionHistory:
     ) -> None:
         with self.db:
             if completed_turn is not None:
-                self._insert_turn(completed_turn)
+                self._insert_turn(completed_turn, event.turn_id)
             self.db.execute(
                 """
                 INSERT INTO run_events(session_id, turn_id, kind, timestamp, step, tool_name, tool_call_id, detail)
@@ -143,7 +176,9 @@ class SessionHistory:
 
 
 @contextmanager
-def open_session(home: Path, session_id: str) -> Iterator[SessionHistory]:
+def open_session(
+    home: Path, session_id: str, workspace: Path | None = None
+) -> Iterator[SessionHistory]:
     if not session_id.strip():
         raise ValueError("会话名称不能为空")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -156,6 +191,6 @@ def open_session(home: Path, session_id: str) -> Iterator[SessionHistory]:
         raise ValueError("该会话正在运行，请在完成后续聊") from exc
     try:
         with closing(sqlite3.connect(home / "state.db")) as db:
-            yield SessionHistory(db, session_id)
+            yield SessionHistory(db, session_id, workspace)
     finally:
         lock.release()
