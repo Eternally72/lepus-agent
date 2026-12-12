@@ -17,6 +17,7 @@ from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
 from lepus_agent.memory.summary import load_digest
+from lepus_agent.memory.topics import describe_topics, topics
 
 
 def parser() -> argparse.ArgumentParser:
@@ -27,6 +28,8 @@ def parser() -> argparse.ArgumentParser:
     commands = app.add_subparsers(dest="command", required=True)
     summary = commands.add_parser("summary", help="查看已压缩的会话摘要")
     summary.add_argument("session")
+    topic = commands.add_parser("topics", help="浏览项目和全局 L1 主题及来源")
+    topic.add_argument("label", nargs="?")
     commands.add_parser("candidates", help="查看待审核候选及原话")
     for name, description in (
         ("approve", "批准候选并写入当前项目"),
@@ -91,7 +94,9 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _content_options(cmd: argparse.ArgumentParser) -> None:
-    cmd.add_argument("--alias", action="append", help="显式实体别名，可重复")
+    cmd.add_argument(
+        "--alias", "--topic", action="append", help="实体别名或主题标签，可重复"
+    )
     cmd.add_argument("--until", type=timestamp, help="有效期结束时间，不含")
 
 
@@ -104,6 +109,8 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
         )
     if policy.read == "off" and cmd != "add":
         raise ValueError("已关闭长期记忆读取")
+    if cmd == "topics":
+        return describe_topics(topics(store, args.label))
     if cmd == "candidates":
         return (
             "\n\n".join(

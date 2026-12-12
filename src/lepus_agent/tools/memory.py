@@ -1,8 +1,9 @@
 from typing import TYPE_CHECKING
 
 from lepus_agent.memory.display import describe, describe_recall, timestamp
-from lepus_agent.memory.retrieval import Recall, recall
+from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import KINDS, RELATIONS
+from lepus_agent.memory.topics import describe_topics, topics
 
 from .base import Permission, Tool, ToolDefinition
 
@@ -51,6 +52,10 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             or (at is not None and history)
         ):
             raise ValueError("提供检索词，history 与 at 不能同时指定")
+        if query.startswith("topic:"):
+            if history or at is not None:
+                raise ValueError("主题仅支持当前有效记忆")
+            return describe_topics(topics(store, query.removeprefix("topic:")))
         if query in ("USER.md", "MEMORY.md"):
             return (
                 engine.notes.read(
@@ -70,7 +75,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             Tool(
                 ToolDefinition(
                     "memory_search",
-                    "查关键词、ID 或 USER.md、MEMORY.md。history 含旧记录，at 查指定 ISO 时间。",
+                    "查关键词、ID、topic:主题名、USER.md 或 MEMORY.md。history 含旧记录，at 查 ISO 时间。",
                     {
                         "type": "object",
                         "properties": {
@@ -119,7 +124,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 raise ValueError("修改需要开启读取并指定 ID 和版本")
             if action == "forget":
                 store.forget(memory_id, version)
-                engine.snapshot = Recall(())
+                engine.invalidate()
                 return "已删除该结构化记忆及历史版本。原始会话和手写文件仍保留。"
             if action not in ("update", "correct"):
                 raise ValueError("未知写入操作")
@@ -132,7 +137,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 valid_until=timestamp(valid_until),
                 operation=call_id,
             )
-            engine.snapshot = Recall(())
+            engine.invalidate()
         return f"已保存项目记忆 {item.id} v{item.version}"
 
     if policy.write == "explicit":
