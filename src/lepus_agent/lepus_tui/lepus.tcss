@@ -120,6 +120,8 @@ ModalScreen {
     background: #443a68;
 }
 .title { color: $lepus-mint; text-style: bold; margin-bottom: 1; }
+.tabs { color: $lepus-iris; margin-bottom: 1; }
+Screen.compact .tabs { margin-bottom: 0; }
 .hint { color: $lepus-dim; margin-top: 1; }
 .empty { height: 1fr; }
 #decisions { height: 3; align: right middle; }

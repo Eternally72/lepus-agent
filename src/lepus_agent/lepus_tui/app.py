@@ -18,7 +18,7 @@ from lepus_agent.terminal import (
 )
 from lepus_agent.tools import ToolCall
 
-from .dialogs import Approval, Sessions, ToolDetails
+from .dialogs import Approval, MemoryPanel, Sessions, ToolDetails
 
 LOGO = r"""
  (\_/)    █    █▀▀  █▀█  █ █  █▀▀
@@ -50,6 +50,7 @@ class LepusApp(App[None]):
         Binding("ctrl+n", "new", "新会话", priority=True),
         Binding("ctrl+s", "sessions", "会话", priority=True),
         Binding("ctrl+t", "tools", "工具", priority=True),
+        Binding("ctrl+r", "memory", "记忆", priority=True),
         Binding("escape", "cancel", "中断"),
         Binding("ctrl+q", "quit", "退出", priority=True),
         Binding("pageup", "scroll_up", show=False, priority=True),
@@ -148,6 +149,10 @@ class LepusApp(App[None]):
         summary = describe_event(event)
         if summary:
             self.status.update(summary)
+        if event.kind == "memory.proposed":
+            self.notify(f"{summary} · Ctrl+R 审核")
+        elif event.kind == "memory.extraction_failed":
+            self.notify(summary, severity="warning")
 
     async def _respond(self, prompt: str) -> None:
         await self.transcript.query("#welcome").remove()
@@ -183,7 +188,7 @@ class LepusApp(App[None]):
             return False
         if action == "cancel":
             return self.turn is not None
-        if action in {"new", "sessions", "tools"} and self.turn is not None:
+        if action in {"new", "sessions", "tools", "memory"} and self.turn is not None:
             return None
         return True
 
@@ -214,6 +219,9 @@ class LepusApp(App[None]):
             self.push_screen(ToolDetails(self.chat.tool_details()))
         except TURN_ERRORS as exc:
             self.status.update(str(exc))
+
+    def action_memory(self) -> None:
+        self.push_screen(MemoryPanel(self.chat))
 
     def action_scroll_up(self) -> None:
         self.transcript.scroll_page_up(animate=False)

@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import os
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
@@ -9,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from lepus_agent.cli import main
 from lepus_agent.lepus_tui.app import LepusApp
-from lepus_agent.lepus_tui.dialogs import Approval, Sessions, ToolDetails
+from lepus_agent.lepus_tui.dialogs import Approval, MemoryPanel, Sessions, ToolDetails
 from lepus_agent.memory.history import list_sessions, read_history
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.terminal import Conversation
@@ -106,6 +107,66 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.chat.history[0], ("user", "a\nb"))
             self.assertIs(app.focused, app.editor)
             self.assertEqual(len(app.query(".assistant")), 1)
+
+    async def test_tui_review_can_approve_reject_and_open_topics(self):
+        entries = [
+            {"content": fact, "evidence": fact, "kind": "decision", "topics": ["Lepus"]}
+            for fact in ("one", "two", "three")
+        ]
+        self.complete.side_effect = [
+            AssistantMessage("ok"),
+            AssistantMessage(json.dumps({"candidates": entries})),
+        ]
+        chat = Conversation("review", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        app = LepusApp(chat)
+        async with app.run_test(size=(56, 19)) as pilot:
+            app.editor.load_text("one two three")
+            await pilot.press("enter", "ctrl+r")
+            self.assertIsInstance(app.screen, MemoryPanel)
+            self.assertIn("原话", str(app.screen.body.content))
+            first = app.screen.candidate_id
+            await pilot.press("right")
+            self.assertNotEqual(first, app.screen.candidate_id)
+            await pilot.press("escape")
+            self.assertEqual(len(chat.candidates()), 3)
+            await pilot.press("ctrl+r", "n", "y", "y")
+            self.assertFalse(chat.candidates())
+            await pilot.press("2")
+            self.assertIn("L1 · lepus", str(app.screen.body.content))
+            self.assertNotIn("one [", str(app.screen.body.content))
+            await pilot.press("3")
+            self.assertIn("尚无压缩摘要", str(app.screen.body.content))
+            await pilot.press("escape")
+            self.assertIs(app.focused, app.editor)
+
+    def test_review_cli_shows_evidence_without_automatic_promotion(self):
+        entry = {
+            "content": "使用 uv",
+            "kind": "fact",
+            "evidence": "使用 uv",
+            "topics": ["Lepus"],
+        }
+        self.complete.side_effect = [
+            AssistantMessage("ok"),
+            AssistantMessage(json.dumps({"candidates": [entry]})),
+        ]
+        with (
+            patch("sys.argv", ["lepus", "--memory-write", "review"]),
+            patch(
+                "sys.stdin", io.StringIO("使用 uv\n/review\n/topics\n/summary\n/exit\n")
+            ),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("原话「使用 uv」", out.getvalue())
+        self.assertIn("暂无匹配主题", out.getvalue())
+        self.assertIn("1 条待审记忆", err.getvalue())
+        os.environ["LEPUS_API_KEY"] = ""
+        offline = Conversation("new", {})
+        [item] = offline.candidates()
+        self.assertIn("已保存", offline.review(item.id, approve=True))
+        self.assertFalse(offline.candidates())
 
     async def test_tui_approval_is_per_call_and_results_are_visible(self):
         def request(call_id):

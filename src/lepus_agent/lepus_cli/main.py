@@ -26,6 +26,11 @@ HELP = """ /new [名称]      开始新会话
  /sessions       查看会话列表
  /resume 名称    切换到指定会话
  /history        查看当前对话
+ /summary        查看会话摘要
+ /topics [名称]  查看 L1 主题
+ /review         查看待审记忆及证据
+ /approve ID     批准候选
+ /reject ID      拒绝候选
  /tools          查看工具调用和结果
  /help           显示命令
  /exit           退出"""
@@ -48,7 +53,12 @@ def _trace(event: RunEvent) -> None:
 
 
 def _progress(event: RunEvent) -> None:
-    if event.tool_call_id:
+    if event.kind == "memory.proposed":
+        print(
+            f"  · {describe_event(event)}，使用 /review 或 uv run lepus-memory candidates 查看",
+            file=sys.stderr,
+        )
+    elif event.tool_call_id or event.kind.startswith("memory."):
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 
 
@@ -79,6 +89,16 @@ def _command(chat: Conversation, line: str) -> None:
             print("本会话暂无已完成的对话")
     elif command == "/tools":
         print(chat.tool_details())
+    elif command == "/summary":
+        print(chat.summary())
+    elif command == "/topics":
+        print(chat.topic_details(name or None))
+    elif command == "/review":
+        print("\n\n".join(c.describe() for c in chat.candidates()) or "暂无待审核候选")
+    elif command in ("/approve", "/reject"):
+        if not name or not sys.stdin.isatty():
+            raise ValueError("请在交互终端给出候选 ID，或使用 lepus-memory 命令审核")
+        print(chat.review(name, approve=command == "/approve"))
     elif command == "/help":
         print(HELP)
     else:
@@ -151,7 +171,9 @@ def main() -> int:
                 settings,
                 session_id=session_id,
                 policy=ToolPolicy(overrides, _confirm),
-                on_event=_trace if args.trace else None,
+                on_event=_trace
+                if args.trace
+                else (_progress if settings.memory.write == "review" else None),
             )
         )
     except TURN_ERRORS as exc:

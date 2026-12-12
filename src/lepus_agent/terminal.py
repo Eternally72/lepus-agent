@@ -2,18 +2,31 @@
 
 import argparse
 import json
+import os
 import sqlite3
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from dotenv import dotenv_values
 from rich.markdown import Markdown
 
 from lepus_agent.cli import ask
 from lepus_agent.config import Settings, profile_home
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
-from lepus_agent.memory.history import SessionSummary, list_sessions, read_history
+from lepus_agent.memory.candidates import Candidate, decide, pending
+from lepus_agent.memory.history import (
+    SessionSummary,
+    list_sessions,
+    open_session,
+    read_history,
+)
+from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.memory.store import AtomicStore
+from lepus_agent.memory.summary import load_digest
+from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
 
@@ -76,6 +89,12 @@ def render_answer(text: str) -> Markdown:
 
 
 def describe_event(event: RunEvent) -> str:
+    if event.kind == "memory.extracting":
+        return "回答已保存，正在提取待审记忆…"
+    if event.kind == "memory.proposed":
+        return f"新增 {event.detail} 条待审记忆"
+    if event.kind == "memory.extraction_failed":
+        return "未能提取候选，本轮回答已保存"
     if event.kind == "model.started":
         return f"正在请求模型 · 第 {event.step} 步"
     label = {
@@ -131,6 +150,43 @@ class Conversation:
 
     def sessions(self) -> list[SessionSummary]:
         return list_sessions(self.home, Path.cwd())
+
+    @contextmanager
+    def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
+        # The review UI also works offline, without model credentials.
+        policy = (
+            self.settings.memory
+            if self.settings
+            else MemoryPolicy.from_values(
+                dotenv_values(".env") | os.environ | (self.memory_options or {})
+            )
+        )
+        with open_session(self.home, "__local_memory__") as session:
+            yield AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}"), policy
+
+    def candidates(self) -> list[Candidate]:
+        with self._inspect() as (store, policy):
+            return pending(store.db, Path(store.workspace), policy)
+
+    def review(self, candidate_id: str, *, approve: bool) -> str:
+        with self._inspect() as (store, policy):
+            item = decide(
+                store.db, Path(store.workspace), policy, candidate_id, approve=approve
+            )
+            return f"已保存记忆 {item.id}" if item else "已拒绝候选"
+
+    def topic_details(self, label: str | None = None) -> str:
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            return describe_topics(topics(store, label))
+
+    def summary(self) -> str:
+        with self._inspect() as (store, _):
+            return (
+                load_digest(store.db, store.workspace, self.session_id).render()
+                or "本会话尚无压缩摘要"
+            )
 
     def select(self, session_id: str | None = None) -> None:
         if session_id is not None and not session_id.strip():
