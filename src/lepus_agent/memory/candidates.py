@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,8 +25,21 @@ _EXTRACT = """从用户原话提取值得跨会话保存的项目事实、偏好
 只输出 JSON，格式 {"candidates":[{"content":"事实","evidence":"逐字引用用户原文","kind":"fact","topics":["明确的主题名"]}]}。
 最多 3 条，没有则返回 {"candidates":[]}。每条最多 3 个主题，优先用原文中稳定的项目名和话题名。
 每条可额外提供 domain（简短领域，如软件开发）和 signal（用户偏好线索，格式为 键=值，例如 依赖管理=uv）。
-仅在原话明确体现用户选择时提供 signal，避免敏感信息、临时任务和项目强制约束。无法确定时省略相应字段。
+仅在 evidence 逐字包含用户本人选择或偏好时提供 signal。项目、团队或其他人的决定不能代表个人偏好。
+避免敏感信息、临时任务和强制约束。无法确定时省略相应字段。
 kind 只能为 """ + ", ".join(KINDS)
+
+_PERSONAL_CHOICE = re.compile(
+    r"(?:我(?!们)|本人)[^。！？；，\n]{0,24}(?:偏好|喜欢|选择|倾向|习惯|常用|希望|首选|更爱|优先|偏爱)"
+    r"|\b(?:I\s+(?:usually\s+|always\s+)?(?:prefer|like|choose|chose|use)|my\s+(?:preference|favorite|choice))\b",
+    re.IGNORECASE,
+)
+
+
+def _personal_signal(signal: str, kind: str, evidence: str) -> str:
+    if kind == "constraint" or not _PERSONAL_CHOICE.search(evidence):
+        return ""
+    return signal
 
 
 @dataclass(frozen=True)
@@ -99,7 +113,7 @@ def _parse(text: str, prompt: str) -> list[tuple[str, str, str, list[str], str, 
                 kind,
                 sorted({_text(t, 40) for t in labels}),
                 domain,
-                signal,
+                _personal_signal(signal, kind, evidence),
             )
         )
     return result
@@ -187,7 +201,16 @@ def pending(
         ORDER BY c.created_at,c.id LIMIT 100""",
         (str(workspace.resolve()), candidate_id, candidate_id),
     )
-    return [Candidate(*row[:6], tuple(json.loads(row[6])), *row[7:]) for row in rows]
+    # Apply the same check to pending proposals from older versions.
+    return [
+        Candidate(
+            *row[:6],
+            tuple(json.loads(row[6])),
+            row[7],
+            _personal_signal(row[8], row[5], row[4]),
+        )
+        for row in rows
+    ]
 
 
 def decide(

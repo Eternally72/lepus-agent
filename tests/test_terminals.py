@@ -257,7 +257,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
     async def test_tui_upper_memory_requires_separate_review_of_profile(self):
         chat = Conversation("start", {}, {"LEPUS_MEMORY_WRITE": "review"})
         for topic in ("脚本", "服务"):
-            prompt = f"{topic}选择 uv"
+            prompt = f"我为{topic}选择 uv"
             entry = {
                 "content": prompt,
                 "evidence": prompt,

@@ -187,6 +187,20 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.events[-1].kind, "memory.extraction_failed")
         self.assertFalse(pending(self.db, self.root, REVIEW))
 
+    async def test_project_decision_does_not_imply_a_personal_preference(self):
+        for prompt, expected in (
+            ("青藤项目决定采用 SQLite 存储书目。", ""),
+            ("我们选择 SQLite", ""),
+            ("我个人偏好 SQLite", "数据库=SQLite"),
+        ):
+            entry = dict(
+                PROPOSAL, content=prompt, evidence=prompt, signal="数据库=SQLite"
+            )
+            await self.send(response(entry), prompt=prompt)
+            [candidate] = pending(self.db, self.root, REVIEW)
+            item = decide(self.db, self.root, REVIEW, candidate.id, approve=True)
+            self.assertEqual((item.content, item.signal), (prompt, expected))
+
     def test_v3_pending_candidate_survives_upgrade_without_invented_signals(self):
         home = self.root / "legacy"
         with (
