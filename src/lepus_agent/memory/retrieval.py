@@ -105,7 +105,7 @@ def recall(
         raise ValueError("history 和 at 不能同时指定")
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("limit 必须为 1～20")
-    view = View(store.workspace, history, time() if at is None else at)
+    view = View(store.workspace, history, time() if at is None and not history else at)
     db = store.db
     with db:
         db.execute("BEGIN")

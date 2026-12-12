@@ -67,6 +67,9 @@ class View:
     at: float | None = None
 
     def predicate(self) -> tuple[str, tuple]:
+        _timestamp(self.at)
+        if self.history and self.at is not None:
+            raise ValueError("不能同时指定历史记录和查询时点")
         visible = "m.workspace IN ('', ?)"
         if self.history:
             return visible, (self.workspace,)
@@ -140,6 +143,27 @@ class AtomicStore:
                 (item.rowid,),
             )
         ]
+
+    def recent(
+        self,
+        *,
+        history: bool = False,
+        at: float | None = None,
+        limit: int = 20,
+        offset: int = 0,
+        since: float | None = None,
+        before: float | None = None,
+    ) -> list[Memory]:
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ValueError("limit 应为 1～100，offset 不能为负数")
+        where, params = View(self.workspace, history, at).predicate()
+        rows = self.db.execute(
+            f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where}
+            AND (? IS NULL OR v.occurred_at>=?) AND (? IS NULL OR v.occurred_at<?)
+            ORDER BY v.recorded_at DESC, v.id DESC LIMIT ? OFFSET ?""",
+            (*params, since, since, before, before, limit, offset),
+        )
+        return [Memory(*row) for row in rows]
 
     def _editable(
         self, memory_id: str, version: int, *, allow_global: bool = False

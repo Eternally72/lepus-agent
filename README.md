@@ -58,14 +58,61 @@ Lepus 把资料保存在 `~/.lepus/`，可用 `LEPUS_HOME` 指定独立目录。
 
 | 文件 | 用途 |
 | --- | --- |
-| `state.db` | SQLite 保存每个会话的已完成轮次，包括工具请求、调用 ID、工具结果和最终回答。续聊按原顺序回放最近 20 个完整轮次。 |
+| `state.db` | SQLite 保存已完成轮次、工具请求和结果、运行事件、L0 记忆版本、来源、关系及全文索引。续聊按原顺序回放最近 20 个完整轮次。 |
 | `SOUL.md` | 可选的 Agent 身份设定。文件缺省时使用 Lepus 的内置身份。 |
 | `memories/MEMORY.md` | 跨会话的工作约定和经验，工具写入上限为 2200 字符。 |
 | `memories/USER.md` | 跨会话的用户事实和偏好，工具写入上限为 1375 字符。 |
 
-每次提问前，Lepus 按顺序拼接身份、记忆使用说明、当前工作目录中可选的 `AGENTS.md` 和两份长期记忆，组成一条 system 消息。项目说明和 `read_file` 共用工作区路径检查，指向目录外或受保护文件的项目说明会被跳过。之后依次放入所选会话的历史和本次用户输入。工具执行期间复用这份提示快照。
+项目范围采用启动时工作目录的真实路径。新轮次按项目隔离，即使使用相同会话名也不会混入其他目录的新对话。首次打开旧库时自动迁移。升级前的轮次缺少项目路径，仍按原会话名续聊。Lepus 不会批量提取旧会话，也不会自动改写已有 Markdown 文件。
 
-模型通过 `memory` 工具添加、替换或删除记忆。成功的修改立即落盘，从下一次提问起进入系统提示。同一轮后续步骤可以看到工具返回的执行结果。记忆文件也可以手工编辑，多个条目用单独一行 `§` 分隔。删除长期记忆只影响共享笔记，既有会话记录仍包含当时的对话。
+每次提问前，Lepus 读取身份、记忆说明和可选的 `AGENTS.md`。项目说明与 `read_file` 共用工作区路径检查。自动读取模式下，两份手写资料和相关的 L0 记忆按可用预算加入 system 消息。当前问题、工具结果和最近一轮完整对话优先。新增记忆从下一轮起参与自动召回。
+
+### 长期记忆开关
+
+| 环境变量 | CLI 与 TUI 启动参数 | 默认行为 |
+| --- | --- | --- |
+| `LEPUS_MEMORY_READ` | `--memory-read auto\|manual\|off` | `auto` 自动读取。选 `manual` 时每次模型检索都要求批准，选 `off` 时跳过长期记忆读取 |
+| `LEPUS_MEMORY_WRITE` | `--memory-write explicit\|off` | `explicit` 通过工具显式写入，默认逐次审批。选 `off` 时关闭手写资料和 L0 写入 |
+| `LEPUS_MEMORY_GRAPH` | `--memory-graph` 或 `--no-memory-graph` | `false` 使用 BM25 和别名匹配。开启后在词法命中基础上做两跳 PPR 扩散 |
+
+```bash
+./start_cli.sh --memory-graph --memory-write off
+./start_tui.sh --memory-read manual
+uv run lepus --memory-read off --memory-write off "解释一下 SQLite"
+```
+
+**关闭长期记忆仍会保存和回放会话历史。** 既有聊天里的工具结果、引用和原始对话可能包含旧记忆。需要隔离整套资料时，使用新的 `LEPUS_HOME` 并新开会话。自动召回的资料会随请求发送给选定的模型服务。
+
+### 离线管理原子记忆
+
+`uv run lepus-memory` 直接操作当前资料目录，无需 API Key、Embedding 或图数据库。以下示例在子 Shell 中创建独立的临时资料目录，对比普通检索和图扩散。
+
+```bash
+(
+  export LEPUS_HOME="$(mktemp -d)"
+  cause=$(uv run lepus-memory add "上游依赖源间歇性超时" --kind event --id-only)
+  event=$(uv run lepus-memory add "流水线事件 CI-17" --related "$cause" --relation caused_by --id-only)
+  uv run lepus-memory add "青禾改用离线构建" --kind decision --related "$event" --relation caused_by
+  uv run lepus-memory search "青禾构建" --no-graph
+  uv run lepus-memory search "青禾构建" --graph
+)
+```
+
+使用 `--alias` 为记忆指定实体，可重复传入。同一项目中共享别名的记忆会建立弱关联。`--related` 指向已有记忆，关系可选 `caused_by`、`depends_on`、`supports`、`same_entity` 或 `related_event`。本地手动加上 `--global` 可以创建跨项目事实。模型仅能写入当前项目的结构化记忆。
+
+| 本地命令 | 用途 |
+| --- | --- |
+| `uv run lepus-memory list --history` | 查看包含过期、归档与纠错版本的历史，支持 `--limit` 和 `--offset` |
+| `uv run lepus-memory get ID --history --version 1` | 查看指定版本和来源轮次 |
+| `uv run lepus-memory search "青禾" --at 2026-12-01` | 按指定有效时点查询，未带时区的 ISO 时间按 UTC 解释 |
+| `uv run lepus-memory update ID "当前做法" --version 1` | 在指定版本基础上记录状态变化，保留旧状态的有效区间 |
+| `uv run lepus-memory correct ID "修正内容" --version 2` | 纠正先前错误，旧版本只在历史模式可见 |
+| `uv run lepus-memory archive ID --version 3` | 归档，使用 `restore` 恢复。恢复后仍遵守有效期 |
+| `uv run lepus-memory forget ID --version 3 --yes` | 删除该 ID 的全部结构化版本、来源、关系和索引。会话原文、手写资料及备份仍保留 |
+
+命令中的 `ID` 和版本号需换成实际值。全局记忆的修改也需要 `--global`。添加时可以用 `--from`、`--until` 指定有效区间，用 `--occurred` 记录事件发生时间。`list --since 日期 --before 日期` 按事件发生时间筛选。跨版本的 `--history` 搜索仅使用词法检索，避免串联互不同时有效的事件。
+
+更多设计和后续阶段见[记忆系统架构](docs/memory-architecture.md)。
 
 ## 上下文预算
 
@@ -84,7 +131,7 @@ uv run lepus --tool-permission memory=deny "我有哪些工作习惯？"
 
 `echo` 和 `read_file` 默认允许。`read_file` 接受相对路径和从 1 开始的起止行号，默认 80 行，最多 200 行。文件须为工作目录内不超过 2 MiB 的 UTF-8 文本，每次摘录最多 12000 字符加截断提示。工具会拒绝目录外的符号链接、Git 内部数据、`.env` 凭据文件和 Lepus 的私有会话数据。
 
-`memory` 和未声明权限的新工具默认询问。交互式终端会显示工具名和参数，确认后才调用处理函数。拒绝或无法交互时，模型会收到与调用 ID 配对的拒绝结果。通过 `--tool-permission 工具名=allow|ask|deny` 可为本次运行覆盖默认策略，该参数可重复使用。程序调用方可传入 `ToolPolicy` 和异步确认回调。
+`memory` 维护两份共享 Markdown 笔记，多个条目用单独一行 `§` 分隔。`memory_write` 负责项目记忆的增改和遗忘，两者默认询问。`memory_search` 负责按关键词、ID 或时点查找记忆。交互式终端会显示待审批的工具名和参数。拒绝或无法交互时，模型会收到与调用 ID 配对的拒绝结果。通过 `--tool-permission 工具名=allow|ask|deny` 可重复配置工具权限。关闭记忆功能的开关优先于工具授权。程序调用方可传入 `MemoryPolicy`、`ToolPolicy` 和异步确认回调。
 
 `--trace` 将事件输出到标准错误，最终回答写到标准输出。其他界面可通过 `run_agent(on_event=...)` 接收同一批结构化事件。`state.db` 的 `run_events` 表按顺序记录会话 ID、轮次 ID、模型步数、工具名、调用 ID 和执行状态。模型超时后，先前的 `tool.succeeded` 仍可查询。进程突然退出时，只有 `tool.started` 的调用结果未知，重试前应核对实际状态。
 

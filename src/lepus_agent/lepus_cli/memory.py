@@ -1,0 +1,169 @@
+"""Direct, offline management of the current Lepus profile's structured memory."""
+
+import argparse
+import os
+import sqlite3
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+from dotenv import dotenv_values
+
+from lepus_agent.config import profile_home
+from lepus_agent.memory.display import describe, describe_recall, timestamp
+from lepus_agent.memory.history import open_session
+from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.memory.retrieval import recall
+from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
+
+
+def parser() -> argparse.ArgumentParser:
+    app = argparse.ArgumentParser(
+        prog="lepus-memory",
+        description="本地管理 L0 记忆。日期和无时区的 ISO 时间按 UTC 解释。",
+    )
+    commands = app.add_subparsers(dest="command", required=True)
+    listing = commands.add_parser("list", help="浏览近期记录")
+    listing.add_argument("--limit", type=int, default=20)
+    listing.add_argument("--offset", type=int, default=0)
+    listing.add_argument("--since", type=timestamp, help="事件发生时间下界，包含")
+    listing.add_argument("--before", type=timestamp, help="事件发生时间上界，不含")
+    search = commands.add_parser("search", help="检索记忆并解释命中路径")
+    search.add_argument("query")
+    search.add_argument(
+        "--graph", action=argparse.BooleanOptionalAction, help="使用 PPR 扩散"
+    )
+    get = commands.add_parser("get", help="按 ID 查看内容和来源")
+    get.add_argument("id")
+    get.add_argument("--version", type=int)
+    for cmd in (listing, search, get):
+        view = cmd.add_mutually_exclusive_group()
+        view.add_argument(
+            "--history", action="store_true", help="包括失效、纠正和归档的版本"
+        )
+        view.add_argument("--at", type=timestamp, help="指定有效时点")
+    add = commands.add_parser("add", help="新增一条原子记忆")
+    add.add_argument("content")
+    add.add_argument("--kind", choices=KINDS, default="fact")
+    add.add_argument("--from", dest="start", type=timestamp, help="有效期开始时间")
+    add.add_argument("--occurred", type=timestamp, help="事件发生时间")
+    add.add_argument("--related", metavar="ID", help="关联的已有记忆")
+    add.add_argument("--relation", choices=RELATIONS, help="从新增记忆指向已有记忆")
+    add.add_argument(
+        "--global", dest="shared", action="store_true", help="允许跨项目读取"
+    )
+    add.add_argument("--id-only", action="store_true", help="仅输出记忆 ID")
+    for action, help_text in (
+        ("update", "记录状态变化"),
+        ("correct", "纠正原始错误"),
+        ("archive", "归档"),
+        ("restore", "恢复归档"),
+        ("forget", "删除全部结构化版本，保留会话原文"),
+    ):
+        cmd = commands.add_parser(action, help=help_text)
+        cmd.add_argument("id")
+        cmd.add_argument("--version", type=int, required=True, help="预期的当前版本")
+        cmd.add_argument(
+            "--global", dest="shared", action="store_true", help="允许修改全局记忆"
+        )
+        if action == "forget":
+            cmd.add_argument(
+                "--yes",
+                action="store_true",
+                required=True,
+                help="确认删除该 ID 的所有结构化版本",
+            )
+        if action in ("update", "correct"):
+            cmd.add_argument("content")
+            _content_options(cmd)
+    _content_options(add)
+    return app
+
+
+def _content_options(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument("--alias", action="append", help="显式实体别名，可重复")
+    cmd.add_argument("--until", type=timestamp, help="有效期结束时间，不含")
+
+
+def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) -> str:
+    cmd = args.command
+    if policy.read == "off" and cmd != "add":
+        raise ValueError("已关闭长期记忆读取")
+    if cmd == "list":
+        items = store.recent(
+            history=args.history,
+            at=args.at,
+            limit=args.limit,
+            offset=args.offset,
+            since=args.since,
+            before=args.before,
+        )
+        return "\n\n".join(map(describe, items)) or "暂无记忆"
+    if cmd == "search":
+        return describe_recall(
+            recall(
+                store,
+                args.query,
+                history=args.history,
+                at=args.at,
+                graph=policy.graph if args.graph is None else args.graph,
+            )
+        )
+    if cmd == "get":
+        item = store.get(
+            args.id, history=args.history, at=args.at, version=args.version
+        )
+        return describe(item) + "\n来源 " + ", ".join(store.sources(item))
+    if policy.write == "off":
+        raise ValueError("已关闭长期记忆写入")
+    if cmd == "add":
+        if args.relation and not args.related:
+            raise ValueError("请用 --related 指定关联目标")
+        if args.related and policy.read == "off":
+            raise ValueError("已关闭长期记忆读取")
+        item = store.record(
+            args.content,
+            kind=args.kind,
+            global_scope=args.shared,
+            aliases=args.alias,
+            related_id=args.related,
+            relation=args.relation or "related_event",
+            valid_from=args.start,
+            valid_until=args.until,
+            occurred_at=args.occurred,
+        )
+        return item.id if args.id_only else describe(item)
+    if cmd == "forget":
+        store.forget(args.id, args.version, allow_global=args.shared)
+        return (
+            "已删除该 ID 的所有结构化版本、索引和关系。会话历史、手写文件与备份仍保留。"
+        )
+    if cmd in ("archive", "restore"):
+        store.archive(
+            args.id, args.version, restore=cmd == "restore", allow_global=args.shared
+        )
+        return "已归档" if cmd == "archive" else "已恢复，仍按有效期判断当前状态"
+    return describe(
+        store.revise(
+            args.id,
+            args.version,
+            args.content,
+            correction=cmd == "correct",
+            aliases=args.alias,
+            valid_until=args.until,
+            allow_global=args.shared,
+        )
+    )
+
+
+def main() -> int:
+    args = parser().parse_args()
+    try:
+        policy = MemoryPolicy.from_values(dotenv_values(".env") | os.environ)
+        with open_session(profile_home(), "__local_memory__") as session:
+            store = AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}")
+            print(execute(store, args, policy))
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        print(f"Lepus · {exc}", file=sys.stderr)
+        return 1
+    return 0
