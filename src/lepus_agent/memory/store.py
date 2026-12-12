@@ -129,6 +129,10 @@ def classify(domain: str, signal: str) -> tuple[str, str]:
     return normalize(domain), signal
 
 
+def content_digest(text: str) -> str:
+    return _fingerprint("text", normalize(" ".join(text.split())))
+
+
 @contextmanager
 def write_transaction(db: sqlite3.Connection) -> Iterator[None]:
     """Join an enclosing approval transaction so record and decision commit together."""
@@ -232,25 +236,30 @@ class AtomicStore:
         domain: str,
         signal: str,
         declared: bool,
+        *,
+        recorded_at: float | None = None,
+        closed_by: str | None = None,
+        link_aliases: bool = True,
     ) -> int:
         if end is not None and end <= start:
             raise ValueError("有效期结束时间必须晚于开始时间")
         rowid = self.db.execute(
             """INSERT INTO memory_versions
           (memory_id, version, content, aliases, recorded_at, occurred_at, valid_from, valid_until,
-           domain, signal, declared) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+           domain, signal, declared, closed_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 memory_id,
                 version,
                 content,
                 json.dumps(aliases, ensure_ascii=False),
-                time(),
+                time() if recorded_at is None else recorded_at,
                 occurred,
                 start,
                 end,
                 domain,
                 signal,
                 declared,
+                closed_by,
             ),
         ).lastrowid
         self.db.execute(
@@ -262,6 +271,9 @@ class AtomicStore:
             ),
         )
         for alias in aliases:
+            self.db.execute("INSERT INTO memory_aliases VALUES(?,?)", (alias, rowid))
+            if not link_aliases:
+                continue
             # A shared explicit entity is weak evidence. Bound fan-out for popular names.
             neighbors = self.db.execute(
                 f"""SELECT v.id FROM {TABLES}
@@ -273,7 +285,6 @@ class AtomicStore:
             ).fetchall()
             for (neighbor,) in neighbors:
                 self._edge(rowid, neighbor, "same_entity")
-            self.db.execute("INSERT INTO memory_aliases VALUES(?,?)", (alias, rowid))
         return rowid
 
     def _existing(self, operation: str, fingerprint: str) -> Memory | None:
@@ -492,7 +503,20 @@ class AtomicStore:
         """Erase structured copies only. The user's transcript remains a separate record."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self._editable(memory_id, version, allow_global=allow_global)
+            item = self._editable(memory_id, version, allow_global=allow_global)
+            # Old exports may refer to a different version or a remapped ID.
+            digests = {_fingerprint("id", memory_id)}
+            digests.update(
+                content_digest(text)
+                for (text,) in self.db.execute(
+                    "SELECT content FROM memory_versions WHERE memory_id=?",
+                    (memory_id,),
+                )
+            )
+            self.db.executemany(
+                "INSERT OR IGNORE INTO memory_import_blocks VALUES (?,?)",
+                ((item.workspace, digest) for digest in digests),
+            )
             self.db.execute(
                 """INSERT OR IGNORE INTO memory_forgotten
                 SELECT turn_id, operation_id FROM memory_sources s

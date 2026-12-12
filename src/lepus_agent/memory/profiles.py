@@ -23,6 +23,10 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def claim_digest(signal: str) -> str:
+    return _hash(normalize(signal))
+
+
 @dataclass(frozen=True)
 class Profile:
     signal: str
@@ -116,7 +120,9 @@ def _claims(store: AtomicStore) -> list[Profile]:
         )
     }
     for (scope, signal), group in groups.items():
-        status, a, b = reviews.get((scope, _hash(signal)), ("inferred", None, None))
+        status, a, b = reviews.get(
+            (scope, claim_digest(signal)), ("inferred", None, None)
+        )
         sources = ()
         if status == "confirmed":
             sources = independent((r for r in group if r[0].rowid in (a, b)), limit=2)
@@ -188,7 +194,7 @@ def review_profile(
             (workspace,claim,status,first_version,second_version) VALUES(?,?,?,?,?)""",
             (
                 item.workspace,
-                _hash(normalize(item.signal)),
+                claim_digest(item.signal),
                 "confirmed" if approve else "rejected",
                 a.rowid if approve else None,
                 b.rowid if approve else None,

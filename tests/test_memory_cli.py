@@ -110,3 +110,17 @@ class MemoryCliTests(unittest.TestCase):
         self.assertIn(
             "工具=uv", self.command("get", item, "--history", "--version", "1")
         )
+
+    def test_transfer_preview_and_commit_across_workspaces(self):
+        self.command("add", "青藤书目", "--domain", "图书")
+        self.assertIn("已导出 1 条", self.command("export", "shelf.jsonl"))
+        Path("other").mkdir()
+        with chdir("other"):
+            preview = self.command("import", "shelf.jsonl")
+            self.assertIn("领域 图书", preview)
+            self.assertIn("暂无记忆", self.command("list"))
+            self.command("import", "shelf.jsonl", "--apply", "bad", expected=1)
+            self.assertIn("暂无记忆", self.command("list"))
+            self.command("import", "shelf.jsonl", "--apply", preview.split()[-1])
+            self.assertIn("青藤书目", self.command("search", "青藤"))
+            self.assertIn("重复 1", self.command("import", "shelf.jsonl"))

@@ -23,6 +23,7 @@ from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
 from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
+from lepus_agent.memory.transfer import export_file, import_file
 
 
 def parser() -> argparse.ArgumentParser:
@@ -31,6 +32,22 @@ def parser() -> argparse.ArgumentParser:
         description="本地管理记忆和待审候选。日期和无时区的 ISO 时间按 UTC 解释。",
     )
     commands = app.add_subparsers(dest="command", required=True)
+    export = commands.add_parser("export", help="导出原子记忆和关系到 transfers/")
+    export.add_argument(
+        "--history", action="store_true", help="包括过期、归档和被纠正的旧版本"
+    )
+    load = commands.add_parser("import", help="预览本地文件并用确认码导入")
+    load.add_argument("--apply", metavar="确认码", help="使用预览返回的确认码提交")
+    for cmd in (export, load):
+        cmd.add_argument("file", metavar="文件名.jsonl")
+        cmd.add_argument(
+            "--global", dest="shared", action="store_true", help="仅处理全局范围"
+        )
+        cmd.add_argument(
+            "--declarations",
+            action="store_true",
+            help="包含用户明确声明，导入与导出的选项须一致",
+        )
     summary = commands.add_parser("summary", help="查看已压缩的会话摘要")
     summary.add_argument("session")
     topic = commands.add_parser("topics", help="浏览项目和全局 L1 主题及来源")
@@ -129,6 +146,26 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
         )
     if policy.read == "off" and cmd != "add":
         raise ValueError("已关闭长期记忆读取")
+    if cmd == "export":
+        return export_file(
+            store,
+            profile_home(),
+            policy,
+            args.file,
+            shared=args.shared,
+            history=args.history,
+            declarations=args.declarations,
+        )
+    if cmd == "import":
+        return import_file(
+            store,
+            profile_home(),
+            policy,
+            args.file,
+            shared=args.shared,
+            apply=args.apply,
+            declarations=args.declarations,
+        )
     if cmd == "topics":
         return describe_topics(topics(store, args.label))
     if cmd == "domains":

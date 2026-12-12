@@ -93,7 +93,14 @@ _V4 = (
     )""",
 )
 
-_MIGRATIONS = (_V1, _V2, _V3, _V4)
+_V5 = (
+    """CREATE TABLE memory_import_blocks (
+        workspace TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(workspace, digest)
+    )""",
+    "CREATE INDEX sources_by_version ON memory_sources(version_id)",
+)
+
+_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5)
 
 
 def migrate(db: sqlite3.Connection) -> None:
