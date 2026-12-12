@@ -15,6 +15,7 @@ from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
     describe_event,
+    memory_options,
     render_answer,
     terminal_parser,
     tool_arguments,
@@ -97,6 +98,8 @@ def _interactive(chat: Conversation, trace: bool) -> int:
     print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     if chat.configuration_error:
         print(chat.configuration_error, file=sys.stderr)
+    else:
+        print(chat.memory_status, file=sys.stderr)
     while True:
         try:
             line = input("你 › " if tty else "").strip()
@@ -136,8 +139,10 @@ def main() -> int:
     try:
         overrides = dict(args.tool_permission)
         if args.prompt is None:
-            return _interactive(Conversation(args.session, overrides), args.trace)
-        settings = Settings.load()
+            return _interactive(
+                Conversation(args.session, overrides, memory_options(args)), args.trace
+            )
+        settings = Settings.load(memory_options=memory_options(args))
         session_id = uuid4().hex if args.session is None else args.session
         print(f"会话 ID：{session_id}", file=sys.stderr)
         answer = asyncio.run(

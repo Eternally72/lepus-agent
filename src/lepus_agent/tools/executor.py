@@ -50,7 +50,10 @@ async def execute_tool(
 
     emit("tool.started")
     try:
-        content = tool.handler(**arguments)
+        if tool.include_call_id:
+            content = tool.handler(call_id=call.id, **arguments)
+        else:
+            content = tool.handler(**arguments)
         if inspect.isawaitable(content):
             content = await content
         if not isinstance(content, str):

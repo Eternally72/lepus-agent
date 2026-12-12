@@ -31,6 +31,17 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
     parser.add_argument(
+        "--memory-read", choices=("auto", "manual", "off"), help="长期记忆读取模式"
+    )
+    parser.add_argument(
+        "--memory-write", choices=("explicit", "off"), help="长期记忆写入模式"
+    )
+    parser.add_argument(
+        "--memory-graph",
+        action=argparse.BooleanOptionalAction,
+        help="启用或关闭 PPR 图扩散",
+    )
+    parser.add_argument(
         "--tool-permission",
         metavar="TOOL=MODE",
         action="append",
@@ -39,6 +50,14 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
         help="工具权限 allow、ask 或 deny，可重复指定",
     )
     return parser
+
+
+def memory_options(args: argparse.Namespace) -> dict[str, str]:
+    return {
+        f"LEPUS_MEMORY_{name.upper()}": str(value).lower()
+        for name in ("read", "write", "graph")
+        if (value := getattr(args, "memory_" + name)) is not None
+    }
 
 
 def tool_arguments(call: ToolCall) -> str:
@@ -71,8 +90,14 @@ def describe_event(event: RunEvent) -> str:
 class Conversation:
     """Keep UI state per session. The agent owns persistence and context replay."""
 
-    def __init__(self, session_id: str | None, overrides: dict[str, Permission]):
+    def __init__(
+        self,
+        session_id: str | None,
+        overrides: dict[str, Permission],
+        memory_options: dict[str, str] | None = None,
+    ):
         self.home: Path
+        self.memory_options = memory_options
         self.overrides = overrides
         self.events: list[RunEvent] = []
         self.settings: Settings | None = None
@@ -82,7 +107,7 @@ class Conversation:
 
     def _load_settings(self) -> None:
         try:
-            self.settings = Settings.load()
+            self.settings = Settings.load(memory_options=self.memory_options)
         except ValueError as exc:
             self.home = profile_home()
             self.configuration_error = str(exc)
@@ -93,6 +118,14 @@ class Conversation:
     @property
     def model(self) -> str:
         return self.settings.model if self.settings else "尚未配置模型"
+
+    @property
+    def memory_status(self) -> str:
+        if self.settings is None:
+            return ""
+        mode = self.settings.memory
+        graph = " + PPR" if mode.graph and mode.read != "off" else ""
+        return f"记忆 {mode.read}/{mode.write}{graph} · 会话仍保存"
 
     def sessions(self) -> list[SessionSummary]:
         return list_sessions(self.home, Path.cwd())

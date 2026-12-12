@@ -1,6 +1,8 @@
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
+from lepus_agent.memory.policy import MemoryPolicy
+
 from .base import Permission, ToolCall
 from .registry import ToolRegistry
 
@@ -9,6 +11,22 @@ from .registry import ToolRegistry
 class ToolPolicy:
     overrides: Mapping[str, Permission] = field(default_factory=dict)
     confirm: Callable[[ToolCall], Awaitable[bool]] | None = None
+
+    def for_memory(self, policy: MemoryPolicy) -> ToolPolicy:
+        overrides = dict(self.overrides)
+        if policy.write == "off":
+            overrides.pop("memory", None)
+            overrides.pop("memory_write", None)
+        elif overrides.get("memory") == Permission.DENY:
+            overrides.setdefault("memory_write", Permission.DENY)
+        if policy.read == "off":
+            overrides.pop("memory_search", None)
+        elif (
+            policy.read == "manual"
+            and overrides.get("memory_search") == Permission.ALLOW
+        ):
+            overrides["memory_search"] = Permission.ASK
+        return ToolPolicy(overrides, self.confirm)
 
     def validate(self, registry: ToolRegistry) -> None:
         for name, mode in self.overrides.items():

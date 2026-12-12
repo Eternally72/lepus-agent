@@ -27,6 +27,7 @@ async def ask(
             session_id=session_id,
             budget=settings.budget,
             policy=policy,
+            memory_policy=settings.memory,
             on_event=on_event,
         )
 

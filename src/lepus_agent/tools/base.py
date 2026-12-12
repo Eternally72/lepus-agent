@@ -34,3 +34,4 @@ class Tool:
     definition: ToolDefinition
     handler: Callable[..., str | Awaitable[str]]
     permission: Permission = Permission.ASK
+    include_call_id: bool = False

@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget, TurnContext
@@ -34,6 +34,7 @@ async def run_turn(
     budget: ContextBudget = DEFAULT_BUDGET,
     events: RunEvents = NO_EVENTS,
     policy: ToolPolicy | None = None,
+    references: Callable[[], Sequence[str]] | None = None,
 ) -> TurnResult:
     """Run one turn without changing the supplied history."""
     if max_steps < 1:
@@ -43,7 +44,11 @@ async def run_turn(
     if policy is not None:
         policy.validate(registry)
     context = TurnContext(
-        TextMessage("system", system_prompt), history, registry.definitions, budget
+        TextMessage("system", system_prompt),
+        history,
+        registry.definitions,
+        budget,
+        references,
     )
     messages: list[Message] = [TextMessage("user", prompt)]
     for step in range(1, max_steps + 1):

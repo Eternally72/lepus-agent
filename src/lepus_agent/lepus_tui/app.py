@@ -89,7 +89,9 @@ class LepusApp(App[None]):
         if self.chat.configuration_error:
             self.status.update(f"{self.chat.configuration_error} · 保存后重新发送")
         else:
-            self.status.update("Enter 发送   Ctrl+J 换行   PgUp / PgDn 滚动")
+            self.status.update(
+                f"Enter 发送   Ctrl+J 换行   ·   {self.chat.memory_status}"
+            )
         self.send_button.label = "发送 ↵"
         self.refresh_bindings()
         self.editor.focus()

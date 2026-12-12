@@ -1,5 +1,5 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 
 from lepus_agent.provider.base import AssistantMessage, Message, TextMessage
@@ -76,9 +76,11 @@ class TurnContext:
         history: Sequence[Message],
         tools: Sequence[ToolDefinition],
         budget: ContextBudget,
+        references: Callable[[], Sequence[str]] | None = None,
     ):
         self.system = system
         self.tools = tuple(tools)
+        self.references = references
         schema_cost = sum(
             32 + _size(json.dumps(asdict(tool), ensure_ascii=False))
             for tool in self.tools
@@ -113,7 +115,21 @@ class TurnContext:
     def prepare(self, current: Sequence[Message]) -> list[Message]:
         remaining = self._available - sum(_message_cost(m) for m in current)
         if remaining >= 0:
-            return [self.system, *self._replay(remaining), *current]
+            system = self.system
+            # Preserve at least the most recent complete exchange. Optional
+            # references must never crowd out a question or tool response.
+            recent = self._suffixes[0][1] if self._suffixes else 0
+            if self.references and remaining > recent:
+                extra = ""
+                for text in self.references():
+                    block = "\n\n" + text
+                    cost = _size(block)
+                    if cost <= remaining - recent:
+                        remaining -= cost
+                        extra += block
+                if extra:
+                    system = TextMessage("system", (self.system.content or "") + extra)
+            return [system, *self._replay(remaining), *current]
         preview = _trim_results(current, -remaining)
         if preview is None:
             raise ValueError(

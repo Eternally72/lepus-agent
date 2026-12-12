@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from dotenv import dotenv_values
 
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
+from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 
 
 def profile_home(env_file: Path = Path(".env")) -> Path:
@@ -22,9 +23,15 @@ class Settings:
     home: Path = field(default_factory=lambda: Path.home() / ".lepus")
     budget: ContextBudget = DEFAULT_BUDGET
     output_parameter: str = "max_completion_tokens"
+    memory: MemoryPolicy = DEFAULT_POLICY
 
     @classmethod
-    def load(cls, env_file: Path = Path(".env")) -> Settings:
+    def load(
+        cls,
+        env_file: Path = Path(".env"),
+        *,
+        memory_options: dict[str, str] | None = None,
+    ) -> Settings:
         values = dotenv_values(env_file) | os.environ
 
         def required(name: str) -> str:
@@ -59,4 +66,5 @@ class Settings:
             Path(home).expanduser(),
             budget,
             parameter,
+            MemoryPolicy.from_values(values | (memory_options or {})),
         )
