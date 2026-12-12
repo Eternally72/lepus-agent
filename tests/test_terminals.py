@@ -21,6 +21,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(chdir(root))
+        self.enterContext(patch("lepus_agent.config.PROJECT_ROOT", root))
         self.home = root / "profile"
         self.enterContext(
             patch.dict(

@@ -13,6 +13,7 @@ class MemoryCliTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(chdir(root))
+        self.enterContext(patch("lepus_agent.config.PROJECT_ROOT", root))
         self.enterContext(
             patch.dict(os.environ, {"LEPUS_HOME": str(root / "home")}, clear=True)
         )

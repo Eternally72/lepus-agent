@@ -10,7 +10,7 @@ An open-source personal AI agent powered by a custom-built agent harness, design
 | CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
 | TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
 
-两个界面均可在未配置模型时浏览本地会话。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于当前目录的 `.env`。
+两个界面均可在未配置模型时浏览本地会话。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
 
 ### CLI
 
@@ -55,7 +55,7 @@ uv run lepus "请记住，我希望你用中文回答。"
 uv run lepus "我偏好哪种回答语言？"
 ```
 
-Lepus 把资料保存在 `~/.lepus/`，可用 `LEPUS_HOME` 指定独立目录。
+从源码运行时，配置与资料始终定位到 Lepus 项目根目录。默认资料目录为 `lepus-agent/.lepus/`，已加入 Git 忽略规则。旧的用户主目录资料不会被自动读取或搬迁。可通过 `LEPUS_HOME=.lepus/另一个名称` 隔离资料，路径必须在项目内。独立安装的 wheel 以启动目录为根目录。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -121,7 +121,8 @@ CLI 输入 `/topics` 或 `/topics 青禾`，TUI 在记忆面板按 `2`。开启�
 
 ```bash
 (
-  export LEPUS_HOME="$(mktemp -d)"
+  mkdir -p .lepus
+  export LEPUS_HOME="$(mktemp -d .lepus/demo.XXXXXX)"
   cause=$(uv run lepus-memory add "上游依赖源间歇性超时" --kind event --id-only)
   event=$(uv run lepus-memory add "流水线事件 CI-17" --related "$cause" --relation caused_by --id-only)
   uv run lepus-memory add "青禾改用离线构建" --kind decision --related "$event" --relation caused_by

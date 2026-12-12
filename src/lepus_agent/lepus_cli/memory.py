@@ -1,15 +1,12 @@
 """Direct, offline management of the current Lepus profile's structured memory."""
 
 import argparse
-import os
 import sqlite3
 import sys
 from pathlib import Path
 from uuid import uuid4
 
-from dotenv import dotenv_values
-
-from lepus_agent.config import profile_home
+from lepus_agent.config import environment, profile_home
 from lepus_agent.memory.candidates import decide, pending
 from lepus_agent.memory.display import describe, describe_recall, timestamp
 from lepus_agent.memory.history import open_session
@@ -193,7 +190,7 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
 def main() -> int:
     args = parser().parse_args()
     try:
-        policy = MemoryPolicy.from_values(dotenv_values(".env") | os.environ)
+        policy = MemoryPolicy.from_values(environment())
         with open_session(profile_home(), "__local_memory__") as session:
             store = AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}")
             print(execute(store, args, policy))

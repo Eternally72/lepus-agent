@@ -2,18 +2,16 @@
 
 import argparse
 import json
-import os
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from dotenv import dotenv_values
 from rich.markdown import Markdown
 
 from lepus_agent.cli import ask
-from lepus_agent.config import Settings, profile_home
+from lepus_agent.config import Settings, environment, profile_home
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.candidates import Candidate, decide, pending
@@ -157,9 +155,7 @@ class Conversation:
         policy = (
             self.settings.memory
             if self.settings
-            else MemoryPolicy.from_values(
-                dotenv_values(".env") | os.environ | (self.memory_options or {})
-            )
+            else MemoryPolicy.from_values(environment() | (self.memory_options or {}))
         )
         with open_session(self.home, "__local_memory__") as session:
             yield AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}"), policy

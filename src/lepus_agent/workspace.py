@@ -22,12 +22,8 @@ def _relative_path(root: Path, profile: Path, path: str) -> Path:
         for part in relative.parts
     ):
         raise ValueError("此文件属于凭据或 Git 内部数据")
-    if target.is_relative_to(profile):
-        parts = target.relative_to(profile).parts
-        if parts and (
-            parts[0].startswith("state.db") or parts[0] in {"memories", "locks"}
-        ):
-            raise ValueError("请通过会话和记忆接口访问个人资料")
+    if ".lepus" in relative.parts or target.is_relative_to(profile):
+        raise ValueError("请通过会话和记忆接口访问个人资料")
     return relative
 
 

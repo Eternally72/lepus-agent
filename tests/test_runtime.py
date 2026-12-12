@@ -186,7 +186,7 @@ class ProjectReadingTests(unittest.TestCase):
             return AssistantMessage(messages[-1].content)
 
         with (
-            TemporaryDirectory() as home,
+            TemporaryDirectory(dir=root) as home,
             patch.dict(
                 "os.environ",
                 {

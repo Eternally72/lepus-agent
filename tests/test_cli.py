@@ -17,6 +17,7 @@ class CliTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
         self.enterContext(chdir(directory))
+        self.enterContext(patch("lepus_agent.config.PROJECT_ROOT", Path(directory)))
         self.enterContext(patch.dict(os.environ, {}, clear=True))
         self.enterContext(patch("sys.argv", ["lepus", "hello"]))
         Path(".env").write_text(
