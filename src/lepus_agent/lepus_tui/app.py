@@ -1,0 +1,225 @@
+from pathlib import Path
+from typing import ClassVar
+
+from textual import events
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, VerticalScroll
+from textual.message import Message
+from textual.widgets import Button, Footer, Static, TextArea
+from textual.worker import Worker, WorkerState
+
+from lepus_agent.events import RunEvent
+from lepus_agent.terminal import (
+    TURN_ERRORS,
+    Conversation,
+    describe_event,
+    render_answer,
+)
+from lepus_agent.tools import ToolCall
+
+from .dialogs import Approval, Sessions, ToolDetails
+
+LOGO = r"""
+ (\_/)    █    █▀▀  █▀█  █ █  █▀▀
+ (•.•)    █    █▀▀  █▀▀  █ █  ▀▀█
+ /   \    ▀▀▀  ▀▀▀  ▀    ▀▀▀  ▀▀▀
+"""
+
+
+class Composer(TextArea):
+    class Submitted(Message):
+        pass
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key in ("enter", "shift+enter", "ctrl+j"):
+            event.stop()
+            event.prevent_default()
+            if event.key == "enter":
+                self.post_message(self.Submitted())
+            else:
+                self.insert("\n")
+
+
+class LepusApp(App[None]):
+    TITLE = "Lepus"
+    CSS_PATH = "lepus.tcss"
+    ENABLE_COMMAND_PALETTE = False
+    VERTICAL_BREAKPOINTS: ClassVar = [(0, "compact"), (19, "regular")]
+    BINDINGS: ClassVar = [
+        Binding("ctrl+n", "new", "新会话", priority=True),
+        Binding("ctrl+s", "sessions", "会话", priority=True),
+        Binding("ctrl+t", "tools", "工具", priority=True),
+        Binding("escape", "cancel", "中断"),
+        Binding("ctrl+q", "quit", "退出", priority=True),
+        Binding("pageup", "scroll_up", show=False, priority=True),
+        Binding("pagedown", "scroll_down", show=False, priority=True),
+    ]
+
+    def __init__(self, chat: Conversation):
+        super().__init__()
+        self.chat = chat
+        self.turn: Worker | None = None
+        self.transcript = VerticalScroll(id="messages")
+        self.editor = Composer(
+            placeholder="输入问题…", id="prompt", highlight_cursor_line=False
+        )
+        self.status = Static(markup=False, id="status")
+        self.session_label = Static(markup=False, id="session")
+        self.model_label = Static(markup=False, id="model")
+        self.send_button = Button("发送 ↵", id="send")
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="top"):
+            yield Static("LEPUS", id="brand")
+            yield self.session_label
+            yield self.model_label
+        yield self.transcript
+        yield self.status
+        with Horizontal(id="compose"):
+            yield self.editor
+            yield self.send_button
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        await self._render_session()
+
+    def _idle(self) -> None:
+        self.model_label.update(self.chat.model)
+        if self.chat.configuration_error:
+            self.status.update(f"{self.chat.configuration_error} · 保存后重新发送")
+        else:
+            self.status.update("Enter 发送   Ctrl+J 换行   PgUp / PgDn 滚动")
+        self.send_button.label = "发送 ↵"
+        self.refresh_bindings()
+        self.editor.focus()
+
+    async def _render_session(self) -> None:
+        self.session_label.update(self.chat.session_id)
+        await self.transcript.remove_children()
+        if self.chat.history:
+            for role, content in self.chat.history:
+                await self._append(role, content)
+        else:
+            await self.transcript.mount(
+                Static(
+                    f"{LOGO}\n{Path.cwd().name.center(34)}", id="welcome", markup=False
+                )
+            )
+        self.editor.load_text("")
+        self._idle()
+
+    async def _append(self, role: str, text: str) -> None:
+        if role == "assistant":
+            await self.transcript.mount(
+                Static("Lepus", classes="author"),
+                Static(render_answer(text), classes="assistant"),
+            )
+        else:
+            await self.transcript.mount(Static(text, markup=False, classes=role))
+        self.call_after_refresh(self.transcript.scroll_end, animate=False)
+
+    def on_composer_submitted(self) -> None:
+        self._send()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button is self.send_button:
+            if self.turn is not None:
+                self.action_cancel()
+            else:
+                self._send()
+
+    def _send(self) -> None:
+        prompt = self.editor.text.strip()
+        if not prompt or self.turn is not None:
+            return
+        self.editor.load_text("")
+        self.send_button.label = "中断"
+        self.status.update("正在准备对话…")
+        self.turn = self.run_worker(self._respond(prompt), name="agent")
+        self.refresh_bindings()
+
+    async def _confirm(self, call: ToolCall) -> bool:
+        return bool(await self.push_screen_wait(Approval(call)))
+
+    def _on_event(self, event: RunEvent) -> None:
+        summary = describe_event(event)
+        if summary:
+            self.status.update(summary)
+
+    async def _respond(self, prompt: str) -> None:
+        await self.transcript.query("#welcome").remove()
+        await self._append("user", prompt)
+        try:
+            answer = await self.chat.send(prompt, self._confirm, self._on_event)
+        except TURN_ERRORS as exc:
+            await self._append("error", str(exc))
+            if not self.editor.text:
+                self.editor.load_text(prompt)
+            return
+        await self._append("assistant", answer)
+
+    async def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if event.worker is not self.turn:
+            return
+        if event.state == WorkerState.CANCELLED:
+            await self._append("notice", "本轮已中断")
+        if event.state in (
+            WorkerState.SUCCESS,
+            WorkerState.ERROR,
+            WorkerState.CANCELLED,
+        ):
+            self.turn = None
+            self._idle()
+
+    def action_cancel(self) -> None:
+        if self.turn is not None:
+            self.turn.cancel()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if len(self.screen_stack) > 1 and action != "quit":
+            return False
+        if action == "cancel":
+            return self.turn is not None
+        if action in {"new", "sessions", "tools"} and self.turn is not None:
+            return None
+        return True
+
+    async def action_new(self) -> None:
+        self.chat.select()
+        await self._render_session()
+
+    def action_sessions(self) -> None:
+        try:
+            sessions = self.chat.sessions()
+        except TURN_ERRORS as exc:
+            self.status.update(str(exc))
+            return
+        self.push_screen(Sessions(sessions, self.chat.session_id), self._resume)
+
+    async def _resume(self, session_id: str | None) -> None:
+        if session_id is None or session_id == self.chat.session_id:
+            return
+        try:
+            self.chat.select(session_id)
+        except TURN_ERRORS as exc:
+            self.status.update(str(exc))
+            return
+        await self._render_session()
+
+    def action_tools(self) -> None:
+        try:
+            self.push_screen(ToolDetails(self.chat.tool_details()))
+        except TURN_ERRORS as exc:
+            self.status.update(str(exc))
+
+    def action_scroll_up(self) -> None:
+        self.transcript.scroll_page_up(animate=False)
+
+    def action_scroll_down(self) -> None:
+        self.transcript.scroll_page_down(animate=False)
+
+    async def action_quit(self) -> None:
+        if self.turn is not None:
+            self.turn.cancel()
+        self.exit()

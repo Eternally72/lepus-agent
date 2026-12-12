@@ -1,0 +1,60 @@
+"""Shared file access for project instructions and workspace tools."""
+
+import os
+import stat
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from typing import BinaryIO
+
+
+def _relative_path(root: Path, profile: Path, path: str) -> Path:
+    if not isinstance(path, str) or not path or Path(path).is_absolute():
+        raise ValueError("请使用工作目录内的相对文件路径")
+    target = (root / path).resolve(strict=True)
+    if not target.is_relative_to(root) or target == root:
+        raise ValueError("只能读取工作目录内的文件")
+    relative = target.relative_to(root)
+    if any(
+        part == ".git"
+        or part == ".env"
+        or (part.startswith(".env.") and part != ".env.example")
+        for part in relative.parts
+    ):
+        raise ValueError("此文件属于凭据或 Git 内部数据")
+    if target.is_relative_to(profile):
+        parts = target.relative_to(profile).parts
+        if parts and (
+            parts[0].startswith("state.db") or parts[0] in {"memories", "locks"}
+        ):
+            raise ValueError("请通过会话和记忆接口访问个人资料")
+    return relative
+
+
+@contextmanager
+def open_workspace_file(
+    root: Path, profile: Path, path: str
+) -> Iterator[tuple[Path, BinaryIO]]:
+    """Open a regular file under the resolved workspace and profile boundaries."""
+    relative = _relative_path(root, profile, path)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with ExitStack() as stack:
+        if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
+            # Open each component of the checked path without following replacement links.
+            dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory = os.open(root, dir_flags)
+            stack.callback(os.close, directory)
+            for part in relative.parts[:-1]:
+                directory = os.open(part, dir_flags, dir_fd=directory)
+                stack.callback(os.close, directory)
+            fd = os.open(relative.name, flags | os.O_NOFOLLOW, dir_fd=directory)
+        else:
+            fd = os.open(root / relative, flags)
+        source = stack.enter_context(os.fdopen(fd, "rb"))
+        info = os.fstat(fd)
+        target = (root / relative).resolve(strict=True)
+        if target != root / relative or not os.path.samestat(info, target.stat()):
+            raise ValueError("读取时文件路径发生变化")
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("只能读取普通文本文件")
+        yield relative, source

@@ -1,0 +1,93 @@
+import asyncio
+import inspect
+import json
+import logging
+from collections.abc import Sequence
+
+from lepus_agent.events import NO_EVENTS, RunEvents
+
+from .base import Permission, ToolCall, ToolResult
+from .permissions import ToolPolicy
+from .registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
+
+
+async def execute_tool(
+    call: ToolCall,
+    registry: ToolRegistry,
+    *,
+    policy: ToolPolicy | None = None,
+    events: RunEvents = NO_EVENTS,
+    step: int | None = None,
+) -> ToolResult:
+    def emit(kind: str) -> None:
+        events.emit(kind, step=step, tool_name=call.name, tool_call_id=call.id)
+
+    tool = registry.get(call.name)
+    if tool is None:
+        emit("tool.failed")
+        return ToolResult(call.id, f"工具调用失败：未知工具 {call.name}")
+
+    logger.debug("执行工具 %s，调用 ID %s", call.name, call.id)
+    try:
+        arguments = json.loads(call.arguments)
+        if not isinstance(arguments, dict):
+            raise TypeError("参数必须是 JSON 对象")
+    except (ValueError, TypeError) as exc:
+        emit("tool.failed")
+        return ToolResult(call.id, f"工具调用失败：{exc}")
+
+    policy = policy or ToolPolicy()
+    permission = Permission(policy.overrides.get(call.name, tool.permission))
+    allowed = permission == Permission.ALLOW
+    if permission == Permission.ASK:
+        emit("tool.approval_requested")
+        allowed = policy.confirm is not None and await policy.confirm(call)
+    if not allowed:
+        emit("tool.denied")
+        return ToolResult(call.id, f"权限拒绝：{call.name} 未执行")
+
+    emit("tool.started")
+    try:
+        content = tool.handler(**arguments)
+        if inspect.isawaitable(content):
+            content = await content
+        if not isinstance(content, str):
+            raise TypeError("工具必须返回字符串")
+    except (ValueError, TypeError) as exc:
+        emit("tool.failed")
+        return ToolResult(call.id, f"工具调用失败：{exc}")
+    except asyncio.CancelledError:
+        emit("tool.cancelled")
+        raise
+    except Exception:
+        emit("tool.failed")
+        logger.exception("工具 %s 执行异常，调用 ID %s", call.name, call.id)
+        return ToolResult(call.id, f"工具调用失败：{call.name} 执行异常")
+    emit("tool.succeeded")
+    return ToolResult(call.id, content)
+
+
+async def execute_calls(
+    calls: Sequence[ToolCall],
+    registry: ToolRegistry,
+    *,
+    policy: ToolPolicy | None = None,
+    events: RunEvents = NO_EVENTS,
+    step: int | None = None,
+) -> list[ToolResult]:
+    """Finish each call before starting the next one in the same assistant turn."""
+    # Validate the entire batch before any handler can change external state.
+    seen: set[str] = set()
+    for call in calls:
+        if not isinstance(call.id, str) or not call.id.strip() or call.id in seen:
+            raise ValueError("同一批工具调用的调用 ID 必须非空且唯一")
+        seen.add(call.id)
+
+    results = []
+    for call in calls:
+        results.append(
+            await execute_tool(call, registry, policy=policy, events=events, step=step)
+        )
+    return results

@@ -1,0 +1,165 @@
+"""Conversation state shared by the line-oriented and full-screen terminals."""
+
+import argparse
+import json
+import sqlite3
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from uuid import uuid4
+
+from rich.markdown import Markdown
+
+from lepus_agent.cli import ask
+from lepus_agent.config import Settings, profile_home
+from lepus_agent.core.loop import StepLimitExceeded
+from lepus_agent.events import RunEvent
+from lepus_agent.memory.history import SessionSummary, list_sessions, read_history
+from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
+
+TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
+
+
+def _permission(value: str) -> tuple[str, Permission]:
+    name, _, mode = value.partition("=")
+    if not name or mode not in Permission:
+        raise argparse.ArgumentTypeError("格式为 工具名=allow|ask|deny")
+    return name, Permission(mode)
+
+
+def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
+    parser.add_argument(
+        "--tool-permission",
+        metavar="TOOL=MODE",
+        action="append",
+        type=_permission,
+        default=[],
+        help="工具权限 allow、ask 或 deny，可重复指定",
+    )
+    return parser
+
+
+def tool_arguments(call: ToolCall) -> str:
+    try:
+        arguments = json.loads(call.arguments)
+    except ValueError:
+        # The history may include a failed call with malformed arguments.
+        return call.arguments
+    return json.dumps(arguments, ensure_ascii=False, indent=2)
+
+
+def render_answer(text: str) -> Markdown:
+    return Markdown(text, hyperlinks=False, code_theme="monokai")
+
+
+def describe_event(event: RunEvent) -> str:
+    if event.kind == "model.started":
+        return f"正在请求模型 · 第 {event.step} 步"
+    label = {
+        "tool.approval_requested": "等待确认",
+        "tool.started": "正在执行",
+        "tool.succeeded": "已完成",
+        "tool.failed": "执行失败",
+        "tool.denied": "已拒绝",
+        "tool.cancelled": "已取消",
+    }.get(event.kind)
+    return f"{event.tool_name} · {label}" if label else ""
+
+
+class Conversation:
+    """Keep UI state per session. The agent owns persistence and context replay."""
+
+    def __init__(self, session_id: str | None, overrides: dict[str, Permission]):
+        self.home: Path
+        self.overrides = overrides
+        self.events: list[RunEvent] = []
+        self.settings: Settings | None = None
+        self.configuration_error = ""
+        self._load_settings()
+        self.select(session_id)
+
+    def _load_settings(self) -> None:
+        try:
+            self.settings = Settings.load()
+        except ValueError as exc:
+            self.home = profile_home()
+            self.configuration_error = str(exc)
+        else:
+            self.home = self.settings.home
+            self.configuration_error = ""
+
+    @property
+    def model(self) -> str:
+        return self.settings.model if self.settings else "尚未配置模型"
+
+    def sessions(self) -> list[SessionSummary]:
+        return list_sessions(self.home)
+
+    def select(self, session_id: str | None = None) -> None:
+        if session_id is not None and not session_id.strip():
+            raise ValueError("会话名称不能为空")
+        messages = read_history(self.home, session_id) if session_id else []
+        self.session_id = session_id or uuid4().hex
+        self.history: list[tuple[str, str]] = []
+        self.events.clear()
+        for message in messages:
+            if isinstance(message, TextMessage):
+                self.history.append(("user", message.content))
+            elif (
+                isinstance(message, AssistantMessage)
+                and not message.tool_calls
+                and message.content
+            ):
+                self.history.append(("assistant", message.content))
+
+    def tool_details(self) -> str:
+        latest = {
+            (event.step, event.tool_call_id): event
+            for event in self.events
+            if event.tool_call_id
+        }
+        lines = [
+            f"{event.tool_call_id} · {describe_event(event)}"
+            for event in latest.values()
+        ]
+        calls = {}
+        entries = []
+        for message in read_history(self.home, self.session_id):
+            if isinstance(message, AssistantMessage):
+                calls = {call.id: call for call in message.tool_calls}
+            elif isinstance(message, ToolResult) and message.tool_call_id in calls:
+                call = calls[message.tool_call_id]
+                entries.append(
+                    f"{call.name} · {call.id}\n参数\n{tool_arguments(call)}\n结果\n{message.content}"
+                )
+        if entries:
+            lines.append("\n\n".join(reversed(entries)))
+        return "\n".join(lines) or "本会话暂无工具调用"
+
+    async def send(
+        self,
+        prompt: str,
+        confirm: Callable[[ToolCall], Awaitable[bool]],
+        on_event: Callable[[RunEvent], None],
+    ) -> str:
+        if self.settings is None:
+            self._load_settings()
+        if self.settings is None:
+            raise ValueError(self.configuration_error)
+        self.events.clear()
+
+        def receive(event: RunEvent) -> None:
+            self.events.append(event)
+            on_event(event)
+
+        answer = await ask(
+            prompt,
+            self.settings,
+            session_id=self.session_id,
+            policy=ToolPolicy(self.overrides, confirm),
+            on_event=receive,
+        )
+        self.history.extend([("user", prompt), ("assistant", answer)])
+        return answer

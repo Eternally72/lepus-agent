@@ -1,0 +1,66 @@
+import asyncio
+import logging
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from uuid import uuid4
+
+from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
+from lepus_agent.core.loop import run_turn
+from lepus_agent.core.prompt import build_system_prompt
+from lepus_agent.events import RunEvent, RunEvents
+from lepus_agent.memory.history import open_session
+from lepus_agent.memory.notes import MemoryStore
+from lepus_agent.provider.base import Message, ModelProvider
+from lepus_agent.tools import ToolPolicy, build_tools
+
+logger = logging.getLogger(__name__)
+
+
+async def run_agent(
+    prompt: str,
+    provider: ModelProvider,
+    *,
+    home: Path,
+    workspace: Path,
+    session_id: str | None = None,
+    budget: ContextBudget = DEFAULT_BUDGET,
+    on_event: Callable[[RunEvent], None] | None = None,
+    policy: ToolPolicy | None = None,
+) -> str:
+    """Run one turn against a profile and commit its messages on success."""
+    if session_id is None:
+        session_id = uuid4().hex
+    with open_session(home, session_id) as session:
+
+        def publish(event: RunEvent, messages: Sequence[Message] | None = None) -> None:
+            session.record_event(event, messages)
+            if on_event is not None:
+                try:
+                    on_event(event)
+                except Exception:
+                    logger.exception("运行事件监听器出错")
+
+        events = RunEvents(session_id, uuid4().hex, publish)
+        events.emit("turn.started")
+        try:
+            memory = MemoryStore(home / "memories")
+            result = await run_turn(
+                prompt,
+                provider,
+                history=session.load(),
+                system_prompt=build_system_prompt(home, workspace, memory),
+                tools=build_tools(memory=memory, workspace=workspace, home=home),
+                budget=budget,
+                events=events,
+                policy=policy,
+            )
+            publish(
+                RunEvent("turn.completed", session_id, events.turn_id), result.messages
+            )
+        except KeyboardInterrupt, asyncio.CancelledError:
+            events.emit("turn.cancelled")
+            raise
+        except Exception as exc:
+            events.emit("turn.failed", detail=type(exc).__name__)
+            raise
+        return result.answer

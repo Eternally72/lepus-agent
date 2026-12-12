@@ -1,0 +1,37 @@
+"""Public command entry point and one-shot Agent invocation."""
+
+from collections.abc import Callable
+from pathlib import Path
+
+from lepus_agent.config import Settings
+from lepus_agent.core.agent import run_agent
+from lepus_agent.events import RunEvent
+from lepus_agent.provider.openai import openai_provider
+from lepus_agent.tools import ToolPolicy
+
+
+async def ask(
+    prompt: str,
+    settings: Settings,
+    *,
+    session_id: str | None = None,
+    policy: ToolPolicy | None = None,
+    on_event: Callable[[RunEvent], None] | None = None,
+) -> str:
+    async with openai_provider(settings) as provider:
+        return await run_agent(
+            prompt,
+            provider,
+            home=settings.home,
+            workspace=Path.cwd(),
+            session_id=session_id,
+            budget=settings.budget,
+            policy=policy,
+            on_event=on_event,
+        )
+
+
+def main() -> int:
+    from lepus_agent.lepus_cli.main import main as launch
+
+    return launch()
