@@ -113,12 +113,26 @@ class SummaryTests(unittest.IsolatedAsyncioTestCase):
             open_session(self.home, "s", self.root) as session,
         ):
             db = session.db
-            store = AtomicStore(db, self.root, "run")
-            item = store.record("old")
+            # Seed the original schema directly. Today's writer needs the
+            # classification columns that the migration is about to add.
+            with db:
+                db.execute(
+                    "INSERT INTO memories VALUES ('id',?,'fact',1,0)", (str(self.root),)
+                )
+                db.execute("""INSERT INTO memory_versions VALUES
+                    (1,'id',1,'old','[]',1,NULL,1,NULL,NULL)""")
+                db.execute("INSERT INTO memory_sources VALUES(1,'run','op','hash')")
+                db.execute(
+                    "INSERT INTO memory_fts(rowid,terms,aliases) VALUES(1,'old','')"
+                )
         with open_session(self.home, "s", self.root) as session:
             db = session.db
             store = AtomicStore(db, self.root, "run")
             migrate(db)
-            self.assertEqual(store.get(item.id), item)
+            item = store.get("id")
+            self.assertEqual(item.content, "old")
+            self.assertEqual(store.sources(item), ["run"])
+            self.assertEqual((item.domain, item.signal, item.declared), ("", "", False))
+            self.assertEqual(store.revise("id", 1, "new", domain="工具").version, 2)
             self.assertEqual(load_digest(db, str(self.root), "s").turn_count, 0)
             self.assertEqual(db.execute("pragma foreign_key_check").fetchall(), [])

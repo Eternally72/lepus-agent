@@ -22,7 +22,8 @@ RELATIONS = {
     "same_entity": 0.25,
 }
 COLUMNS = """v.id, m.id, m.version, v.version, v.content, m.kind, m.workspace, m.archived,
-    v.recorded_at, v.occurred_at, v.valid_from, v.valid_until, v.closed_by, v.aliases"""
+    v.recorded_at, v.occurred_at, v.valid_from, v.valid_until, v.closed_by, v.aliases,
+    v.domain, v.signal, v.declared"""
 TABLES = "memory_versions v JOIN memories m ON m.id=v.memory_id"
 
 
@@ -42,6 +43,9 @@ class Memory:
     valid_until: float | None
     closed_by: str | None
     aliases_json: str
+    domain: str
+    signal: str
+    declared: bool
 
     @property
     def aliases(self) -> list[str]:
@@ -108,6 +112,21 @@ def _validate(content: str, aliases: list[str]) -> tuple[str, list[str]]:
     ):
         raise ValueError("别名必须是不超过 10 项的短文本列表")
     return content.strip(), sorted({normalize(a) for a in aliases})
+
+
+def classify(domain: str, signal: str) -> tuple[str, str]:
+    """Normalize a broad category and an optional, reviewable preference signal."""
+    if not isinstance(domain, str) or not domain.isprintable() or len(domain) > 60:
+        raise ValueError("领域须为不超过 60 字的单行文本")
+    if not isinstance(signal, str) or not signal.isprintable():
+        raise ValueError("画像线索须为单行文本")
+    if signal:
+        key, _, value = signal.partition("=")
+        key, value = normalize(key), value.strip()
+        if not 0 < len(key) <= 40 or "=" in key or not 0 < len(value) <= 120:
+            raise ValueError("请用 键=值 表示画像线索，键最多 40 字，值最多 120 字")
+        signal = f"{key}={value}"
+    return normalize(domain), signal
 
 
 @contextmanager
@@ -210,13 +229,16 @@ class AtomicStore:
         start: float,
         end: float | None,
         occurred: float | None,
+        domain: str,
+        signal: str,
+        declared: bool,
     ) -> int:
         if end is not None and end <= start:
             raise ValueError("有效期结束时间必须晚于开始时间")
         rowid = self.db.execute(
             """INSERT INTO memory_versions
-          (memory_id, version, content, aliases, recorded_at, occurred_at, valid_from, valid_until)
-          VALUES(?,?,?,?,?,?,?,?)""",
+          (memory_id, version, content, aliases, recorded_at, occurred_at, valid_from, valid_until,
+           domain, signal, declared) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 memory_id,
                 version,
@@ -226,6 +248,9 @@ class AtomicStore:
                 occurred,
                 start,
                 end,
+                domain,
+                signal,
+                declared,
             ),
         ).lastrowid
         self.db.execute(
@@ -287,8 +312,14 @@ class AtomicStore:
         occurred_at: float | None = None,
         global_scope: bool = False,
         operation: str | None = None,
+        domain: str = "",
+        signal: str = "",
+        declared: bool = False,
     ) -> Memory:
         content, aliases = _validate(content, [] if aliases is None else aliases)
+        domain, signal = classify(domain, signal)
+        if declared and (kind != "preference" or not signal or content != signal):
+            raise ValueError("声明须与偏好内容一致")
         if kind not in KINDS:
             raise ValueError("未知的记忆类型")
         for timestamp in (valid_from, valid_until, occurred_at):
@@ -306,6 +337,7 @@ class AtomicStore:
             valid_from,
             valid_until,
             occurred_at,
+            *((domain, signal, declared) if domain or signal else ()),
         )
         with write_transaction(self.db):
             existing = self._existing(operation, fingerprint)
@@ -315,7 +347,8 @@ class AtomicStore:
                 f"""SELECT m.id,v.id FROM {TABLES}
                 WHERE m.workspace=? AND m.archived=0 AND v.version=m.version AND m.kind=?
                 AND v.content=? AND v.aliases=? AND v.occurred_at IS ? AND v.valid_until IS ?
-                AND (v.valid_from=? OR (? IS NULL AND v.valid_from<=?)) LIMIT 1""",
+                AND (v.valid_from=? OR (? IS NULL AND v.valid_from<=?))
+                AND v.domain=? AND v.signal=? AND v.declared=? LIMIT 1""",
                 (
                     workspace,
                     kind,
@@ -326,6 +359,9 @@ class AtomicStore:
                     valid_from,
                     valid_from,
                     time(),
+                    domain,
+                    signal,
+                    declared,
                 ),
             ).fetchone()
             if row:
@@ -344,6 +380,9 @@ class AtomicStore:
                     time() if valid_from is None else valid_from,
                     valid_until,
                     occurred_at,
+                    domain,
+                    signal,
+                    declared,
                 )
             if related_id is not None:
                 other = self.get(related_id)
@@ -364,6 +403,9 @@ class AtomicStore:
         valid_until: float | None = None,
         operation: str | None = None,
         allow_global: bool = False,
+        domain: str | None = None,
+        signal: str = "",
+        declared: bool = False,
     ) -> Memory:
         _timestamp(valid_until)
         operation = operation or uuid4().hex
@@ -376,13 +418,18 @@ class AtomicStore:
             aliases,
             correction,
             valid_until,
+            *((domain, signal, declared) if domain is not None or signal else ()),
         )
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with write_transaction(self.db):
             existing = self._existing(operation, fingerprint)
             if existing:
                 return existing
             old = self._editable(memory_id, version, allow_global=allow_global)
+            domain, signal = classify(old.domain if domain is None else domain, signal)
+            if old.declared != declared or (
+                declared and (not signal or content != signal)
+            ):
+                raise ValueError("请用 declare 修改明确声明")
             if old.archived:
                 raise ValueError("请先恢复归档记忆")
             content, aliases = _validate(
@@ -416,6 +463,9 @@ class AtomicStore:
                 start,
                 valid_until,
                 old.occurred_at if correction else None,
+                domain,
+                signal,
+                declared,
             )
             self._source(rowid, operation, fingerprint)
             return self.get(memory_id, history=True)

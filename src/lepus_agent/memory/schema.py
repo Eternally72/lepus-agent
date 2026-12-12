@@ -71,7 +71,29 @@ _V3 = (
         BEGIN DELETE FROM memory_candidates WHERE turn_id=new.turn_id; END""",
 )
 
-_MIGRATIONS = (_V1, _V2, _V3)
+_V4 = (
+    "ALTER TABLE memory_versions ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memory_versions ADD COLUMN signal TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memory_versions ADD COLUMN declared INTEGER NOT NULL DEFAULT 0",
+    "CREATE INDEX versions_by_domain ON memory_versions(domain) WHERE domain!=''",
+    "CREATE INDEX versions_by_signal ON memory_versions(signal) WHERE signal!=''",
+    "ALTER TABLE memory_candidates ADD COLUMN domain TEXT",
+    "ALTER TABLE memory_candidates ADD COLUMN signal TEXT",
+    # A confirmation belongs to two exact source versions. A rejection is
+    # scoped to the claim, without retaining copies of the rejected text.
+    """CREATE TABLE profile_reviews (
+        workspace TEXT NOT NULL, claim TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('confirmed','rejected')),
+        first_version INTEGER REFERENCES memory_versions ON DELETE CASCADE,
+        second_version INTEGER REFERENCES memory_versions ON DELETE CASCADE,
+        PRIMARY KEY(workspace,claim),
+        CHECK((status='rejected' AND first_version IS NULL AND second_version IS NULL)
+           OR (status='confirmed' AND first_version IS NOT NULL AND second_version IS NOT NULL
+               AND first_version != second_version))
+    )""",
+)
+
+_MIGRATIONS = (_V1, _V2, _V3, _V4)
 
 
 def migrate(db: sqlite3.Connection) -> None:

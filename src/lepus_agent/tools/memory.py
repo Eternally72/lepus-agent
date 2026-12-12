@@ -1,6 +1,8 @@
 from typing import TYPE_CHECKING
 
 from lepus_agent.memory.display import describe, describe_recall, timestamp
+from lepus_agent.memory.domains import describe_domains, domains
+from lepus_agent.memory.profiles import profiles
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import KINDS, RELATIONS
 from lepus_agent.memory.topics import describe_topics, topics
@@ -52,9 +54,24 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             or (at is not None and history)
         ):
             raise ValueError("提供检索词，history 与 at 不能同时指定")
-        if query.startswith("topic:"):
+        if query.startswith(("topic:", "domain:", "profile:")):
             if history or at is not None:
-                raise ValueError("主题仅支持当前有效记忆")
+                raise ValueError("主题、领域和画像仅支持当前有效记忆")
+            if query.startswith("domain:"):
+                return describe_domains(
+                    domains(store, query.removeprefix("domain:") or None)
+                )
+            if query.startswith("profile:"):
+                user = engine.notes.read("user", bounded=True)
+                key = query.removeprefix("profile:").strip().casefold()
+                return (
+                    "\n".join(
+                        p.reference()
+                        for p in profiles(store, user)
+                        if p.active and (not key or p.key == key)
+                    )
+                    or "暂无生效的结构化画像"
+                )
             return describe_topics(topics(store, query.removeprefix("topic:")))
         if query in ("USER.md", "MEMORY.md"):
             return (
@@ -75,7 +92,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             Tool(
                 ToolDefinition(
                     "memory_search",
-                    "查关键词、ID、topic:主题名、USER.md 或 MEMORY.md。history 含旧记录，at 查 ISO 时间。",
+                    "查关键词、ID、topic:主题、domain:领域、profile:画像键、USER.md 或 MEMORY.md。history 含旧记录，at 查 ISO 时间。",
                     {
                         "type": "object",
                         "properties": {
@@ -103,6 +120,8 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
         related_id: str | None = None,
         relation: str = "related_event",
         aliases: list[str] | None = None,
+        domain: str | None = None,
+        signal: str = "",
         valid_until: str | None = None,
     ) -> str:
         if action == "add":
@@ -116,6 +135,8 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 related_id=related_id,
                 relation=relation,
                 aliases=aliases,
+                domain=domain if domain is not None else "",
+                signal=signal,
                 valid_until=timestamp(valid_until),
                 operation=call_id,
             )
@@ -134,6 +155,8 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 content,
                 correction=action == "correct",
                 aliases=aliases,
+                domain=domain,
+                signal=signal,
                 valid_until=timestamp(valid_until),
                 operation=call_id,
             )
@@ -160,6 +183,11 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                             "related_id": string,
                             "relation": {"type": "string", "enum": list(RELATIONS)},
                             "aliases": {"type": "array", "items": string},
+                            "domain": {"type": "string", "description": "所属领域"},
+                            "signal": {
+                                "type": "string",
+                                "description": "可选偏好线索 键=值，仍须用户另行确认",
+                            },
                             "valid_until": string,
                         },
                         "required": ["action"],

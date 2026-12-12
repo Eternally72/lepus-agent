@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvents
@@ -11,6 +11,7 @@ from lepus_agent.memory.candidates import decide, extract_candidates, pending
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.retrieval import recall
+from lepus_agent.memory.schema import _V1, _V2, _V3
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError
 from lepus_agent.tools import Permission, ToolPolicy
@@ -178,6 +179,34 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.events[-1].kind, "memory.extraction_failed")
         self.assertEqual(self.db.execute("SELECT count(*) FROM turns").fetchone()[0], 4)
         self.assertFalse(pending(self.db, self.root, REVIEW))
+
+    async def test_invalid_or_sensitive_classification_is_never_promoted(self):
+        for fields in ({"domain": []}, {"signal": "无键值"}, {"signal": "密码=示例"}):
+            with self.assertLogs("lepus_agent.memory.candidates", level="WARNING"):
+                await self.send(response(dict(PROPOSAL, **fields)))
+            self.assertEqual(self.events[-1].kind, "memory.extraction_failed")
+        self.assertFalse(pending(self.db, self.root, REVIEW))
+
+    def test_v3_pending_candidate_survives_upgrade_without_invented_signals(self):
+        home = self.root / "legacy"
+        with (
+            patch("lepus_agent.memory.schema._MIGRATIONS", (_V1, _V2, _V3)),
+            open_session(home, "before", self.root) as old,
+            old.db,
+        ):
+            old.db.execute(
+                "INSERT INTO turns(session_id,turn_id,workspace,messages) VALUES('before','t',?,'[]')",
+                (str(self.root),),
+            )
+            old.db.execute("""INSERT INTO memory_candidates VALUES(
+                'id','t','hash','pending','使用 uv','使用 uv','fact','["青禾"]',1)""")
+        with open_session(home, "after", self.root) as new:
+            [item] = pending(new.db, self.root, REVIEW)
+            self.assertEqual((item.domain, item.signal), ("", ""))
+            memory = decide(new.db, self.root, REVIEW, item.id, approve=True)
+            self.assertEqual(
+                (memory.aliases, memory.domain, memory.signal), (["青禾"], "", "")
+            )
 
     async def test_defaults_off_denial_sensitive_or_failed_turn_skip_extraction(self):
         for opts in (

@@ -4,11 +4,13 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from .domains import Domain, domains
 from .lexical import match_query, normalize
 from .notes import MemoryStore
 from .policy import MemoryPolicy
+from .profiles import profiles
 from .retrieval import Recall, recall
-from .store import AtomicStore
+from .store import AtomicStore, Memory
 from .topics import Topic, topics
 
 logger = logging.getLogger(__name__)
@@ -26,9 +28,10 @@ class MemoryEngine:
         self.policy = policy
         self.store = AtomicStore(db, workspace, turn_id)
         self.notes = MemoryStore(home / "memories")
-        self.fixed: list[str] = []
+        self.fixed: dict[str, str] = {}
         self.snapshot = Recall(())
-        self.topic: Topic | None = None
+        self.group: Topic | None = None
+        self.profile_ids: list[str] = []
 
     def prepare(self, prompt: str) -> None:
         if self.policy.read != "auto":
@@ -36,12 +39,27 @@ class MemoryEngine:
         for target in ("user", "memory"):
             text = self.notes.read(target, bounded=True)
             if text:
-                self.fixed.append(f"## {self.notes.targets[target][0]}\n{text}")
-        if len(prompt) > 4000 or not match_query(prompt):
-            return
+                self.fixed[target] = text
+        query = normalize(prompt[:4000])
         try:
+            selected = [
+                p for p in profiles(self.store, self.fixed.get("user", "")) if p.active
+            ]
+            selected.sort(
+                key=lambda p: (
+                    p.key not in query,
+                    p.status != "declared",
+                    -p.sources[0].rowid,
+                )
+            )
+            self.profile_ids = [p.id for p in selected[:4]]
+            if len(prompt) > 4000 or not match_query(prompt):
+                return
             self.snapshot = recall(self.store, prompt, graph=self.policy.graph)
-            query = normalize(prompt)
+            # An explicit domain can match even if its name is absent from L0 text.
+            if matches := domains(self.store, query=query, limit=1):
+                self.group = matches[0]
+                return
             labels = {
                 label
                 for hit in self.snapshot.hits
@@ -55,37 +73,88 @@ class MemoryEngine:
                     min(labels, key=lambda name: (-len(name), name)),
                     limit=1,
                 )
-                self.topic = matches[0] if matches else None
+                self.group = matches[0] if matches else None
         except sqlite3.OperationalError:
             logger.warning("记忆检索暂不可用，跳过本轮自动召回")
+            self.invalidate()
 
     def invalidate(self) -> None:
         self.snapshot = Recall(())
-        self.topic = None
+        self.group = None
+        self.profile_ids = []
 
     def references(self) -> list[str]:
-        # The candidate set is frozen. Never put a superseded version back
-        # into the prompt after a tool call or another session's edit.
-        result = self.fixed.copy()
+        if self.policy.read != "auto":
+            return []
+        user = self.notes.read("user", bounded=True)
+        result = [
+            f"## {self.notes.targets[key][0]}\n{text}"
+            for key, text in self.fixed.items()
+            if key != "user" or text == user
+        ]
+        if not (self.profile_ids or self.snapshot.hits or self.group):
+            return result
+        try:
+            return result + self._current(user)
+        except sqlite3.OperationalError:
+            logger.warning("记忆复核失败，跳过本轮结构化记忆")
+            return result
+
+    def _current(self, user: str) -> list[str]:
+        # Re-check exact versions and review decisions. New data waits until
+        # the next turn; invalidated evidence disappears on the next model step.
+        result = []
         covered: set[str] = set()
+        current = profiles(self.store, user)
+        active = {p.id: p for p in current if p.active}
+        blocked = {
+            (p.workspace, normalize(p.signal))
+            for p in current
+            if p.conflict or p.status == "rejected"
+        }
+        for key in self.profile_ids:
+            if p := active.get(key):
+                result.append(p.reference())
+                covered.update(m.id for m in p.sources)
+
+        def eligible(m: Memory) -> bool:
+            return (
+                not m.declared
+                and m.id not in covered
+                and (m.workspace, normalize(m.signal)) not in blocked
+            )
+
+        hits = []
         for hit in self.snapshot.hits:
-            if hit.memory.id in covered or len(covered) >= 8:
+            if not eligible(hit.memory):
                 continue
             try:
                 item = self.store.get(hit.memory.id)
             except ValueError:
                 continue
-            if item.version != hit.memory.version:
-                continue
-            result.append(hit.reference())
-            covered.add(item.id)
-            # Keep the strongest direct hit intact, then compact the rest
-            # of its topic without repeating sources in subsequent hits.
-            if len(covered) == 1 and self.topic:
-                current = topics(self.store, self.topic.label, limit=1)
-                if current and current[0].revision == self.topic.revision:
-                    result.append(self.topic.describe(exclude=(item.id,), limit=7))
-                    covered.update(
-                        [m.id for m in self.topic.members if m.id != item.id][:7]
+            if item.version == hit.memory.version:
+                hits.append(hit)
+
+        # Keep the strongest direct hit, then compact the other evidence.
+        if hits and len(covered) < 8:
+            first = hits.pop(0)
+            result.append(first.reference())
+            covered.add(first.memory.id)
+        if self.group and len(covered) < 8:
+            lookup = domains if isinstance(self.group, Domain) else topics
+            matches = lookup(self.store, self.group.label, limit=1)
+            if matches and matches[0].revision == self.group.revision:
+                excluded = tuple(m.id for m in self.group.members if not eligible(m))
+                members = [m for m in self.group.members if m.id not in excluded][
+                    : 8 - len(covered)
+                ]
+                if members:
+                    result.append(
+                        self.group.describe(exclude=excluded, limit=len(members))
                     )
+                    covered.update(m.id for m in members)
+        for hit in hits:
+            if hit.memory.id not in covered and len(covered) < 8:
+                result.append(hit.reference())
+                covered.add(hit.memory.id)
         return result

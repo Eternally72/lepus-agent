@@ -14,7 +14,7 @@ from lepus_agent.events import RunEvents
 from lepus_agent.provider.base import ModelProvider, TextMessage
 
 from .policy import MemoryPolicy
-from .store import KINDS, AtomicStore, Memory, write_transaction
+from .store import KINDS, AtomicStore, Memory, classify, write_transaction
 from .summary import sensitive
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,8 @@ _EXTRACT = """从用户原话提取值得跨会话保存的项目事实、偏好
 忽略临时请求、疑问、假设、密钥、隐私凭据、被否认或要求遗忘的内容。不得猜测。每条只写一个可独立核实的事实。
 只输出 JSON，格式 {"candidates":[{"content":"事实","evidence":"逐字引用用户原文","kind":"fact","topics":["明确的主题名"]}]}。
 最多 3 条，没有则返回 {"candidates":[]}。每条最多 3 个主题，优先用原文中稳定的项目名和话题名。
+每条可额外提供 domain（简短领域，如软件开发）和 signal（用户偏好线索，格式为 键=值，例如 依赖管理=uv）。
+仅在原话明确体现用户选择时提供 signal，避免敏感信息、临时任务和项目强制约束。无法确定时省略相应字段。
 kind 只能为 """ + ", ".join(KINDS)
 
 
@@ -35,9 +37,23 @@ class Candidate:
     evidence: str
     kind: str
     topics: tuple[str, ...]
+    domain: str
+    signal: str
+
+    def details(self) -> str:
+        lines = [
+            self.content,
+            f"原话「{self.evidence}」",
+            f"主题 {' / '.join(self.topics) or '无'}",
+        ]
+        if self.domain:
+            lines.append(f"领域 {self.domain}")
+        if self.signal:
+            lines.append(f"画像线索 {self.signal}（仍需单独确认画像）")
+        return "\n".join(lines)
 
     def describe(self) -> str:
-        return f"{self.id} · {self.kind} · 会话 {self.session_id}\n{self.content}\n原话「{self.evidence}」\n主题 {' / '.join(self.topics) or '无'}"
+        return f"{self.id} · {self.kind} · 会话 {self.session_id}\n{self.details()}"
 
 
 def _text(value: object, limit: int) -> str:
@@ -51,7 +67,7 @@ def _text(value: object, limit: int) -> str:
     return value.strip()
 
 
-def _parse(text: str, prompt: str) -> list[tuple[str, str, str, list[str]]]:
+def _parse(text: str, prompt: str) -> list[tuple[str, str, str, list[str], str, str]]:
     if len(text) > 8000:
         raise ValueError("候选结果过长")
     data = json.loads(text)
@@ -73,7 +89,19 @@ def _parse(text: str, prompt: str) -> list[tuple[str, str, str, list[str]]]:
             or len(labels) > 3
         ):
             raise ValueError("候选来源或类型无效")
-        result.append((content, evidence, kind, sorted({_text(t, 40) for t in labels})))
+        domain, signal = classify(item.get("domain", ""), item.get("signal", ""))
+        if sensitive(domain) or sensitive(signal):
+            raise ValueError("候选包含敏感信息")
+        result.append(
+            (
+                content,
+                evidence,
+                kind,
+                sorted({_text(t, 40) for t in labels}),
+                domain,
+                signal,
+            )
+        )
     return result
 
 
@@ -111,11 +139,12 @@ async def extract_candidates(
                 (store.turn_id, store.turn_id),
             ).fetchone():
                 return
-            for content, evidence, kind, topics in entries:
+            for content, evidence, kind, topics, domain, signal in entries:
                 key = hashlib.sha256(content.encode()).hexdigest()
                 inserted = db.execute(
                     """INSERT INTO memory_candidates
-                    (id,turn_id,fingerprint,content,evidence,kind,topics,created_at) VALUES (?,?,?,?,?,?,?,?)
+                    (id,turn_id,fingerprint,content,evidence,kind,topics,domain,signal,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(turn_id,fingerprint) DO NOTHING""",
                     (
                         uuid4().hex,
@@ -125,6 +154,8 @@ async def extract_candidates(
                         evidence,
                         kind,
                         json.dumps(topics),
+                        domain,
+                        signal,
                         time(),
                     ),
                 )
@@ -149,13 +180,14 @@ def pending(
     if policy.read == "off":
         raise ValueError("已关闭长期记忆读取")
     rows = db.execute(
-        """SELECT c.id,c.turn_id,t.session_id,c.content,c.evidence,c.kind,c.topics
+        """SELECT c.id,c.turn_id,t.session_id,c.content,c.evidence,c.kind,c.topics,
+        coalesce(c.domain,''),coalesce(c.signal,'')
         FROM memory_candidates c JOIN turns t ON t.turn_id=c.turn_id
         WHERE t.workspace=? AND c.status='pending' AND (? IS NULL OR c.id=?)
         ORDER BY c.created_at,c.id LIMIT 100""",
         (str(workspace.resolve()), candidate_id, candidate_id),
     )
-    return [Candidate(*row[:-1], tuple(json.loads(row[-1]))) for row in rows]
+    return [Candidate(*row[:6], tuple(json.loads(row[6])), *row[7:]) for row in rows]
 
 
 def decide(
@@ -180,10 +212,13 @@ def decide(
                 item.content,
                 kind=item.kind,
                 aliases=list(item.topics),
+                domain=item.domain,
+                signal=item.signal,
                 operation="review-" + item.id,
             )
         db.execute(
-            """UPDATE memory_candidates SET status=?,content=NULL,evidence=NULL,topics=NULL,kind=NULL
+            """UPDATE memory_candidates SET status=?,content=NULL,evidence=NULL,topics=NULL,kind=NULL,
+                  domain=NULL,signal=NULL
                   WHERE id=?""",
             ("approved" if approve else "rejected", item.id),
         )

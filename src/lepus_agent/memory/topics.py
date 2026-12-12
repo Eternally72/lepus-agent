@@ -32,6 +32,9 @@ class Topic:
         ).hexdigest()[:12]
 
     def describe(self, *, exclude: tuple[str, ...] = (), limit: int = 8) -> str:
+        return self._describe("L1", exclude, limit)
+
+    def _describe(self, level: str, exclude: tuple[str, ...], limit: int) -> str:
         groups: dict[str, list[str]] = {}
         members = [m for m in self.members if m.id not in exclude][:limit]
         if not members:
@@ -40,13 +43,18 @@ class Topic:
             text = " ".join(item.content.split())
             if len(text) > 110:
                 text = text[:109] + "…"
+            if level == "L2" and item.aliases:
+                text = f"「{' / '.join(item.aliases[:2])}」{text}"
             groups.setdefault(item.kind, []).append(
                 f"{text} [{item.id} v{item.version}]"
             )
         scope = "项目" if self.workspace else "全局"
-        lines = [
-            f"L1 · {self.label} · {scope} · {len(members)}/{self.count} 条 · {self.revision}"
-        ]
+        amount = (
+            f"{len(members)} 条摘录"
+            if level == "L2"
+            else f"{len(members)}/{self.count} 条"
+        )
+        lines = [f"{level} · {self.label} · {scope} · {amount} · {self.revision}"]
         for kind, label in _LABELS.items():
             if kind in groups:
                 lines.append(f"{label} · " + " / ".join(groups[kind]))

@@ -17,7 +17,7 @@ def _date(value: float | None) -> str:
     return datetime.fromtimestamp(value, UTC).isoformat() if value is not None else "∞"
 
 
-def describe(item: Memory) -> str:
+def describe(item: Memory, *, show_signal: bool = False) -> str:
     scope = "global" if not item.workspace else "project"
     parts = [
         f"{item.id} v{item.version} · {scope} · {item.kind} · {item.status()}",
@@ -25,6 +25,10 @@ def describe(item: Memory) -> str:
     ]
     if item.occurred_at is not None:
         parts.append(f"发生于 {_date(item.occurred_at)}")
+    if item.domain:
+        parts.append(f"领域 {item.domain}")
+    if show_signal and item.signal and not item.declared:
+        parts.append(f"画像线索 {item.signal}")
     parts.append(item.content)
     return "\n".join(parts)
 
