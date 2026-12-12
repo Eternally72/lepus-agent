@@ -86,6 +86,8 @@ class MemoryPanel(ModalScreen[None]):
         ("1", "page(1)", "候选"),
         ("2", "page(2)", "主题"),
         ("3", "page(3)", "摘要"),
+        ("4", "page(4)", "领域"),
+        ("5", "page(5)", "画像"),
         ("left", "move(-1)", "上条"),
         ("right", "move(1)", "下条"),
         ("y", "decide(True)", "批准"),
@@ -105,7 +107,7 @@ class MemoryPanel(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
-            yield Static("1 待审    2 主题    3 会话摘要", classes="tabs")
+            yield Static("1 待审  2 主题  3 摘要  4 领域  5 画像", classes="tabs")
             yield self.caption
             with VerticalScroll():
                 yield self.body
@@ -118,9 +120,16 @@ class MemoryPanel(ModalScreen[None]):
         self.action_page(1)
 
     def action_page(self, page: int) -> None:
+        if self.page != page:
+            self.index = 0
         self.page = page
         self.candidate_id = None
-        self.caption.update(("待审核候选", "L1 主题记忆", "当前会话摘要")[page - 1])
+        self.caption.update(
+            ("待审核候选", "L1 主题记忆", "当前会话摘要", "L2 领域记忆", "L3 用户画像")[
+                page - 1
+            ]
+        )
+        self.query_one("#allow", Button).disabled = False
         try:
             if page == 1:
                 queue = self.chat.candidates()
@@ -130,16 +139,33 @@ class MemoryPanel(ModalScreen[None]):
                     self.candidate_id = item.id
                     self.caption.update(f"待审核候选   {self.index + 1} / {len(queue)}")
                     text = (
-                        f"{item.content}\n原话「{item.evidence}」\n"
-                        f"主题 {' / '.join(item.topics) or '无'}\n"
+                        f"{item.details()}\n"
                         f"{item.kind} · 会话 {item.session_id}\n{item.id}"
                     )
                 else:
                     text = "暂无待审核候选"
             elif page == 2:
                 text = self.chat.topic_details()
-            else:
+            elif page == 3:
                 text = self.chat.summary()
+            elif page == 4:
+                text = self.chat.domain_details()
+            else:
+                items = self.chat.profile_items()
+                if items:
+                    self.index %= len(items)
+                    profile = items[self.index]
+                    self.caption.update(
+                        f"L3 用户画像   {self.index + 1} / {len(items)}"
+                    )
+                    text = profile.describe()
+                    if profile.status in ("inferred", "confirmed"):
+                        self.candidate_id = profile.id
+                        self.query_one("#allow", Button).disabled = (
+                            profile.status == "confirmed"
+                        )
+                else:
+                    text = "暂无结构化画像"
         except TURN_ERRORS as exc:
             text = str(exc)
         self.actions.display = self.candidate_id is not None
@@ -149,20 +175,23 @@ class MemoryPanel(ModalScreen[None]):
         scroll.focus()
 
     def action_move(self, step: int) -> None:
-        if self.page == 1:
+        if self.page in (1, 5):
             self.index += step
-            self.action_page(1)
+            self.action_page(self.page)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.action_decide(event.button.id == "allow")
 
     def action_decide(self, approve: bool) -> None:
-        if self.candidate_id is None:
+        if self.candidate_id is None or (
+            approve and self.query_one("#allow", Button).disabled
+        ):
             return
         try:
-            message = self.chat.review(self.candidate_id, approve=approve)
+            review = self.chat.profile_review if self.page == 5 else self.chat.review
+            message = review(self.candidate_id, approve=approve)
         except TURN_ERRORS as exc:
             self.notify(str(exc), severity="warning")
         else:
             self.notify(message)
-        self.action_page(1)
+        self.action_page(self.page)

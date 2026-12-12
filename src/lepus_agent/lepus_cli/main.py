@@ -11,6 +11,7 @@ from rich.console import Console
 from lepus_agent.cli import ask
 from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
+from lepus_agent.memory.profiles import describe_profiles
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -28,6 +29,11 @@ HELP = """ /new [名称]      开始新会话
  /history        查看当前对话
  /summary        查看会话摘要
  /topics [名称]  查看 L1 主题
+ /domains [名称] 查看 L2 领域
+ /profile        查看 L3 画像和来源
+ /declare 键=值  声明或修改项目偏好
+ /confirm-profile ID  确认推断画像
+ /reject-profile ID   拒绝或撤销推断画像
  /review         查看待审记忆及证据
  /approve ID     批准候选
  /reject ID      拒绝候选
@@ -93,6 +99,17 @@ def _command(chat: Conversation, line: str) -> None:
         print(chat.summary())
     elif command == "/topics":
         print(chat.topic_details(name or None))
+    elif command == "/domains":
+        print(chat.domain_details(name or None))
+    elif command == "/profile":
+        print(describe_profiles(chat.profile_items()))
+    elif command in ("/declare", "/confirm-profile", "/reject-profile"):
+        if not name or not sys.stdin.isatty():
+            raise ValueError("请在交互终端提供参数，或使用 lepus-memory 命令管理画像")
+        if command == "/declare":
+            print(chat.declare(name))
+        else:
+            print(chat.profile_review(name, approve=command == "/confirm-profile"))
     elif command == "/review":
         print("\n\n".join(c.describe() for c in chat.candidates()) or "暂无待审核候选")
     elif command in ("/approve", "/reject"):

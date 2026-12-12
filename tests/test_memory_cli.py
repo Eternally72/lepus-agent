@@ -64,3 +64,49 @@ class MemoryCliTests(unittest.TestCase):
         self.command("add", "禁止写入", expected=1)
         os.environ["LEPUS_MEMORY_READ"] = "off"
         self.command("list", expected=1)
+
+    def test_domains_and_profile_work_without_model_configuration(self):
+        for topic in ("脚本", "服务"):
+            self.command(
+                "add",
+                f"{topic}使用 uv",
+                "--topic",
+                topic,
+                "--domain",
+                "开发",
+                "--signal",
+                "工具=uv",
+            )
+        domain = self.command("domains", "开发")
+        self.assertIn("L2 · 开发", domain)
+        for topic in ("脚本", "服务"):
+            self.assertIn(topic, domain)
+        inferred = self.command("profile")
+        self.assertIn("待核对", inferred)
+        self.command("confirm-profile", inferred.split()[0])
+        confirmed = self.command("profile")
+        self.assertIn("已确认", confirmed)
+        self.command("reject-profile", confirmed.split()[0])
+        self.assertNotIn("工具=uv", self.command("profile"))
+        self.assertIn("已拒绝", self.command("profile", "--rejected"))
+        self.command("declare", "工具=pip")
+        self.assertIn("工具=pip", self.command("profile"))
+        os.environ["LEPUS_MEMORY_WRITE"] = "off"
+        self.command("declare", "工具=uv", expected=1)
+        os.environ["LEPUS_MEMORY_READ"] = "off"
+        for cmd in ("domains", "profile"):
+            self.assertIn("关闭", self.command(cmd, expected=1))
+
+    def test_validation_and_update_drop_unverified_signals(self):
+        self.command("add", "旧内容", "--signal", "not a pair", expected=1)
+        item = self.command(
+            "add", "脚本选择 uv", "--domain", "开发", "--signal", "工具=uv", "--id-only"
+        )
+        self.command("add", "服务选择 uv", "--domain", "开发", "--signal", "工具=uv")
+        self.assertIn("工具=uv", self.command("profile"))
+        self.command("correct", item, "脚本采用 pip", "--version", "1")
+        self.assertNotIn("工具=uv", self.command("profile"))
+        self.assertIn("采用 pip", self.command("domains"))
+        self.assertIn(
+            "工具=uv", self.command("get", item, "--history", "--version", "1")
+        )

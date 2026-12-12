@@ -15,13 +15,16 @@ from lepus_agent.config import Settings, environment, profile_home
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.candidates import Candidate, decide, pending
+from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.history import (
     SessionSummary,
     list_sessions,
     open_session,
     read_history,
 )
+from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.memory.profiles import Profile, declare, profiles, review_profile
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
@@ -176,6 +179,30 @@ class Conversation:
             if policy.read == "off":
                 raise ValueError("已关闭长期记忆读取")
             return describe_topics(topics(store, label))
+
+    def domain_details(self, label: str | None = None) -> str:
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            return describe_domains(domains(store, label))
+
+    def profile_items(self) -> list[Profile]:
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            user = MemoryStore(self.home / "memories").read("user", bounded=True)
+            return [item for item in profiles(store, user) if item.status != "rejected"]
+
+    def profile_review(self, profile_id: str, *, approve: bool) -> str:
+        with self._inspect() as (store, policy):
+            return review_profile(store, policy, profile_id, approve=approve)
+
+    def declare(self, signal: str) -> str:
+        with self._inspect() as (store, policy):
+            if policy.read == "off" or policy.write == "off":
+                raise ValueError("声明画像需要开启长期记忆读取和写入")
+            item = declare(store, signal)
+            return f"已保存项目声明 {item.signal} · {item.id} v{item.version}"
 
     def summary(self) -> str:
         with self._inspect() as (store, _):

@@ -253,3 +253,64 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(app.editor.text, "")
             self.assertEqual(len(app.chat.history), 2)
+
+    async def test_tui_upper_memory_requires_separate_review_of_profile(self):
+        chat = Conversation("start", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        for topic in ("脚本", "服务"):
+            prompt = f"{topic}选择 uv"
+            entry = {
+                "content": prompt,
+                "evidence": prompt,
+                "kind": "decision",
+                "topics": [topic],
+                "domain": "开发",
+                "signal": "工具=uv",
+                "declared": True,
+            }
+            self.complete.side_effect = [
+                AssistantMessage("好"),
+                AssistantMessage(json.dumps({"candidates": [entry]})),
+            ]
+            await chat.send(prompt, AsyncMock(), lambda event: None)
+            [item] = chat.candidates()
+            self.assertIn("画像线索 工具=uv", item.describe())
+            self.assertIn("领域 开发", item.describe())
+            chat.review(item.id, approve=True)
+            chat.select()
+        self.assertNotIn("L3 ·", self.complete.await_args_list[-2].args[0][0].content)
+        app = LepusApp(chat)
+        async with app.run_test(size=(44, 16)) as pilot:
+            await pilot.press("ctrl+r", "4")
+            self.assertIn("L2 · 开发", str(app.screen.body.content))
+            await pilot.press("5")
+            self.assertIn("待核对", str(app.screen.body.content))
+            await pilot.press("y")
+            self.assertIn("已确认", str(app.screen.body.content))
+            await pilot.press("escape")
+            self.complete.side_effect = [
+                AssistantMessage("好"),
+                AssistantMessage('{"candidates":[]}'),
+            ]
+            await chat.send("你好", AsyncMock(), lambda event: None)
+            self.assertIn(
+                "工具=uv", self.complete.await_args_list[-2].args[0][0].content
+            )
+            await pilot.press("ctrl+r", "5", "n")
+            self.assertFalse(chat.profile_items())
+            self.assertIn("暂无结构化画像", str(app.screen.body.content))
+            await pilot.press("escape")
+
+    def test_piped_cli_cannot_declare_preferences(self):
+        with (
+            patch("sys.argv", ["lepus"]),
+            patch(
+                "sys.stdin",
+                io.StringIO("/declare 语言=英文\n/profile\n/domains\n/exit\n"),
+            ),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("交互终端", err.getvalue())
+        self.assertIn("暂无结构化画像", out.getvalue())
+        self.assertIn("暂无匹配领域", out.getvalue())

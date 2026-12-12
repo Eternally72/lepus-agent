@@ -9,8 +9,16 @@ from uuid import uuid4
 from lepus_agent.config import environment, profile_home
 from lepus_agent.memory.candidates import decide, pending
 from lepus_agent.memory.display import describe, describe_recall, timestamp
+from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.history import open_session
+from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.memory.profiles import (
+    declare,
+    describe_profiles,
+    profiles,
+    review_profile,
+)
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
 from lepus_agent.memory.summary import load_digest
@@ -27,6 +35,17 @@ def parser() -> argparse.ArgumentParser:
     summary.add_argument("session")
     topic = commands.add_parser("topics", help="浏览项目和全局 L1 主题及来源")
     topic.add_argument("label", nargs="?")
+    domain = commands.add_parser("domains", help="浏览 L2 领域及证据")
+    domain.add_argument("label", nargs="?")
+    profile = commands.add_parser("profile", help="浏览 L3 画像、冲突和来源")
+    profile.add_argument("--rejected", action="store_true", help="包含已拒绝推断")
+    declaration = commands.add_parser("declare", help="直接声明或更新一项长期偏好")
+    declaration.add_argument("signal", metavar="键=值")
+    declaration.add_argument(
+        "--global", dest="shared", action="store_true", help="跨项目生效"
+    )
+    commands.add_parser("confirm-profile", help="确认推断画像").add_argument("id")
+    commands.add_parser("reject-profile", help="拒绝或撤销推断画像").add_argument("id")
     commands.add_parser("candidates", help="查看待审核候选及原话")
     for name, description in (
         ("approve", "批准候选并写入当前项目"),
@@ -91,6 +110,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _content_options(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument("--domain", help="所属领域，更新时默认沿用原领域")
+    cmd.add_argument(
+        "--signal", default="", metavar="键=值", help="为该版本添加一条画像线索"
+    )
     cmd.add_argument(
         "--alias", "--topic", action="append", help="实体别名或主题标签，可重复"
     )
@@ -108,6 +131,13 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
         raise ValueError("已关闭长期记忆读取")
     if cmd == "topics":
         return describe_topics(topics(store, args.label))
+    if cmd == "domains":
+        return describe_domains(domains(store, args.label))
+    if cmd == "profile":
+        user = MemoryStore(profile_home() / "memories").read("user", bounded=True)
+        return describe_profiles(profiles(store, user), rejected=args.rejected)
+    if cmd in ("confirm-profile", "reject-profile"):
+        return review_profile(store, policy, args.id, approve=cmd == "confirm-profile")
     if cmd == "candidates":
         return (
             "\n\n".join(
@@ -144,9 +174,15 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
         item = store.get(
             args.id, history=args.history, at=args.at, version=args.version
         )
-        return describe(item) + "\n来源 " + ", ".join(store.sources(item))
+        return (
+            describe(item, show_signal=True)
+            + "\n来源 "
+            + ", ".join(store.sources(item))
+        )
     if policy.write == "off":
         raise ValueError("已关闭长期记忆写入")
+    if cmd == "declare":
+        return describe(declare(store, args.signal, shared=args.shared))
     if cmd == "add":
         if args.relation and not args.related:
             raise ValueError("请用 --related 指定关联目标")
@@ -157,13 +193,15 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             kind=args.kind,
             global_scope=args.shared,
             aliases=args.alias,
+            domain=args.domain or "",
+            signal=args.signal,
             related_id=args.related,
             relation=args.relation or "related_event",
             valid_from=args.start,
             valid_until=args.until,
             occurred_at=args.occurred,
         )
-        return item.id if args.id_only else describe(item)
+        return item.id if args.id_only else describe(item, show_signal=True)
     if cmd == "forget":
         store.forget(args.id, args.version, allow_global=args.shared)
         return (
@@ -181,6 +219,8 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             args.content,
             correction=cmd == "correct",
             aliases=args.alias,
+            domain=args.domain,
+            signal=args.signal,
             valid_until=args.until,
             allow_global=args.shared,
         )
