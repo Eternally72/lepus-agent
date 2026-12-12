@@ -1,13 +1,13 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget, TurnContext, _message_cost
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.history import REPLAY_TURNS, open_session
-from lepus_agent.memory.schema import migrate
+from lepus_agent.memory.schema import _V1, migrate
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.summary import load_digest, summarize_prefix
 from lepus_agent.provider.base import AssistantMessage, TextMessage
@@ -108,13 +108,16 @@ class SummaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(summarize_prefix(session, 0), "")
 
     def test_upgrade_v1_preserves_data(self):
-        with open_session(self.home, "s", self.root) as session:
+        with (
+            patch("lepus_agent.memory.schema._MIGRATIONS", (_V1,)),
+            open_session(self.home, "s", self.root) as session,
+        ):
             db = session.db
             store = AtomicStore(db, self.root, "run")
             item = store.record("old")
-            db.executescript(
-                "DROP TRIGGER forget_session_digest;DROP TABLE session_summaries;DROP INDEX turns_by_workspace;PRAGMA user_version=1;"
-            )
+        with open_session(self.home, "s", self.root) as session:
+            db = session.db
+            store = AtomicStore(db, self.root, "run")
             migrate(db)
             self.assertEqual(store.get(item.id), item)
             self.assertEqual(load_digest(db, str(self.root), "s").turn_count, 0)

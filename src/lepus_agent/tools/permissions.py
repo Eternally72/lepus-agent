@@ -14,7 +14,7 @@ class ToolPolicy:
 
     def for_memory(self, policy: MemoryPolicy) -> ToolPolicy:
         overrides = dict(self.overrides)
-        if policy.write == "off":
+        if policy.write != "explicit":
             overrides.pop("memory", None)
             overrides.pop("memory_write", None)
         elif overrides.get("memory") == Permission.DENY:

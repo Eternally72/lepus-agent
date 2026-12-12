@@ -22,7 +22,7 @@ def build_tools(
 ) -> tuple[Tool, ...]:
     """Bind tools to the same profile and workspace as the prompt."""
     tools = [*BUILTIN_TOOLS, read_file_tool(workspace, home)]
-    if engine is None or engine.policy.write != "off":
+    if engine is None or engine.policy.write == "explicit":
         tools.append(memory_tool(memory))
     if engine is not None:
         tools.extend(atomic_tools(engine))

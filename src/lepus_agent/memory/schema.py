@@ -58,7 +58,20 @@ _V2 = (
     "CREATE INDEX turns_by_workspace ON turns(session_id,workspace,id)",
 )
 
-_MIGRATIONS = (_V1, _V2)
+_V3 = (
+    """CREATE TABLE memory_candidates (
+        id TEXT PRIMARY KEY, turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+        fingerprint TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
+            CHECK(status IN ('pending','approved','rejected')),
+        content TEXT, evidence TEXT, kind TEXT, topics TEXT, created_at REAL NOT NULL,
+        UNIQUE(turn_id, fingerprint)
+    )""",
+    "CREATE INDEX candidates_pending ON memory_candidates(status,created_at)",
+    """CREATE TRIGGER forget_candidates AFTER INSERT ON memory_forgotten
+        BEGIN DELETE FROM memory_candidates WHERE turn_id=new.turn_id; END""",
+)
+
+_MIGRATIONS = (_V1, _V2, _V3)
 
 
 def migrate(db: sqlite3.Connection) -> None:

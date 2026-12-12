@@ -10,19 +10,29 @@ from uuid import uuid4
 from dotenv import dotenv_values
 
 from lepus_agent.config import profile_home
+from lepus_agent.memory.candidates import decide, pending
 from lepus_agent.memory.display import describe, describe_recall, timestamp
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
+from lepus_agent.memory.summary import load_digest
 
 
 def parser() -> argparse.ArgumentParser:
     app = argparse.ArgumentParser(
         prog="lepus-memory",
-        description="本地管理 L0 记忆。日期和无时区的 ISO 时间按 UTC 解释。",
+        description="本地管理记忆和待审候选。日期和无时区的 ISO 时间按 UTC 解释。",
     )
     commands = app.add_subparsers(dest="command", required=True)
+    summary = commands.add_parser("summary", help="查看已压缩的会话摘要")
+    summary.add_argument("session")
+    commands.add_parser("candidates", help="查看待审核候选及原话")
+    for name, description in (
+        ("approve", "批准候选并写入当前项目"),
+        ("reject", "拒绝候选"),
+    ):
+        commands.add_parser(name, help=description).add_argument("id")
     listing = commands.add_parser("list", help="浏览近期记录")
     listing.add_argument("--limit", type=int, default=20)
     listing.add_argument("--offset", type=int, default=0)
@@ -87,8 +97,25 @@ def _content_options(cmd: argparse.ArgumentParser) -> None:
 
 def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) -> str:
     cmd = args.command
+    if cmd == "summary":
+        return (
+            load_digest(store.db, store.workspace, args.session).render()
+            or "该会话尚无压缩摘要"
+        )
     if policy.read == "off" and cmd != "add":
         raise ValueError("已关闭长期记忆读取")
+    if cmd == "candidates":
+        return (
+            "\n\n".join(
+                c.describe() for c in pending(store.db, Path(store.workspace), policy)
+            )
+            or "暂无待审核候选"
+        )
+    if cmd in ("approve", "reject"):
+        item = decide(
+            store.db, Path(store.workspace), policy, args.id, approve=cmd == "approve"
+        )
+        return describe(item) if item else "已拒绝候选"
     if cmd == "list":
         items = store.recent(
             history=args.history,

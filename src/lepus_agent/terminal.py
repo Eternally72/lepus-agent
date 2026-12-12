@@ -34,7 +34,9 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
         "--memory-read", choices=("auto", "manual", "off"), help="长期记忆读取模式"
     )
     parser.add_argument(
-        "--memory-write", choices=("explicit", "off"), help="长期记忆写入模式"
+        "--memory-write",
+        choices=("explicit", "review", "off"),
+        help="长期记忆写入模式，review 模式额外请求一次模型提取待审候选",
     )
     parser.add_argument(
         "--memory-graph",

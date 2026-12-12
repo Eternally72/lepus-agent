@@ -8,12 +8,13 @@ from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.core.loop import run_turn
 from lepus_agent.core.prompt import build_system_prompt
 from lepus_agent.events import RunEvent, RunEvents
+from lepus_agent.memory.candidates import extract_candidates
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.summary import summarize_prefix
 from lepus_agent.provider.base import Message, ModelProvider
-from lepus_agent.tools import ToolPolicy, build_tools
+from lepus_agent.tools import Permission, ToolPolicy, build_tools
 
 logger = logging.getLogger(__name__)
 
@@ -73,4 +74,14 @@ async def run_agent(
         except Exception as exc:
             events.emit("turn.failed", detail=type(exc).__name__)
             raise
+        if memory_policy.write == "review" and not (
+            policy
+            and any(
+                policy.overrides.get(name) == Permission.DENY
+                for name in ("memory", "memory_write")
+            )
+        ):
+            await extract_candidates(
+                memory.store, provider, events, budget.window - budget.output
+            )
         return result.answer

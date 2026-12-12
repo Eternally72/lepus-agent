@@ -4,6 +4,8 @@ import hashlib
 import json
 import math
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
@@ -106,6 +108,17 @@ def _validate(content: str, aliases: list[str]) -> tuple[str, list[str]]:
     ):
         raise ValueError("别名必须是不超过 10 项的短文本列表")
     return content.strip(), sorted({normalize(a) for a in aliases})
+
+
+@contextmanager
+def write_transaction(db: sqlite3.Connection) -> Iterator[None]:
+    """Join an enclosing approval transaction so record and decision commit together."""
+    if db.in_transaction:
+        yield
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        yield
 
 
 class AtomicStore:
@@ -294,8 +307,7 @@ class AtomicStore:
             valid_until,
             occurred_at,
         )
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with write_transaction(self.db):
             existing = self._existing(operation, fingerprint)
             if existing:
                 return existing
