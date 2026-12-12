@@ -14,7 +14,9 @@ _SENSITIVE = re.compile(
 _DECISION = re.compile(
     r"决定|确定|采用|改用|选择|约定|确认|decided|agreed|chosen", re.IGNORECASE
 )
-_TODO = re.compile(r"待办|下一步|接下来|尚未|还需|TODO|pending|next step", re.IGNORECASE)
+_TODO = re.compile(
+    r"待办|下一步|接下来|尚未|还需|TODO|pending|next step", re.IGNORECASE
+)
 
 
 def sensitive(text: str) -> bool:
@@ -66,9 +68,9 @@ class SessionDigest:
             f"初始目标 · {self.goal}",
         ]
         if self.decisions:
-            parts.append("用户曾提及的决策 · " + "；".join(self.decisions))
+            parts.append("用户曾提及的决策 · " + " / ".join(self.decisions))
         if self.pending:
-            parts.append("当时待办（状态须核实） · " + "；".join(self.pending))
+            parts.append("当时待办（状态须核实） · " + " / ".join(self.pending))
         parts.extend(reversed(self.recent))
         return "\n".join(parts)
 

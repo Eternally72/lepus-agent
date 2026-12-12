@@ -98,12 +98,9 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.db.execute("SELECT count(*) FROM memory_candidates").fetchone()[0], 0
         )
-        await extract_candidates(
-            store,
-            Mock(complete=AsyncMock(return_value=response(PROPOSAL))),
-            RunEvents(),
-            9999,
-        )
+        provider = Mock(complete=AsyncMock())
+        await extract_candidates(store, provider, RunEvents(), 9999)
+        provider.complete.assert_not_awaited()
         self.assertFalse(pending(self.db, self.root, REVIEW))
 
     async def test_rejection_is_idempotent_and_clears_candidate_text(self):
@@ -113,12 +110,9 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             decide(self.db, self.root, REVIEW, candidate.id, approve=False)
         )
         store = AtomicStore(self.db, self.root, candidate.turn_id)
-        await extract_candidates(
-            store,
-            Mock(complete=AsyncMock(return_value=response(PROPOSAL))),
-            RunEvents(),
-            9999,
-        )
+        provider = Mock(complete=AsyncMock())
+        await extract_candidates(store, provider, RunEvents(), 9999)
+        provider.complete.assert_not_awaited()
         self.assertFalse(pending(self.db, self.root, REVIEW))
         self.assertFalse(store.recent())
         self.assertEqual(
@@ -139,6 +133,38 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.db.execute("SELECT count(*) FROM memory_fts").fetchone()[0], 0
         )
+
+    async def test_only_reviewed_sources_form_a_topic_across_sessions(self):
+        await self.send(response(PROPOSAL))
+        [first] = pending(self.db, self.root, REVIEW)
+        decide(self.db, self.root, REVIEW, first.id, approve=True)
+        other = {
+            "content": "青禾使用 SQLite",
+            "kind": "fact",
+            "evidence": "SQLite",
+            "topics": ["青禾"],
+        }
+        provider = Mock(
+            complete=AsyncMock(side_effect=[AssistantMessage("ok"), response(other)])
+        )
+        await run_agent(
+            "使用 SQLite",
+            provider,
+            home=self.home,
+            workspace=self.root,
+            session_id="second",
+            memory_policy=REVIEW,
+        )
+        [second] = pending(self.db, self.root, REVIEW)
+        reader = Mock(complete=AsyncMock(return_value=AssistantMessage("ok")))
+        await run_agent("青禾", reader, home=self.home, workspace=self.root)
+        self.assertNotIn("SQLite", reader.complete.await_args.args[0][0].content)
+        decide(self.db, self.root, REVIEW, second.id, approve=True)
+        await run_agent("青禾", reader, home=self.home, workspace=self.root)
+        combined = reader.complete.await_args.args[0][0].content
+        self.assertIn("L1 · 青禾", combined)
+        self.assertEqual(combined.count("青禾使用 uv"), 1)
+        self.assertEqual(combined.count("青禾使用 SQLite"), 1)
 
     async def test_malformed_and_failed_extraction_do_not_fail_committed_turn(self):
         for reply in (

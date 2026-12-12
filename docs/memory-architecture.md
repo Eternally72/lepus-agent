@@ -1,8 +1,14 @@
 # Lepus 记忆系统设计
 
-**版本 v1.0 · 2026-12-12 · 设计基线**
+**版本 v1.1 · 2026-12-12 · 设计与实现进度**
 
-本文定义目标架构和首版开发边界。已实现的首版包括 L0 版本和来源、SQLite FTS5、可选 PPR、历史查询、上下文注入与读写控制，使用说明见 [README](../README.md)。L1～L3、会话摘要、自动提取、文件迁移与向量通道属于后续设计。当前版本按有效期过滤，无自动置信度衰减。
+目前已交付 L0 版本和来源、SQLite FTS5、可选 PPR、历史查询、读写控制、会话压缩、候选审核和 L1 主题。使用说明见 [README](../README.md)。L2～L3、文件迁移、向量通道与自动置信度衰减属于后续设计。
+
+### V1.1 实现边界
+
+- [会话摘要](../src/lepus_agent/memory/summary.py)以项目和会话为键，记录覆盖轮次，使用本地规则抽取初始目标、决策和当时待办，保留近期问答摘录。回放边界向后移动时增量更新，向前移动时按较短前缀重建。未绑定工作目录的旧轮次不进入摘要。显式遗忘的来源轮次触发摘要失效。
+- [候选提取](../src/lepus_agent/memory/candidates.py)仅在用户选择 `review` 时运行，使用已有 ModelProvider，无工具调用。提取失败保留已提交回答。审核时检查项目和状态，在同一个事务内完成 L0 写入及队列更新。
+- [L1 主题](../src/lepus_agent/memory/topics.py)直接查询当前有效的 L0 版本和标签，要求同范围内至少两条不同的内容。按类型整理最多八条代表性摘录，输出来源和摘要指纹。这个阶段没有持久化额外的 L1 正文，避免过期及纠正后留下旧副本。下文的脏标记和后台重建机制留给将来持久化的模型摘要。
 
 ## 1. 设计决策
 
@@ -255,7 +261,7 @@ Neo4j 支持[本地解压运行](https://neo4j.com/docs/operations-manual/curren
 | [tools/memory.py](../src/lepus_agent/tools/memory.py) | 保留原 `memory` 工具对手写文件的操作。增加结构化搜索、读取、保存、纠正和遗忘能力，统一走工具权限 |
 | [lepus_cli/](../src/lepus_agent/lepus_cli/) 与 [lepus_tui/](../src/lepus_agent/lepus_tui/) | 展示读写模式、证据和审批内容，提供按 ID 查源、查历史和纠正的交互入口 |
 
-当前 [history.py](../src/lepus_agent/memory/history.py) 里的 `SessionSummary` 是列表标题和轮数。后续实现会话压缩时单独定义摘要对象。摘要只覆盖已退出近期回放的完整轮次，不能和近期历史重复计入上下文。
+当前 [history.py](../src/lepus_agent/memory/history.py) 里的 `SessionSummary` 提供列表标题和轮数。`SessionDigest` 管理压缩内容。摘要只覆盖已退出近期回放的完整轮次，不能和近期历史重复计入上下文。
 
 既有资料升级时保持两份 Markdown 原样，旧对话不自动批量提取。用户可主动选择历史轮次生成待确认候选。关闭新检索功能后保留原有 Markdown 读取和会话续聊能力。
 

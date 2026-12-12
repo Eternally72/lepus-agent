@@ -129,7 +129,11 @@ class MemoryPanel(ModalScreen[None]):
                     item = queue[self.index]
                     self.candidate_id = item.id
                     self.caption.update(f"待审核候选   {self.index + 1} / {len(queue)}")
-                    text = item.describe()
+                    text = (
+                        f"{item.content}\n原话「{item.evidence}」\n"
+                        f"主题 {' / '.join(item.topics) or '无'}\n"
+                        f"{item.kind} · 会话 {item.session_id}\n{item.id}"
+                    )
                 else:
                     text = "暂无待审核候选"
             elif page == 2:

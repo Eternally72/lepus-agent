@@ -35,6 +35,7 @@ uv run lepus "用一句话介绍一下月球。"
 | `Ctrl+S` | 打开会话列表，方向键选择，回车继续 |
 | `Ctrl+N` | 新建会话 |
 | `Ctrl+T` | 查看工具参数、执行状态和结果 |
+| `Ctrl+R` | 打开记忆面板。按 `1` 审核候选，`2` 查看主题，`3` 查看当前会话摘要 |
 | `Y` / `N` | 在工具审批窗口允许一次 / 拒绝 |
 | `Esc` | 关闭弹窗、拒绝待审批的工具，或在等待模型时中断本轮 |
 | `Ctrl+Q` | 退出 |
@@ -72,7 +73,7 @@ Lepus 把资料保存在 `~/.lepus/`，可用 `LEPUS_HOME` 指定独立目录。
 | 环境变量 | CLI 与 TUI 启动参数 | 默认行为 |
 | --- | --- | --- |
 | `LEPUS_MEMORY_READ` | `--memory-read auto\|manual\|off` | `auto` 自动读取。选 `manual` 时每次模型检索都要求批准，选 `off` 时跳过长期记忆读取 |
-| `LEPUS_MEMORY_WRITE` | `--memory-write explicit\|off` | `explicit` 通过工具显式写入，默认逐次审批。选 `off` 时关闭手写资料和 L0 写入 |
+| `LEPUS_MEMORY_WRITE` | `--memory-write explicit\|review\|off` | 默认 `explicit` 通过工具显式写入。选 `review` 提取待审候选。选 `off` 关闭长期写入、提取和审批 |
 | `LEPUS_MEMORY_GRAPH` | `--memory-graph` 或 `--no-memory-graph` | `false` 使用 BM25 和别名匹配。开启后在词法命中基础上做两跳 PPR 扩散 |
 
 ```bash
@@ -82,6 +83,37 @@ uv run lepus --memory-read off --memory-write off "解释一下 SQLite"
 ```
 
 **关闭长期记忆仍会保存和回放会话历史。** 既有聊天里的工具结果、引用和原始对话可能包含旧记忆。需要隔离整套资料时，使用新的 `LEPUS_HOME` 并新开会话。自动召回的资料会随请求发送给选定的模型服务。
+
+### V1.1 会话摘要、候选审核与主题
+
+**会话摘要自动生效。** 当较早轮次超出最近 20 轮或当次请求预算时，Lepus 在本地摘录退出回放的完整问答，保留初始目标、用户提到的决策、待办和最近进展。摘要和原文按轮次划分，避免重复。摘要不使用工具结果或模型推理字段，不额外调用模型。它属于会话历史，关闭长期记忆时仍会生效。CLI 输入 `/summary` 或运行 `uv run lepus-memory summary 会话名` 查看上次压缩的内容。
+
+**自动提取需要主动开启。** 任选一个启动命令。
+
+```bash
+./start_cli.sh --memory-write review
+./start_tui.sh --memory-write review
+```
+
+`review` 模式下，模型不能直接修改手写笔记或写入 L0。成功提交回答后，Lepus 会把**本轮用户输入**再发给同一个模型，最多额外调用一次，等待上限为 10 秒。提取请求不附带历史、助手回答、工具输出或推理字段。过长输入、部分带明显凭据标记的输入和失败轮次会跳过提取。敏感信息识别有局限，请避免在对话中提供密钥。
+
+每轮最多提取 3 条候选。候选存入本地 SQLite，审核前不会参与检索、主题整合或新会话的自动召回。程序核对引文确实存在于原话，内容是否准确由用户判断。批准后按当前项目写入 L0，保留来源轮次。批准和拒绝都会清除队列里的候选正文，原始会话仍保留。
+
+| 入口 | 审核方式 |
+| --- | --- |
+| 交互式 CLI | `/review` 查看候选和原话，`/approve ID` 批准，`/reject ID` 拒绝 |
+| TUI | `Ctrl+R` 打开待审页，左右切换，`Y` 批准，`N` 拒绝，`Esc` 保留待审状态并返回 |
+| 离线命令 | `uv run lepus-memory candidates` 列出候选，使用 `uv run lepus-memory approve ID` 或 `uv run lepus-memory reject ID` 处理 |
+
+**L1 主题按标签跨会话整合。** 同一范围内，至少两条内容不同的有效 L0 共享标签时即可形成主题。审核时看到的主题标签与手动添加的 `--topic`、`--alias` 共用同一套实体别名。项目私有与全局记忆分开汇总。每个主题展示至多 8 条近期证据的分类摘录、ID 和版本，按查询时的有效记录计算。纠正、过期、归档或遗忘会改变下次查询结果。
+
+```bash
+uv run lepus-memory add "采用 SQLite 保存会话" --kind decision --topic 青禾
+uv run lepus-memory add "部署环境不可依赖 Docker" --kind constraint --topic 青禾
+uv run lepus-memory topics 青禾
+```
+
+CLI 输入 `/topics` 或 `/topics 青禾`，TUI 在记忆面板按 `2`。开启自动读取后，用户问题明确提到已命中的主题时，保留最强直接命中，补充同主题的其他证据。模型也能用 `memory_search` 查询 `topic:青禾`。
 
 ### 离线管理原子记忆
 

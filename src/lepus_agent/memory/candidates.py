@@ -84,8 +84,10 @@ async def extract_candidates(
     db = store.db
     try:
         row = db.execute(
-            """SELECT json_extract(messages,'$[0].content') FROM turns
-             WHERE turn_id=? AND workspace=? AND json_extract(messages,'$[0].role')='user'""",
+            """SELECT json_extract(messages,'$[0].content') FROM turns t
+             WHERE t.turn_id=? AND workspace=? AND json_extract(messages,'$[0].role')='user'
+             AND NOT EXISTS (SELECT 1 FROM memory_forgotten f WHERE f.turn_id=t.turn_id)
+             AND NOT EXISTS (SELECT 1 FROM memory_candidates c WHERE c.turn_id=t.turn_id)""",
             (store.turn_id, store.workspace),
         ).fetchone()
         if not row or not row[0] or sensitive(row[0]):
@@ -104,7 +106,9 @@ async def extract_candidates(
         added = 0
         with write_transaction(db):
             if db.execute(
-                "SELECT 1 FROM memory_forgotten WHERE turn_id=?", (store.turn_id,)
+                """SELECT 1 FROM memory_forgotten WHERE turn_id=?
+                   UNION ALL SELECT 1 FROM memory_candidates WHERE turn_id=?""",
+                (store.turn_id, store.turn_id),
             ).fetchone():
                 return
             for content, evidence, kind, topics in entries:
