@@ -11,6 +11,7 @@ from lepus_agent.events import RunEvent, RunEvents
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
+from lepus_agent.memory.summary import summarize_prefix
 from lepus_agent.provider.base import Message, ModelProvider
 from lepus_agent.tools import ToolPolicy, build_tools
 
@@ -58,6 +59,7 @@ async def run_agent(
                     memory=memory.notes, workspace=workspace, home=home, engine=memory
                 ),
                 references=memory.references,
+                summary=lambda count: summarize_prefix(session, count),
                 budget=budget,
                 events=events,
                 policy=policy.for_memory(memory_policy) if policy else None,

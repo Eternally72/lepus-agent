@@ -35,6 +35,7 @@ async def run_turn(
     events: RunEvents = NO_EVENTS,
     policy: ToolPolicy | None = None,
     references: Callable[[], Sequence[str]] | None = None,
+    summary: Callable[[int], str] | None = None,
 ) -> TurnResult:
     """Run one turn without changing the supplied history."""
     if max_steps < 1:
@@ -49,6 +50,7 @@ async def run_turn(
         registry.definitions,
         budget,
         references,
+        summary,
     )
     messages: list[Message] = [TextMessage("user", prompt)]
     for step in range(1, max_steps + 1):

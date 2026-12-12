@@ -77,10 +77,12 @@ class TurnContext:
         tools: Sequence[ToolDefinition],
         budget: ContextBudget,
         references: Callable[[], Sequence[str]] | None = None,
+        summary: Callable[[int], str] | None = None,
     ):
         self.system = system
         self.tools = tuple(tools)
         self.references = references
+        self.summary = summary
         schema_cost = sum(
             32 + _size(json.dumps(asdict(tool), ensure_ascii=False))
             for tool in self.tools
@@ -112,6 +114,34 @@ class TurnContext:
             start = index
         return self._history[start:]
 
+    def _summarize(self, remaining: int, recent: int) -> tuple[str, Sequence[Message]]:
+        replay = self._replay(remaining)
+        if self.summary is None or remaining - recent < 128:
+            return "", replay
+
+        def count(turns: Sequence[Message]) -> int:
+            return sum(isinstance(m, TextMessage) and m.role == "user" for m in turns)
+
+        # If the whole local window fits, only older rows in SQLite need a summary.
+        text = None
+        if len(replay) == len(self._history):
+            text = self.summary(count(replay))
+            if not text:
+                return "", replay
+        reserve = min(remaining - recent, 1800, max(128, remaining // 4))
+        shorter = self._replay(remaining - reserve)
+        if text is None or len(shorter) != len(replay):
+            text = self.summary(count(shorter))
+        if not text:
+            return "", replay
+        block = "\n\n" + text
+        if _size(block) > reserve:
+            block = (
+                block.encode("utf-8")[: reserve - 3].decode("utf-8", errors="ignore")
+                + "…"
+            )
+        return block, shorter
+
     def prepare(self, current: Sequence[Message]) -> list[Message]:
         remaining = self._available - sum(_message_cost(m) for m in current)
         if remaining >= 0:
@@ -129,7 +159,10 @@ class TurnContext:
                         extra += block
                 if extra:
                     system = TextMessage("system", (self.system.content or "") + extra)
-            return [system, *self._replay(remaining), *current]
+            summary, replay = self._summarize(remaining, recent)
+            if summary:
+                system = TextMessage("system", system.content + summary)
+            return [system, *replay, *current]
         preview = _trim_results(current, -remaining)
         if preview is None:
             raise ValueError(

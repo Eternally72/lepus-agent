@@ -28,7 +28,9 @@ class MigrationTests(unittest.TestCase):
             session.append_turn([TextMessage("user", "private")])
         with open_session(home, "s", b) as session:
             self.assertEqual(session.load(), [old])
-            self.assertEqual(session.db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertGreaterEqual(
+                session.db.execute("PRAGMA user_version").fetchone()[0], 2
+            )
         self.assertEqual(list_sessions(home, b)[0].turns, 1)
         self.assertEqual(list_sessions(home, a)[0].turns, 2)
 

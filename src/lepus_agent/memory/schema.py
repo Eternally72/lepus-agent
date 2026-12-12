@@ -44,15 +44,34 @@ _V1 = (
 )
 
 
+_V2 = (
+    """CREATE TABLE session_summaries (
+        workspace TEXT NOT NULL, session_id TEXT NOT NULL,
+        first_id INTEGER NOT NULL, through_id INTEGER NOT NULL,
+        turn_count INTEGER NOT NULL, digest TEXT NOT NULL,
+        PRIMARY KEY(workspace, session_id)
+    )""",
+    """CREATE TRIGGER forget_session_digest AFTER INSERT ON memory_forgotten
+        BEGIN DELETE FROM session_summaries WHERE (workspace,session_id) IN (
+          SELECT workspace,session_id FROM turns WHERE turn_id=new.turn_id
+        ); END""",
+    "CREATE INDEX turns_by_workspace ON turns(session_id,workspace,id)",
+)
+
+_MIGRATIONS = (_V1, _V2)
+
+
 def migrate(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys=ON")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 1:
+    if version > len(_MIGRATIONS):
         raise ValueError("记忆库版本较新，请先升级 Lepus")
-    if version == 0:
+    if version < len(_MIGRATIONS):
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
-                for statement in _V1:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            for migration in _MIGRATIONS[version:]:
+                for statement in migration:
                     db.execute(statement)
-                db.execute("PRAGMA user_version=1")
+                version += 1
+                db.execute(f"PRAGMA user_version={version}")
