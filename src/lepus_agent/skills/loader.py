@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from io import StringIO
 from itertools import pairwise
 from pathlib import Path
+from typing import BinaryIO
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -136,11 +137,15 @@ def load_skill(path: Path) -> SkillDocument:
     if path.name != "SKILL.md" or path.is_symlink() or not path.is_file():
         raise SkillFormatError("请提供普通文件 SKILL.md")
     with path.open("rb") as stream:
-        data = stream.read(MAX_SKILL_BYTES + 1)
+        return parse_skill(read_source(stream), directory_name=path.parent.name)
+
+
+def read_source(stream: BinaryIO) -> str:
+    """Bound the read before decoding, preserving line endings for hashing."""
+    data = stream.read(MAX_SKILL_BYTES + 1)
     if len(data) > MAX_SKILL_BYTES:
         raise SkillFormatError(f"SKILL.md 不能超过 {MAX_SKILL_BYTES} 字节")
     try:
-        source = data.decode("utf-8")
+        return data.decode("utf-8")
     except UnicodeDecodeError:
         raise SkillFormatError("SKILL.md 必须使用 UTF-8 编码") from None
-    return parse_skill(source, directory_name=path.parent.name)

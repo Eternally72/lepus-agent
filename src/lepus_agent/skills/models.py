@@ -9,6 +9,10 @@ type RuleKind = Literal[
 ]
 
 
+def text_hash(text: str) -> str:
+    return sha256(text.encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class SourceSpan:
     start_line: int
@@ -17,7 +21,7 @@ class SourceSpan:
 
     @property
     def content_hash(self) -> str:
-        return sha256(self.text.encode("utf-8")).hexdigest()
+        return text_hash(self.text)
 
 
 @dataclass(frozen=True)
@@ -57,4 +61,4 @@ class SkillDocument:
 
     @property
     def content_hash(self) -> str:
-        return sha256(self.source.encode("utf-8")).hexdigest()
+        return text_hash(self.source)

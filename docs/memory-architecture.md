@@ -269,7 +269,7 @@ Neo4j 支持[本地解压运行](https://neo4j.com/docs/operations-manual/curren
 
 ### 逻辑数据模型
 
-从源码启动时，CLI、TUI、离线命令共用项目根目录下的 `.env` 与 `.lepus/state.db`。自定义 `LEPUS_HOME` 必须落在项目内。当前工作目录仍决定会话和记忆的项目范围。SQLite 通过 `user_version` 迁移至 6，保留旧会话和待审候选。升级时原有版本的评分和确认时间均为空。
+从源码启动时，CLI、TUI、离线命令共用项目根目录下的 `.env` 与 `.lepus/state.db`。自定义 `LEPUS_HOME` 必须落在项目内。当前工作目录仍决定会话和记忆的项目范围。SQLite 通过 `user_version` 迁移至 7，保留旧会话和待审候选。第 6 版新增的评分和确认时间对旧记忆均为空。第 7 版新增[技能注册表、版本快照与索引](skills-plan.md#s02-注册约定)，沿用同一套迁移序列。
 
 | 数据 | 主要字段或约束 | 引入时间 |
 | --- | --- | --- |

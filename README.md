@@ -238,7 +238,38 @@ for rule in doc.rules:
     print(rule.kind, rule.start_line, rule.end_line, rule.text.strip())
 ```
 
-`load_skill()` 校验文件名和所属目录名。`parse_skill(text)` 可直接解析内存中的文本。格式错误抛出 `SkillFormatError`。两者都只解析文档，技能注册、对话激活和工具调用将在[后续阶段](docs/skills-plan.md#6-v20-实施清单)接入。
+`load_skill()` 校验文件名和所属目录名。`parse_skill(text)` 可直接解析内存中的文本。格式错误抛出 `SkillFormatError`。
+
+## Skills 本地注册
+
+S02 提供 `SkillRegistry`。在项目根目录用 `uv run python` 运行以下示例，可在项目资料目录下的临时库中试用。示例退出后自动清理，不影响已有会话或技能。
+
+```python
+from pathlib import Path
+from shutil import copytree
+from tempfile import TemporaryDirectory
+
+from lepus_agent.config import profile_home
+from lepus_agent.memory.history import open_session
+from lepus_agent.skills import SkillRegistry
+
+root = profile_home()
+root.mkdir(parents=True, exist_ok=True, mode=0o700)
+with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as session:
+    registry = SkillRegistry(session.db, Path(tmp), Path.cwd())
+    copytree("tests/fixtures/skills/project-guide", registry.project_dir / "project-guide")
+    for issue in registry.scan():
+        print(issue.ref, issue.reason)
+    item = registry.get("project/project-guide")
+    print(item.ref, item.version, item.enabled)  # project/project-guide 1 False
+    print(registry.snapshot(item.ref).document.source)
+    registry.set_enabled(item.ref, True, version=item.version)
+    print(registry.resolve(item.ref).document.name)  # project-guide
+```
+
+实际使用时将同一个 `profile_home()` 目录传给 `open_session` 和 `SkillRegistry`。把可信文本放在 `registry.project_dir / "<name>" / "SKILL.md"`，跨项目共用的文件放在 `registry.global_dir` 下的同名结构中。手动修改后调用 `scan()`。新发现的技能与新版本默认停用，确认版本后才进入索引。用 `snapshot(ref, version=1)` 可查看旧版。
+
+项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。全局启停始终需要写全 `global/<name>`。目前仅提供 Python 接口，对话中的点名使用和终端入口见[开发计划](docs/skills-plan.md#6-v20-实施清单)。
 
 ## 上下文预算
 

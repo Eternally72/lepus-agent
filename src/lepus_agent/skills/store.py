@@ -1,0 +1,336 @@
+"""Scoped skill registration. Only an explicitly enabled snapshot enters FTS."""
+
+import json
+import sqlite3
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from time import time
+from typing import Literal
+
+from lepus_agent.memory.lexical import terms
+from lepus_agent.memory.store import write_transaction
+
+from .discovery import directories
+from .frontmatter import validate_name
+from .loader import parse_skill
+from .models import SkillDocument, text_hash
+from .versions import RuleRevision, SkillVersion, revisions
+
+type Origin = Literal["user", "bundled", "imported", "learned"]
+_OWNERS = {
+    "user": "user",
+    "bundled": "system",
+    "imported": "external",
+    "learned": "agent",
+}
+_INFO = """SELECT s.id,s.workspace,s.name,s.origin,s.owner,s.version,s.status,s.enabled,
+    v.content_hash,v.description,v.aliases,v.categories
+    FROM skills s JOIN skill_versions v ON v.skill_id=s.id AND v.version=s.version
+    WHERE s.workspace IN ('',?)"""
+
+
+@dataclass(frozen=True)
+class SkillInfo:
+    id: int
+    workspace: str
+    name: str
+    origin: Origin
+    owner: str
+    version: int
+    status: str
+    enabled: bool
+    content_hash: str
+    description: str
+    aliases: tuple[str, ...]
+    categories: tuple[str, ...]
+
+    @property
+    def ref(self) -> str:
+        return ("project/" if self.workspace else "global/") + self.name
+
+
+@dataclass(frozen=True)
+class ScanIssue:
+    ref: str
+    reason: str
+
+
+def _labels(doc: SkillDocument, *keys: str) -> tuple[str, ...]:
+    labels = {}
+    for fields in (doc.frontmatter, doc.frontmatter.get("metadata", {})):
+        for key in keys:
+            values = fields.get(key, [])
+            for label in values if isinstance(values, list) else [values]:
+                if isinstance(label, str) and label.strip():
+                    labels[label.strip()] = None
+    return tuple(labels)
+
+
+def _qualified(ref: str) -> tuple[str, str]:
+    scope, _, name = ref.partition("/")
+    if scope not in ("project", "global"):
+        raise ValueError("请使用 project/名称 或 global/名称")
+    validate_name(name)
+    return scope, name
+
+
+class SkillRegistry:
+    def __init__(self, db: sqlite3.Connection, home: Path, workspace: Path):
+        self.db = db
+        self.workspace = str(workspace.resolve())
+        self._dirs = directories(home, self.workspace)
+        self.project_dir = self._dirs["project"].path
+        self.global_dir = self._dirs["global"].path
+
+    def _entries(self, where: str, *args) -> list[SkillInfo]:
+        rows = self.db.execute(_INFO + where, (self.workspace, *args))
+        return [
+            SkillInfo(
+                *row[:7],
+                bool(row[7]),
+                *row[8:10],
+                tuple(json.loads(row[10])),
+                tuple(json.loads(row[11])),
+            )
+            for row in rows
+        ]
+
+    def list(self, *, include_disabled: bool = False) -> list[SkillInfo]:
+        where = "" if include_disabled else " AND s.enabled=1"
+        return self._entries(where + " ORDER BY s.name,s.workspace")
+
+    def get(self, ref: str | int) -> SkillInfo:
+        """Management lookup includes disabled entries, always scoped to this workspace."""
+        if type(ref) is int:
+            if not 0 < ref < 2**63:
+                raise ValueError("无效的技能 ID")
+            matches = self._entries(" AND s.id=?", ref)
+        elif isinstance(ref, str) and "/" in ref:
+            scope, name = _qualified(ref)
+            workspace = self.workspace if scope == "project" else ""
+            matches = self._entries(" AND s.workspace=? AND s.name=?", workspace, name)
+        else:
+            validate_name(ref)
+            matches = self._entries(" AND s.name=?", ref)
+        if not matches:
+            raise ValueError("未找到范围内的技能")
+        if len(matches) > 1:
+            raise ValueError("存在同名技能，请指定 project/名称 或 global/名称")
+        return matches[0]
+
+    def snapshot(self, ref: str | int, *, version: int | None = None) -> SkillVersion:
+        """Inspect a stored version even if its source file is no longer available."""
+        item = self.get(ref)
+        if version is None:
+            version = item.version
+        if type(version) is not int or not 1 <= version <= item.version:
+            raise ValueError("无效的技能版本")
+        row = self.db.execute(
+            """SELECT parent_version,author,reason,created_at,source,content_hash,rule_map
+               FROM skill_versions WHERE skill_id=? AND version=?""",
+            (item.id, version),
+        ).fetchone()
+        if row is None:
+            raise ValueError("技能快照缺失")
+        doc = parse_skill(row[4], directory_name=item.name)
+        if doc.content_hash != row[5]:
+            raise ValueError("技能快照校验失败")
+        rules = tuple(RuleRevision(**r) for r in json.loads(row[6]))
+        return SkillVersion(item.id, version, *row[:4], doc, rules)
+
+    def _check_file(self, item: SkillInfo) -> None:
+        if item.status != "ready":
+            raise ValueError("技能文件不可用，请重新扫描")
+        directory = "bundled" if item.origin == "bundled" else item.ref.split("/")[0]
+        try:
+            current = self._dirs[directory].read(item.name)
+        except (ValueError, OSError) as exc:
+            raise ValueError("技能文件不可用，请重新扫描") from exc
+        if text_hash(current) != item.content_hash:
+            raise ValueError("技能文件已变化，请重新扫描并确认版本")
+
+    def resolve(self, ref: str | int) -> SkillVersion:
+        """Return only a currently usable, approved version for activation."""
+        item = self.get(ref)
+        if not item.enabled:
+            raise ValueError("技能未启用")
+        self._check_file(item)
+        result = self.snapshot(item.id, version=item.version)
+        if self.get(item.id) != item:
+            raise ValueError("技能状态已变化，请重新选择")
+        return result
+
+    def _index(self, item: SkillInfo, doc: SkillDocument) -> None:
+        fields = (
+            item.name,
+            " ".join(item.aliases),
+            item.description,
+            " ".join(r.text for r in doc.rules if r.kind == "prerequisite"),
+            " ".join(item.categories),
+            doc.body,
+        )
+        self.db.execute(
+            """INSERT INTO skill_fts(rowid,name,aliases,description,conditions,categories,body)
+               VALUES(?,?,?,?,?,?,?)""",
+            (item.id, *(" ".join(terms(value)) for value in fields)),
+        )
+
+    def set_enabled(self, ref: str | int, enabled: bool, *, version: int) -> SkillInfo:
+        """Bind the user's decision to the version they inspected."""
+        with write_transaction(self.db):
+            item = self.get(ref)
+            if (
+                type(enabled) is not bool
+                or type(version) is not int
+                or version != item.version
+            ):
+                raise ValueError("请核对启停参数和当前技能版本")
+            if not item.workspace and ref != item.ref:
+                raise ValueError("修改全局技能请明确指定 global/名称")
+            if enabled:
+                self._check_file(item)
+            if enabled != item.enabled:
+                self.db.execute(
+                    "UPDATE skills SET enabled=? WHERE id=?", (enabled, item.id)
+                )
+                if enabled:
+                    self._index(item, self.snapshot(item.id).document)
+            return self.get(item.id)
+
+    def rebuild_index(self) -> None:
+        with write_transaction(self.db):
+            self.db.execute(
+                "DELETE FROM skill_fts WHERE rowid IN (SELECT id FROM skills WHERE workspace IN ('',?))",
+                (self.workspace,),
+            )
+            for item in self.list():
+                self._index(item, self.snapshot(item.id).document)
+
+    def register(self, ref: str, *, origin: Origin = "user") -> SkillInfo:
+        """Register an already placed file. Only the package can supply bundled skills."""
+        scope, name = _qualified(ref)
+        if origin not in _OWNERS or origin == "bundled":
+            raise ValueError("无效的技能来源")
+        with write_transaction(self.db):
+            if scope == "global" and name in self._dirs["bundled"].names():
+                raise ValueError("与随附技能同名")
+            source = self._dirs[scope].read(name)
+            doc = parse_skill(source, directory_name=name)
+            return self._save(scope, doc, origin)
+
+    def _save(self, scope: str, doc: SkillDocument, origin: Origin | None) -> SkillInfo:
+        workspace = self.workspace if scope == "project" else ""
+        existing = self._entries(" AND s.workspace=? AND s.name=?", workspace, doc.name)
+        old = existing[0] if existing else None
+        if old and origin and old.origin != origin:
+            raise ValueError("不能更换已登记技能的来源")
+        if old and old.content_hash == doc.content_hash:
+            if old.status != "ready":
+                self.db.execute(
+                    "UPDATE skills SET status='ready' WHERE id=?", (old.id,)
+                )
+            return self.get(old.id)
+
+        previous = self.snapshot(old.id) if old else None
+        if old:
+            skill_id = old.id
+            version = old.version + 1
+            self.db.execute(
+                "UPDATE skills SET version=?,status='ready',enabled=0 WHERE id=?",
+                (version, skill_id),
+            )
+        else:
+            origin = origin or "user"
+            version = 1
+            skill_id = self.db.execute(
+                """INSERT INTO skills(workspace,name,origin,owner,version,status)
+                   VALUES(?,?,?,?,1,'ready')""",
+                (workspace, doc.name, origin, _OWNERS[origin]),
+            ).lastrowid
+        rules = revisions(doc, previous)
+        self.db.execute(
+            """INSERT INTO skill_versions(skill_id,version,parent_version,source,content_hash,
+               description,aliases,categories,rule_map,author,reason,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                skill_id,
+                version,
+                old.version if old else None,
+                doc.source,
+                doc.content_hash,
+                doc.description,
+                json.dumps(_labels(doc, "aliases")),
+                json.dumps(_labels(doc, "categories", "tags")),
+                json.dumps([asdict(r) for r in rules]),
+                _OWNERS[origin] if origin else "local",
+                "file_changed" if old else "registered",
+                time(),
+            ),
+        )
+        return self.get(skill_id)
+
+    def _discover(self, issues: list[ScanIssue]) -> dict[str, str]:
+        found = {}
+        for directory, root in self._dirs.items():
+            scope = "project" if directory == "project" else "global"
+            try:
+                for name in root.names():
+                    ref = f"{scope}/{name}"
+                    found[ref] = directory if ref not in found else "conflict"
+            except (ValueError, OSError) as exc:
+                issues.append(ScanIssue(directory, str(exc)))
+        return found
+
+    def scan(self) -> tuple[ScanIssue, ...]:
+        """Reconcile this project and global files without locking out other session writers."""
+        issues: list[ScanIssue] = []
+        prior = self.list(include_disabled=True)
+        existing = {s.ref: s for s in prior}
+        found = self._discover(issues)
+        changed = []
+        unavailable = []
+        for ref in sorted(existing.keys() | found.keys()):
+            directory = found.get(ref)
+            old = existing.get(ref)
+            if directory is None:
+                status = "missing"
+            elif directory == "conflict" or (
+                old and (old.origin == "bundled") != (directory == "bundled")
+            ):
+                status = "conflict"
+                issues.append(ScanIssue(ref, "全局与随附技能同名，不能覆盖"))
+            else:
+                name = ref.split("/")[1]
+                try:
+                    source = self._dirs[directory].read(name)
+                    if (
+                        old
+                        and old.status == "ready"
+                        and text_hash(source) == old.content_hash
+                    ):
+                        continue
+                    doc = parse_skill(source, directory_name=name)
+                except FileNotFoundError:
+                    status = "missing"
+                    issues.append(ScanIssue(ref, "缺少 SKILL.md"))
+                except (ValueError, OSError) as exc:
+                    status = "invalid"
+                    issues.append(ScanIssue(ref, str(exc)))
+                else:
+                    changed.append((directory, doc))
+                    continue
+            if old and old.status != status:
+                unavailable.append((status, old.id))
+
+        if changed or unavailable:
+            with write_transaction(self.db):
+                # A concurrent scan or approval must not be overwritten by our older view.
+                if prior != self.list(include_disabled=True):
+                    raise ValueError("扫描期间技能状态已变化，请重新扫描")
+                for directory, doc in changed:
+                    origin = "bundled" if directory == "bundled" else None
+                    self._save(directory, doc, origin)
+                self.db.executemany(
+                    "UPDATE skills SET status=?,enabled=0 WHERE id=?", unavailable
+                )
+        return tuple(issues)

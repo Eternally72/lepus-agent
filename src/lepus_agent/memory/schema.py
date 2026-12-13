@@ -2,6 +2,8 @@
 
 import sqlite3
 
+from lepus_agent.skills.schema import SKILL_SCHEMA
+
 _V1 = (
     "ALTER TABLE turns ADD COLUMN turn_id TEXT",
     "ALTER TABLE turns ADD COLUMN workspace TEXT",
@@ -106,14 +108,14 @@ _V6 = (
     "ALTER TABLE memory_versions ADD COLUMN confirmed_at REAL",
 )
 
-_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5, _V6)
+_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5, _V6, SKILL_SCHEMA)
 
 
 def migrate(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys=ON")
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version > len(_MIGRATIONS):
-        raise ValueError("记忆库版本较新，请先升级 Lepus")
+        raise ValueError("资料库版本较新，请先升级 Lepus")
     if version < len(_MIGRATIONS):
         with db:
             db.execute("BEGIN IMMEDIATE")

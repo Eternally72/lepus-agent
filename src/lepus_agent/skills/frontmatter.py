@@ -60,8 +60,7 @@ class _SkillLoader(yaml.SafeLoader):
         return result
 
 
-def _validate(fields: dict[str, Any], directory_name: str | None) -> None:
-    name = fields.get("name")
+def validate_name(name: object) -> None:
     if (
         not isinstance(name, str)
         or not 1 <= len(name) <= 64
@@ -69,6 +68,11 @@ def _validate(fields: dict[str, Any], directory_name: str | None) -> None:
         or not all(part.isalnum() for part in name.split("-"))
     ):
         raise SkillFormatError("name 须为 1～64 个小写字母或数字，可用单个连字符分隔")
+
+
+def _validate(fields: dict[str, Any], directory_name: str | None) -> None:
+    name = fields.get("name")
+    validate_name(name)
     if directory_name is not None and name != directory_name:
         raise SkillFormatError("name 必须与技能目录名一致")
     for key, limit in (("description", 1024), ("compatibility", 500)):
