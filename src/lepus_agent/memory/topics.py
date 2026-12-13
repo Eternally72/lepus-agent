@@ -4,6 +4,7 @@ import hashlib
 from dataclasses import dataclass
 
 from .lexical import normalize
+from .lifecycle import assess
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
 
 _LABELS = {
@@ -31,10 +32,14 @@ class Topic:
             f"{self.label} {self.count} {versions}".encode()
         ).hexdigest()[:12]
 
-    def describe(self, *, exclude: tuple[str, ...] = (), limit: int = 8) -> str:
-        return self._describe("L1", exclude, limit)
+    def describe(
+        self, *, exclude: tuple[str, ...] = (), limit: int = 8, lifecycle: bool = True
+    ) -> str:
+        return self._describe("L1", exclude, limit, lifecycle)
 
-    def _describe(self, level: str, exclude: tuple[str, ...], limit: int) -> str:
+    def _describe(
+        self, level: str, exclude: tuple[str, ...], limit: int, lifecycle: bool
+    ) -> str:
         groups: dict[str, list[str]] = {}
         members = [m for m in self.members if m.id not in exclude][:limit]
         if not members:
@@ -45,8 +50,9 @@ class Topic:
                 text = text[:109] + "…"
             if level == "L2" and item.aliases:
                 text = f"「{' / '.join(item.aliases[:2])}」{text}"
+            warning = assess(item).warning if lifecycle else ""
             groups.setdefault(item.kind, []).append(
-                f"{text} [{item.id} v{item.version}]"
+                f"{text} [{item.id} v{item.version}{warning}]"
             )
         scope = "项目" if self.workspace else "全局"
         amount = (
@@ -96,8 +102,8 @@ def topics(
     return result
 
 
-def describe_topics(items: list[Topic]) -> str:
+def describe_topics(items: list[Topic], *, lifecycle: bool = True) -> str:
     return (
-        "\n\n".join(item.describe() for item in items)
+        "\n\n".join(item.describe(lifecycle=lifecycle) for item in items)
         or "暂无匹配主题。至少需要两条内容不同、共享主题标签的有效记忆。"
     )

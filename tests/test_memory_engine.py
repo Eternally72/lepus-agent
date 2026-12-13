@@ -67,6 +67,21 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.decision.content, str(different))
         self.assertIn("未找到", different[1].args[0][-1].content)
 
+    async def test_auto_and_tool_recall_share_lifecycle_policy(self):
+        self.store.rate(self.reason.id, 1, confidence=0.1)
+        for enabled in (True, False):
+            for query in ("青禾", self.reason.id):
+                calls = await self.send(
+                    request("memory_search", query=query),
+                    memory_policy=MemoryPolicy(graph=True, lifecycle=enabled),
+                )
+                prompt = calls[0].args[0][0].content
+                tool_result = calls[1].args[0][-1].content
+                for text in (prompt, tool_result):
+                    self.assertIn(self.reason.content, text)
+                    self.assertEqual("待复核（可信度低）" in text, enabled)
+        self.assertIsNone(self.store.get(self.reason.id).confirmed_at)
+
     async def test_off_disables_markdown_lookup_and_mutation_even_with_overrides(self):
         MemoryStore(self.home / "memories").update("user", "add", "hidden marker")
         calls = await self.send(

@@ -12,6 +12,7 @@ from time import time
 from uuid import uuid4
 
 from .lexical import normalize, terms
+from .lifecycle import assess, validate_ratings
 
 KINDS = ("fact", "event", "preference", "decision", "plan", "experience", "constraint")
 RELATIONS = {
@@ -23,7 +24,7 @@ RELATIONS = {
 }
 COLUMNS = """v.id, m.id, m.version, v.version, v.content, m.kind, m.workspace, m.archived,
     v.recorded_at, v.occurred_at, v.valid_from, v.valid_until, v.closed_by, v.aliases,
-    v.domain, v.signal, v.declared"""
+    v.domain, v.signal, v.declared, v.importance, v.confidence, v.confirmed_at"""
 TABLES = "memory_versions v JOIN memories m ON m.id=v.memory_id"
 
 
@@ -46,6 +47,9 @@ class Memory:
     domain: str
     signal: str
     declared: bool
+    importance: float | None
+    confidence: float | None
+    confirmed_at: float | None
 
     @property
     def aliases(self) -> list[str]:
@@ -201,6 +205,25 @@ class AtomicStore:
         )
         return [Memory(*row) for row in rows]
 
+    def review_due(self, limit: int = 20) -> list[Memory]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit 应为 1～100")
+        now = time()
+        where, params = View(self.workspace, at=now).predicate()
+        rows = self.db.execute(
+            f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where}
+            ORDER BY coalesce(v.confirmed_at,v.recorded_at),v.id""",
+            params,
+        )
+        items = []
+        for row in rows:
+            item = Memory(*row)
+            if assess(item, now).warning:
+                items.append(item)
+                if len(items) == limit:
+                    break
+        return items
+
     def _editable(
         self, memory_id: str, version: int, *, allow_global: bool = False
     ) -> Memory:
@@ -240,13 +263,17 @@ class AtomicStore:
         recorded_at: float | None = None,
         closed_by: str | None = None,
         link_aliases: bool = True,
+        importance: float | None = None,
+        confidence: float | None = None,
+        confirmed_at: float | None = None,
     ) -> int:
         if end is not None and end <= start:
             raise ValueError("有效期结束时间必须晚于开始时间")
         rowid = self.db.execute(
             """INSERT INTO memory_versions
           (memory_id, version, content, aliases, recorded_at, occurred_at, valid_from, valid_until,
-           domain, signal, declared, closed_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+           domain, signal, declared, closed_by, importance, confidence, confirmed_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 memory_id,
                 version,
@@ -260,6 +287,9 @@ class AtomicStore:
                 signal,
                 declared,
                 closed_by,
+                importance,
+                confidence,
+                confirmed_at,
             ),
         ).lastrowid
         self.db.execute(
@@ -326,7 +356,10 @@ class AtomicStore:
         domain: str = "",
         signal: str = "",
         declared: bool = False,
+        importance: float | None = None,
+        confidence: float | None = None,
     ) -> Memory:
+        validate_ratings(importance, confidence)
         content, aliases = _validate(content, [] if aliases is None else aliases)
         domain, signal = classify(domain, signal)
         if declared and (kind != "preference" or not signal or content != signal):
@@ -349,13 +382,18 @@ class AtomicStore:
             valid_until,
             occurred_at,
             *((domain, signal, declared) if domain or signal else ()),
+            *(
+                (importance, confidence)
+                if importance is not None or confidence is not None
+                else ()
+            ),
         )
         with write_transaction(self.db):
             existing = self._existing(operation, fingerprint)
             if existing:
                 return existing
             row = self.db.execute(
-                f"""SELECT m.id,v.id FROM {TABLES}
+                f"""SELECT m.id,v.id,v.importance,v.confidence FROM {TABLES}
                 WHERE m.workspace=? AND m.archived=0 AND v.version=m.version AND m.kind=?
                 AND v.content=? AND v.aliases=? AND v.occurred_at IS ? AND v.valid_until IS ?
                 AND (v.valid_from=? OR (? IS NULL AND v.valid_from<=?))
@@ -376,7 +414,11 @@ class AtomicStore:
                 ),
             ).fetchone()
             if row:
-                memory_id, rowid = row
+                memory_id, rowid, previous_importance, previous_confidence = row
+                if (importance is not None and importance != previous_importance) or (
+                    confidence is not None and confidence != previous_confidence
+                ):
+                    raise ValueError("记忆已存在，请使用 rate 和版本号修改评分")
             else:
                 memory_id = uuid4().hex
                 self.db.execute(
@@ -394,6 +436,8 @@ class AtomicStore:
                     domain,
                     signal,
                     declared,
+                    importance=importance,
+                    confidence=confidence,
                 )
             if related_id is not None:
                 other = self.get(related_id)
@@ -417,7 +461,10 @@ class AtomicStore:
         domain: str | None = None,
         signal: str = "",
         declared: bool = False,
+        importance: float | None = None,
+        confidence: float | None = None,
     ) -> Memory:
+        validate_ratings(importance, confidence)
         _timestamp(valid_until)
         operation = operation or uuid4().hex
         fingerprint = _fingerprint(
@@ -430,6 +477,11 @@ class AtomicStore:
             correction,
             valid_until,
             *((domain, signal, declared) if domain is not None or signal else ()),
+            *(
+                (importance, confidence)
+                if importance is not None or confidence is not None
+                else ()
+            ),
         )
         with write_transaction(self.db):
             existing = self._existing(operation, fingerprint)
@@ -477,8 +529,38 @@ class AtomicStore:
                 domain,
                 signal,
                 declared,
+                importance=old.importance if importance is None else importance,
+                confidence=confidence,
             )
             self._source(rowid, operation, fingerprint)
+            return self.get(memory_id, history=True)
+
+    def rate(
+        self,
+        memory_id: str,
+        version: int,
+        *,
+        importance: float | None = None,
+        confidence: float | None = None,
+        confirm: bool = False,
+        allow_global: bool = False,
+    ) -> Memory:
+        """Rate one current version without changing its evidence or extending its life."""
+        validate_ratings(importance, confidence)
+        if type(confirm) is not bool or (
+            importance is None and confidence is None and not confirm
+        ):
+            raise ValueError("请提供重要性、可信度或 --confirm")
+        with write_transaction(self.db):
+            item = self._editable(memory_id, version, allow_global=allow_global)
+            now = time()
+            if item.status(now) != "active":
+                raise ValueError("仅能给当前有效版本评分或确认")
+            self.db.execute(
+                """UPDATE memory_versions SET importance=coalesce(?,importance),
+                confidence=coalesce(?,confidence), confirmed_at=coalesce(?,confirmed_at) WHERE id=?""",
+                (importance, confidence, now if confirm else None, item.rowid),
+            )
             return self.get(memory_id, history=True)
 
     def archive(

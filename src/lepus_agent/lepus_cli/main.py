@@ -30,6 +30,7 @@ HELP = """ /new [名称]      开始新会话
  /summary        查看会话摘要
  /topics [名称]  查看 L1 主题
  /domains [名称] 查看 L2 领域
+ /stale          查看待复核记忆
  /profile        查看 L3 画像和来源
  /declare 键=值  声明或修改项目偏好
  /confirm-profile ID  确认推断画像
@@ -101,6 +102,8 @@ def _command(chat: Conversation, line: str) -> None:
         print(chat.topic_details(name or None))
     elif command == "/domains":
         print(chat.domain_details(name or None))
+    elif command == "/stale":
+        print(chat.stale_details())
     elif command == "/profile":
         print(describe_profiles(chat.profile_items()))
     elif command in ("/declare", "/confirm-profile", "/reject-profile"):

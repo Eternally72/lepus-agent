@@ -55,7 +55,13 @@ class MemoryEngine:
             self.profile_ids = [p.id for p in selected[:4]]
             if len(prompt) > 4000 or not match_query(prompt):
                 return
-            self.snapshot = recall(self.store, prompt, graph=self.policy.graph)
+            self.snapshot = recall(
+                self.store,
+                prompt,
+                graph=self.policy.graph,
+                lifecycle=self.policy.lifecycle,
+                automatic=True,
+            )
             # An explicit domain can match even if its name is absent from L0 text.
             if matches := domains(self.store, query=query, limit=1):
                 self.group = matches[0]
@@ -132,7 +138,7 @@ class MemoryEngine:
                 item = self.store.get(hit.memory.id)
             except ValueError:
                 continue
-            if item.version == hit.memory.version:
+            if item == hit.memory:
                 hits.append(hit)
 
         # Keep the strongest direct hit, then compact the other evidence.
@@ -150,7 +156,11 @@ class MemoryEngine:
                 ]
                 if members:
                     result.append(
-                        self.group.describe(exclude=excluded, limit=len(members))
+                        matches[0].describe(
+                            exclude=excluded,
+                            limit=len(members),
+                            lifecycle=self.policy.lifecycle,
+                        )
                     )
                     covered.update(m.id for m in members)
         for hit in hits:

@@ -4,6 +4,22 @@ import re
 import unicodedata
 
 _WORD = re.compile(r"[\u3400-\u9fff]+|[^\W_\u3400-\u9fff]+")
+_GENERIC = frozenset(
+    {
+        "活动",
+        "项目",
+        "安排",
+        "任务",
+        "计划",
+        "问题",
+        "方案",
+        "内容",
+        "记录",
+        "工作",
+        "资料",
+        "文件",
+    }
+)
 _COMMON = frozenset(
     [
         "什么",
@@ -42,7 +58,19 @@ def terms(text: str) -> list[str]:
     return result
 
 
+def query_terms(query: str) -> list[str]:
+    words = dict.fromkeys(t for t in terms(query) if len(t) > 1 and t not in _COMMON)
+    return list(words)[:64]
+
+
 def match_query(query: str) -> str:
     # Only send literal terms to MATCH, never the original operator syntax.
-    words = dict.fromkeys(t for t in terms(query) if len(t) > 1 and t not in _COMMON)
-    return " OR ".join(f'"{t}"' for t in list(words)[:64])
+    return " OR ".join(f'"{t}"' for t in query_terms(query))
+
+
+def weak_overlap(words: set[str], content: str, aliases: list[str]) -> bool:
+    """A lone generic word in a longer query shouldn't start automatic expansion."""
+    if len(words) < 2 or not (words & _GENERIC):
+        return False
+    matches = words.intersection(terms(" ".join([content, *aliases])))
+    return len(matches) == 1 and matches <= _GENERIC and matches.isdisjoint(aliases)

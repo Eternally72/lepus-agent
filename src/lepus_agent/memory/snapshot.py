@@ -7,6 +7,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 
+from .lifecycle import validate_ratings
 from .profiles import claim_digest
 from .store import (
     COLUMNS,
@@ -51,6 +52,9 @@ class Version:
     signal: str
     declared: bool
     sources: list[str]
+    importance: float | None = None
+    confidence: float | None = None
+    confirmed_at: float | None = None
 
     @property
     def ref(self) -> str:
@@ -74,6 +78,9 @@ class Version:
             m.signal,
             bool(m.declared),
             sources,
+            m.importance,
+            m.confidence,
+            m.confirmed_at,
         )
 
     def private(self) -> bool:
@@ -83,6 +90,7 @@ class Version:
         )
 
     def validate(self, declarations: bool) -> None:
+        validate_ratings(self.importance, self.confidence)
         if (
             not _ID.fullmatch(self.id)
             or type(self.version) is not int
@@ -113,6 +121,7 @@ class Version:
             self.valid_from,
             self.valid_until,
             self.occurred_at,
+            self.confirmed_at,
         ):
             if stamp is not None:
                 if type(stamp) not in (float, int):
@@ -121,6 +130,7 @@ class Version:
         if (
             self.recorded_at is None
             or self.valid_from is None
+            or (self.confirmed_at is not None and self.confirmed_at < self.recorded_at)
             or (self.valid_until is not None and self.valid_until <= self.valid_from)
         ):
             raise ValueError("有效区间无效")
@@ -144,7 +154,7 @@ class Snapshot:
     def encode(self) -> bytes:
         header = {
             "format": _FORMAT,
-            "version": 1,
+            "version": 2,
             "scope": "global" if self.shared else "project",
             "history": self.history,
             "declarations": self.declarations,
@@ -247,7 +257,7 @@ def decode(raw: bytes, *, shared: bool, declarations: bool) -> Snapshot:
             not isinstance(header, dict)
             or header.get("format") != _FORMAT
             or type(header.get("version")) is not int
-            or header["version"] != 1
+            or header["version"] not in (1, 2)
             or type(header["history"]) is not bool
             or type(header["versions"]) is not int
             or type(header["edges"]) is not int
@@ -259,6 +269,11 @@ def decode(raw: bytes, *, shared: bool, declarations: bool) -> Snapshot:
                 raise TypeError("记录格式错误")
             match row.pop("type"):
                 case "memory":
+                    ratings = {"importance", "confidence", "confirmed_at"}
+                    if (header["version"] == 1 and ratings.intersection(row)) or (
+                        header["version"] == 2 and not ratings.issubset(row)
+                    ):
+                        raise ValueError("评分字段与快照版本不匹配")
                     v = Version(**row)
                     v.validate(declarations)
                     records.setdefault(v.id, []).append(v)

@@ -91,6 +91,10 @@ class Plan:
                     label += f" · 领域 {v.domain}"
                 if v.signal and not v.declared:
                     label += f" · 画像线索 {v.signal}"
+                if v.importance is not None:
+                    label += f" · 重要性 {v.importance:g}"
+                if v.confidence is not None:
+                    label += f" · 可信度 {v.confidence:g}"
                 lines.append(
                     f"+ {key} v{v.version} · {label} · {json.dumps(v.content, ensure_ascii=False)}"
                 )
@@ -242,6 +246,9 @@ def _apply(store: AtomicStore, snapshot: Snapshot, plan: Plan) -> None:
                 recorded_at=v.recorded_at,
                 closed_by=v.closed_by,
                 link_aliases=False,
+                importance=v.importance,
+                confidence=v.confidence,
+                confirmed_at=v.confirmed_at,
             )
             db.executemany(
                 "INSERT INTO memory_sources VALUES(?,?,?,?)",

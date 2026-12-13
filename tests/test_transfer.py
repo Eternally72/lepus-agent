@@ -242,7 +242,7 @@ class TransferTests(unittest.TestCase):
         self.export()
         header, one, two, edge = map(json.loads, self.file.read_text().splitlines())
         for data in (
-            [dict(header, version=2), one, two, edge],
+            [dict(header, version=999), one, two, edge],
             [header, one, two],
             [header, one, one, edge],
             [header, one, dict(two, version=True), edge],
@@ -317,3 +317,37 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.dst.get(first.id).content, "本地新决定")
         self.assertEqual(self.dst.get(second.id).content, second.content)
         self.assertFalse(self.dst.db.execute("SELECT * FROM memory_edges").fetchall())
+
+    def test_ratings_and_confirmation_survive_transfer(self):
+        item = self.src.record("展览计划", kind="plan", confidence=0.8)
+        current = self.src.rate(item.id, 1, importance=0.95, confirm=True)
+        self.export()
+        self.assertIn("重要性 0.95", self.preview())
+        self.commit()
+        got = self.dst.get(item.id)
+        self.assertEqual(
+            (got.importance, got.confidence, got.confirmed_at),
+            (0.95, 0.8, current.confirmed_at),
+        )
+        self.dst.rate(item.id, 1, importance=0.5)
+        self.assertIn("冲突 1", self.preview())
+
+    def test_reject_invalid_ratings_and_import_legacy_format(self):
+        item = self.src.record("旧版采集")
+        self.export()
+        header, entry = map(json.loads, self.file.read_text().splitlines())
+        for key, bad in (("importance", 2), ("confidence", True), ("confirmed_at", 1)):
+            self.file.write_text(
+                json.dumps(header) + "\n" + json.dumps(dict(entry, **{key: bad}))
+            )
+            with self.assertRaises(ValueError):
+                self.preview()
+        header["version"] = 1
+        for key in ("importance", "confidence", "confirmed_at"):
+            entry.pop(key)
+        self.file.write_text(json.dumps(header) + "\n" + json.dumps(entry))
+        self.commit()
+        got = self.dst.get(item.id)
+        self.assertEqual(
+            (got.importance, got.confidence, got.confirmed_at), (None, None, None)
+        )

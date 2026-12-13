@@ -1,15 +1,24 @@
-"""Direct, offline management of the current Lepus profile's structured memory."""
+"""Local memory management and isolated retrieval evaluation."""
 
 import argparse
+import asyncio
+import json
 import sqlite3
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
-from lepus_agent.config import environment, profile_home
+from lepus_agent.config import Settings, environment, profile_home
 from lepus_agent.memory.candidates import decide, pending
-from lepus_agent.memory.display import describe, describe_recall, timestamp
+from lepus_agent.memory.display import (
+    describe,
+    describe_due,
+    describe_recall,
+    timestamp,
+)
 from lepus_agent.memory.domains import describe_domains, domains
+from lepus_agent.memory.evaluation import Evaluation, evaluate
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
@@ -24,6 +33,8 @@ from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
 from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.memory.transfer import export_file, import_file
+from lepus_agent.provider.base import ProviderError
+from lepus_agent.provider.openai import openai_provider
 
 
 def parser() -> argparse.ArgumentParser:
@@ -32,6 +43,16 @@ def parser() -> argparse.ArgumentParser:
         description="本地管理记忆和待审候选。日期和无时区的 ISO 时间按 UTC 解释。",
     )
     commands = app.add_subparsers(dest="command", required=True)
+    benchmark = commands.add_parser(
+        "evaluate", help="在内存库中使用虚构样例对比检索策略"
+    )
+    benchmark.add_argument(
+        "--k", type=int, default=3, help="每个问题返回的记忆数，1～20"
+    )
+    benchmark.add_argument("--json", action="store_true", help="输出机器可读指标")
+    benchmark.add_argument(
+        "--live", action="store_true", help="额外向配置的模型发送 4 次虚构问答请求"
+    )
     export = commands.add_parser("export", help="导出原子记忆和关系到 transfers/")
     export.add_argument(
         "--history", action="store_true", help="包括过期、归档和被纠正的旧版本"
@@ -70,12 +91,20 @@ def parser() -> argparse.ArgumentParser:
     ):
         commands.add_parser(name, help=description).add_argument("id")
     listing = commands.add_parser("list", help="浏览近期记录")
+    stale = commands.add_parser("stale", help="查看长期未确认或可信度低的有效记忆")
+    stale.add_argument("--limit", type=int, default=20)
     listing.add_argument("--limit", type=int, default=20)
     listing.add_argument("--offset", type=int, default=0)
     listing.add_argument("--since", type=timestamp, help="事件发生时间下界，包含")
     listing.add_argument("--before", type=timestamp, help="事件发生时间上界，不含")
     search = commands.add_parser("search", help="检索记忆并解释命中路径")
     search.add_argument("query")
+    search.add_argument(
+        "--lifecycle",
+        action=argparse.BooleanOptionalAction,
+        help="按时效、重要性与可信度重排当前结果",
+    )
+    search.add_argument("--limit", type=int, default=8)
     search.add_argument(
         "--graph", action=argparse.BooleanOptionalAction, help="使用 PPR 扩散"
     )
@@ -102,6 +131,7 @@ def parser() -> argparse.ArgumentParser:
     for action, help_text in (
         ("update", "记录状态变化"),
         ("correct", "纠正原始错误"),
+        ("rate", "设置当前版本评分或明确复核"),
         ("archive", "归档"),
         ("restore", "恢复归档"),
         ("forget", "删除全部结构化版本，保留会话原文"),
@@ -119,6 +149,11 @@ def parser() -> argparse.ArgumentParser:
                 required=True,
                 help="确认删除该 ID 的所有结构化版本",
             )
+        if action == "rate":
+            _rating_options(cmd)
+            cmd.add_argument(
+                "--confirm", action="store_true", help="确认内容仍有效，不延长有效期"
+            )
         if action in ("update", "correct"):
             cmd.add_argument("content")
             _content_options(cmd)
@@ -126,7 +161,13 @@ def parser() -> argparse.ArgumentParser:
     return app
 
 
+def _rating_options(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument("--importance", type=float, help="重要性，0 到 1")
+    cmd.add_argument("--confidence", type=float, help="可信度，0 到 1")
+
+
 def _content_options(cmd: argparse.ArgumentParser) -> None:
+    _rating_options(cmd)
     cmd.add_argument("--domain", help="所属领域，更新时默认沿用原领域")
     cmd.add_argument(
         "--signal", default="", metavar="键=值", help="为该版本添加一条画像线索"
@@ -167,9 +208,11 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             declarations=args.declarations,
         )
     if cmd == "topics":
-        return describe_topics(topics(store, args.label))
+        return describe_topics(topics(store, args.label), lifecycle=policy.lifecycle)
     if cmd == "domains":
-        return describe_domains(domains(store, args.label))
+        return describe_domains(domains(store, args.label), lifecycle=policy.lifecycle)
+    if cmd == "stale":
+        return describe_due(store.review_due(args.limit))
     if cmd == "profile":
         user = MemoryStore(profile_home() / "memories").read("user", bounded=True)
         return describe_profiles(profiles(store, user), rejected=args.rejected)
@@ -196,7 +239,7 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             since=args.since,
             before=args.before,
         )
-        return "\n\n".join(map(describe, items)) or "暂无记忆"
+        return "\n\n".join(describe(item, at=args.at) for item in items) or "暂无记忆"
     if cmd == "search":
         return describe_recall(
             recall(
@@ -205,19 +248,36 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
                 history=args.history,
                 at=args.at,
                 graph=policy.graph if args.graph is None else args.graph,
-            )
+                lifecycle=policy.lifecycle
+                if args.lifecycle is None
+                else args.lifecycle,
+                limit=args.limit,
+            ),
+            explain=True,
         )
     if cmd == "get":
         item = store.get(
             args.id, history=args.history, at=args.at, version=args.version
         )
         return (
-            describe(item, show_signal=True)
+            describe(item, show_signal=True, at=args.at, ratings=not args.history)
             + "\n来源 "
             + ", ".join(store.sources(item))
         )
     if policy.write == "off":
         raise ValueError("已关闭长期记忆写入")
+    if cmd == "rate":
+        return describe(
+            store.rate(
+                args.id,
+                args.version,
+                importance=args.importance,
+                confidence=args.confidence,
+                confirm=args.confirm,
+                allow_global=args.shared,
+            ),
+            ratings=True,
+        )
     if cmd == "declare":
         return describe(declare(store, args.signal, shared=args.shared))
     if cmd == "add":
@@ -237,6 +297,8 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             valid_from=args.start,
             valid_until=args.until,
             occurred_at=args.occurred,
+            importance=args.importance,
+            confidence=args.confidence,
         )
         return item.id if args.id_only else describe(item, show_signal=True)
     if cmd == "forget":
@@ -260,18 +322,37 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             signal=args.signal,
             valid_until=args.until,
             allow_global=args.shared,
+            importance=args.importance,
+            confidence=args.confidence,
         )
     )
+
+
+async def _evaluate(args: argparse.Namespace) -> Evaluation:
+    if not args.live:
+        return await evaluate(args.k)
+    async with openai_provider(Settings.load()) as provider:
+        return await evaluate(args.k, provider)
 
 
 def main() -> int:
     args = parser().parse_args()
     try:
+        if args.command == "evaluate":
+            report = asyncio.run(_evaluate(args))
+            print(
+                json.dumps(
+                    {**asdict(report), "isolated": report.isolated}, ensure_ascii=False
+                )
+                if args.json
+                else report.describe()
+            )
+            return 0 if report.isolated else 1
         policy = MemoryPolicy.from_values(environment())
         with open_session(profile_home(), "__local_memory__") as session:
             store = AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}")
             print(execute(store, args, policy))
-    except (ValueError, OSError, sqlite3.Error) as exc:
+    except (ValueError, OSError, sqlite3.Error, ProviderError) as exc:
         print(f"Lepus · {exc}", file=sys.stderr)
         return 1
     return 0

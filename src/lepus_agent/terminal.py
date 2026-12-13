@@ -15,6 +15,7 @@ from lepus_agent.config import Settings, environment, profile_home
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.candidates import Candidate, decide, pending
+from lepus_agent.memory.display import describe_due
 from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.history import (
     SessionSummary,
@@ -58,6 +59,11 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
         help="启用或关闭 PPR 图扩散",
     )
     parser.add_argument(
+        "--memory-lifecycle",
+        action=argparse.BooleanOptionalAction,
+        help="启用或关闭当前记忆的时效、重要性与可信度重排",
+    )
+    parser.add_argument(
         "--tool-permission",
         metavar="TOOL=MODE",
         action="append",
@@ -71,7 +77,7 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
 def memory_options(args: argparse.Namespace) -> dict[str, str]:
     return {
         f"LEPUS_MEMORY_{name.upper()}": str(value).lower()
-        for name in ("read", "write", "graph")
+        for name in ("read", "write", "graph", "lifecycle")
         if (value := getattr(args, "memory_" + name)) is not None
     }
 
@@ -178,13 +184,19 @@ class Conversation:
         with self._inspect() as (store, policy):
             if policy.read == "off":
                 raise ValueError("已关闭长期记忆读取")
-            return describe_topics(topics(store, label))
+            return describe_topics(topics(store, label), lifecycle=policy.lifecycle)
 
     def domain_details(self, label: str | None = None) -> str:
         with self._inspect() as (store, policy):
             if policy.read == "off":
                 raise ValueError("已关闭长期记忆读取")
-            return describe_domains(domains(store, label))
+            return describe_domains(domains(store, label), lifecycle=policy.lifecycle)
+
+    def stale_details(self) -> str:
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            return describe_due(store.review_due())
 
     def profile_items(self) -> list[Profile]:
         with self._inspect() as (store, policy):

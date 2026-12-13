@@ -11,8 +11,10 @@ from .topics import Topic
 
 @dataclass(frozen=True)
 class Domain(Topic):
-    def describe(self, *, exclude: tuple[str, ...] = (), limit: int = 8) -> str:
-        return self._describe("L2", exclude, limit)
+    def describe(
+        self, *, exclude: tuple[str, ...] = (), limit: int = 8, lifecycle: bool = True
+    ) -> str:
+        return self._describe("L2", exclude, limit, lifecycle)
 
 
 def domains(
@@ -46,8 +48,8 @@ def domains(
     return result
 
 
-def describe_domains(items: list[Domain]) -> str:
+def describe_domains(items: list[Domain], *, lifecycle: bool = True) -> str:
     return (
-        "\n\n".join(item.describe() for item in items)
+        "\n\n".join(item.describe(lifecycle=lifecycle) for item in items)
         or "暂无匹配领域。需要至少两条来自不同轮次、内容不同的同领域记忆。"
     )

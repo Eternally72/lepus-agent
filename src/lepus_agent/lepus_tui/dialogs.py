@@ -88,6 +88,7 @@ class MemoryPanel(ModalScreen[None]):
         ("3", "page(3)", "摘要"),
         ("4", "page(4)", "领域"),
         ("5", "page(5)", "画像"),
+        ("6", "page(6)", "复核"),
         ("left", "move(-1)", "上条"),
         ("right", "move(1)", "下条"),
         ("y", "decide(True)", "批准"),
@@ -107,7 +108,7 @@ class MemoryPanel(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
-            yield Static("1 待审  2 主题  3 摘要  4 领域  5 画像", classes="tabs")
+            yield Static("1待审 2主题 3摘要 4领域 5画像 6复核", classes="tabs")
             yield self.caption
             with VerticalScroll():
                 yield self.body
@@ -125,9 +126,14 @@ class MemoryPanel(ModalScreen[None]):
         self.page = page
         self.candidate_id = None
         self.caption.update(
-            ("待审核候选", "L1 主题记忆", "当前会话摘要", "L2 领域记忆", "L3 用户画像")[
-                page - 1
-            ]
+            (
+                "待审核候选",
+                "L1 主题记忆",
+                "当前会话摘要",
+                "L2 领域记忆",
+                "L3 用户画像",
+                "待复核记忆",
+            )[page - 1]
         )
         self.query_one("#allow", Button).disabled = False
         try:
@@ -150,6 +156,8 @@ class MemoryPanel(ModalScreen[None]):
                 text = self.chat.summary()
             elif page == 4:
                 text = self.chat.domain_details()
+            elif page == 6:
+                text = self.chat.stale_details()
             else:
                 items = self.chat.profile_items()
                 if items:

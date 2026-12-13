@@ -59,7 +59,8 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 raise ValueError("主题、领域和画像仅支持当前有效记忆")
             if query.startswith("domain:"):
                 return describe_domains(
-                    domains(store, query.removeprefix("domain:") or None)
+                    domains(store, query.removeprefix("domain:") or None),
+                    lifecycle=policy.lifecycle,
                 )
             if query.startswith("profile:"):
                 user = engine.notes.read("user", bounded=True)
@@ -72,7 +73,9 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                     )
                     or "暂无生效的结构化画像"
                 )
-            return describe_topics(topics(store, query.removeprefix("topic:")))
+            return describe_topics(
+                topics(store, query.removeprefix("topic:")), lifecycle=policy.lifecycle
+            )
         if query in ("USER.md", "MEMORY.md"):
             return (
                 engine.notes.read(
@@ -82,9 +85,20 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             )
         instant = timestamp(at)
         if len(query) == 32 and all(ch in "0123456789abcdef" for ch in query):
-            return describe(store.get(query, history=history, at=instant))
+            return describe(
+                store.get(query, history=history, at=instant),
+                at=instant,
+                ratings=policy.lifecycle and not history,
+            )
         return describe_recall(
-            recall(store, query, history=history, at=instant, graph=policy.graph)
+            recall(
+                store,
+                query,
+                history=history,
+                at=instant,
+                graph=policy.graph,
+                lifecycle=policy.lifecycle,
+            )
         )
 
     if policy.read != "off":

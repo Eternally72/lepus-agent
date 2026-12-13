@@ -35,7 +35,7 @@ uv run lepus "用一句话介绍一下月球。"
 | `Ctrl+S` | 打开会话列表，方向键选择，回车继续 |
 | `Ctrl+N` | 新建会话 |
 | `Ctrl+T` | 查看工具参数、执行状态和结果 |
-| `Ctrl+R` | 打开记忆面板。按 `1` 审核候选，`2` 查看主题，`3` 查看会话摘要，`4` 查看领域，`5` 审核画像 |
+| `Ctrl+R` | 打开记忆面板。按 `1` 审核候选，`2` 查看主题，`3` 查看会话摘要，`4` 查看领域，`5` 审核画像，`6` 查看待复核记忆 |
 | `Y` / `N` | 在工具审批窗口允许一次 / 拒绝 |
 | `Esc` | 关闭弹窗、拒绝待审批的工具，或在等待模型时中断本轮 |
 | `Ctrl+Q` | 退出 |
@@ -75,6 +75,7 @@ uv run lepus "我偏好哪种回答语言？"
 | `LEPUS_MEMORY_READ` | `--memory-read auto\|manual\|off` | `auto` 自动读取。选 `manual` 时每次模型检索都要求批准，选 `off` 时跳过长期记忆读取 |
 | `LEPUS_MEMORY_WRITE` | `--memory-write explicit\|review\|off` | 默认 `explicit` 通过工具显式写入。选 `review` 提取待审候选。选 `off` 关闭长期写入、提取和审批 |
 | `LEPUS_MEMORY_GRAPH` | `--memory-graph` 或 `--no-memory-graph` | `false` 使用 BM25 和别名匹配。开启后在词法命中基础上做两跳 PPR 扩散 |
+| `LEPUS_MEMORY_LIFECYCLE` | `--memory-lifecycle` 或 `--no-memory-lifecycle` | `true` 按时效、重要性和可信度调整当前检索顺序，标注待复核证据 |
 
 ```bash
 ./start_cli.sh --memory-graph --memory-write off
@@ -154,9 +155,27 @@ uv run lepus-memory profile
 
 模型可用 `memory_search` 请求 `domain:软件开发` 或 `profile:依赖管理`。后者只返回生效的结构化画像。模型没有确认画像或直接写入结构化声明的工具。
 
+### V1.4 复核记忆与查看排序依据
+
+计划、事实、决策、约束和普通偏好会随时间降低排序权重。事件、经验和明确声明保留原有时效。读取不会自动续期或修改可信度。到期的记忆仍保存在历史中，可用 `--history` 或 `--at` 追溯。历史查询不使用当前评分。
+
+用 CLI 的 `/stale` 或 TUI 的 `Ctrl+R` → `6` 查看长期未确认、可信度低的有效记忆。下面的命令可核对来源和评分。请将 `ID` 和版本号替换成实际值。
+
+```bash
+uv run lepus-memory stale
+uv run lepus-memory get ID
+uv run lepus-memory search "展台计划" --limit 3
+uv run lepus-memory search "展台计划" --limit 3 --no-lifecycle
+uv run lepus-memory rate ID --version 1 --importance 0.9 --confidence 0.8 --confirm
+```
+
+- `rate` 仅允许在本地操作当前有效版本。全局记录另加 `--global`。三个选项至少提供一个。`--confirm` 只刷新确认时间，保留原有效期和可信度。
+- `add`、`update`、`correct` 也接受 0～1 的重要性和可信度。新版本默认继承重要性，可信度和确认时间需重新核对。可信度低于 0.4 或时效降至 0.25 及以下时，记录进入复核列表。
+- 自动召回时，如果较长的查询只与一条记忆共享“活动”等单个通用词，且该词没有被标为别名，Lepus 会跳过这条直接命中。手动搜索仍可查看。排序参数见[生命周期设计](docs/memory-architecture.md#6-生命周期纠正与历史查询)。
+
 ### V1.3 在本地迁移记忆
 
-使用 `lepus-memory` 手动导出和导入，无需模型。命令只接受文件名。文件位于当前资料目录的 `transfers/` 下，默认路径为 `.lepus/transfers/`，单个文件上限为 16 MiB。导出不会覆盖同名文件。
+使用 `lepus-memory` 手动导出和导入，无需模型。命令只接受文件名。文件位于当前资料目录的 `transfers/` 下，默认路径为 `.lepus/transfers/`，单个文件上限为 16 MiB。导出不会覆盖同名文件。V1.4 写出 JSONL 格式版本 2，包含评分和确认时间，仍可读入旧版文件。
 
 1. 在来源工作目录运行 `uv run lepus-memory export books.jsonl`。
 2. 在目标工作目录运行 `uv run lepus-memory import books.jsonl`。切换资料目录或设备时，先把文件复制到目标资料目录的 `transfers/` 下。同一资料目录里的不同项目可以直接使用同一个文件。
@@ -255,4 +274,10 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 
 ```bash
 uv run python -m unittest discover -s tests -v
+uv run lepus-memory evaluate --k 3
+uv run lepus-memory evaluate --k 3 --json
 ```
+
+评测在 SQLite 内存库中建立 15 个虚构问题的样例，不读取个人记忆和会话。结果包含证据召回率、首条命中率、无关占比、多跳完整率、时序正确率、空查误中数、耗时和引用字节数。`life` 启用生命周期排序，`ppr` 启用图扩散，`auto` 增加自动召回的通用词过滤。
+
+如需实测模型，运行 `uv run lepus-memory evaluate --live`。通过隔离检查后，程序会向配置的模型服务发送 4 次请求，用两个虚构问题对比纯 BM25 和 BM25 加图扩散、生命周期排序，可能产生费用。结果仅用于小样本回归。

@@ -100,7 +100,13 @@ _V5 = (
     "CREATE INDEX sources_by_version ON memory_sources(version_id)",
 )
 
-_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5)
+_V6 = (
+    "ALTER TABLE memory_versions ADD COLUMN importance REAL CHECK(importance BETWEEN 0 AND 1)",
+    "ALTER TABLE memory_versions ADD COLUMN confidence REAL CHECK(confidence BETWEEN 0 AND 1)",
+    "ALTER TABLE memory_versions ADD COLUMN confirmed_at REAL",
+)
+
+_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5, _V6)
 
 
 def migrate(db: sqlite3.Connection) -> None:

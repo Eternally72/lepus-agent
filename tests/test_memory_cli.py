@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
@@ -50,6 +51,15 @@ class MemoryCliTests(unittest.TestCase):
             "会话历史", self.command("forget", item, "--version", "2", "--yes")
         )
         self.assertNotIn(item, self.command("list", "--history"))
+
+    def test_evaluate_needs_no_profile_or_api_credentials(self):
+        report = json.loads(self.command("evaluate", "--json", "--k", "1"))
+        self.assertEqual(report["k"], 1)
+        self.assertTrue(report["isolated"])
+        self.assertFalse(report["answers"])
+        self.assertTrue(all(m["multihop"] == 0 for m in report["metrics"]))
+        self.assertIn("K", self.command("evaluate", "--k", "21", expected=1))
+        self.assertFalse(Path(os.environ["LEPUS_HOME"]).exists())
 
     def test_alias_graph_modes_time_and_disabled_writes(self):
         event = self.command(
@@ -124,3 +134,18 @@ class MemoryCliTests(unittest.TestCase):
             self.command("import", "shelf.jsonl", "--apply", preview.split()[-1])
             self.assertIn("青藤书目", self.command("search", "青藤"))
             self.assertIn("重复 1", self.command("import", "shelf.jsonl"))
+
+    def test_score_explanations_and_read_only_review(self):
+        item = self.command(
+            "add", "展览计划", "--importance", "0.9", "--confidence", "0.2", "--id-only"
+        )
+        self.assertIn(item, self.command("stale"))
+        self.assertIn("可信度低", self.command("search", "展览计划"))
+        self.assertNotIn("基础分", self.command("search", "展览计划", "--no-lifecycle"))
+        self.command("rate", item, "--version", "1", "--confidence", "0.8", "--confirm")
+        self.assertIn("最近确认", self.command("get", item))
+        self.assertNotIn(item, self.command("stale"))
+        os.environ["LEPUS_MEMORY_WRITE"] = "off"
+        self.command("rate", item, "--version", "1", "--importance", "0.3", expected=1)
+        os.environ["LEPUS_MEMORY_READ"] = "off"
+        self.command("stale", expected=1)

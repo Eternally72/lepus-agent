@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, patch
 from lepus_agent.cli import main
 from lepus_agent.lepus_tui.app import LepusApp
 from lepus_agent.lepus_tui.dialogs import Approval, MemoryPanel, Sessions, ToolDetails
-from lepus_agent.memory.history import list_sessions, read_history
+from lepus_agent.memory.history import list_sessions, open_session, read_history
+from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.terminal import Conversation
 from lepus_agent.tools import ToolCall
@@ -299,6 +300,24 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(chat.profile_items())
             self.assertIn("暂无结构化画像", str(app.screen.body.content))
             await pilot.press("escape")
+
+    async def test_stale_panel_is_read_only_and_respects_read_policy(self):
+        with open_session(self.home, "fixture") as session:
+            store = AtomicStore(session.db, Path.cwd(), "test")
+            store.record("临时约定", confidence=0.1)
+        chat = Conversation("start", {}, {})
+        app = LepusApp(chat)
+        async with app.run_test(size=(44, 16)) as pilot:
+            await pilot.press("ctrl+r", "6", "y", "n")
+            self.assertIn("待复核", str(app.screen.body.content))
+            self.assertIn("临时约定", str(app.screen.body.content))
+            self.assertIsNone(app.screen.candidate_id)
+            await pilot.press("escape")
+        self.assertIn("可信度低", chat.stale_details())
+        disabled = Conversation("start", {}, {"LEPUS_MEMORY_READ": "off"})
+        with self.assertRaisesRegex(ValueError, "已关闭"):
+            disabled.stale_details()
+        self.complete.assert_not_awaited()
 
     def test_piped_cli_cannot_declare_preferences(self):
         with (
