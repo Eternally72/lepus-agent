@@ -1,14 +1,21 @@
 """Select a single approved skill from the current user message."""
 
+import logging
+import re
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from lepus_agent.memory.lexical import normalize
 from lepus_agent.tools import Tool, ToolPolicy
 
 from .frontmatter import SkillFormatError, validate_name
 from .policy import SkillPolicy, check_requirements
+from .retrieval import VISIBLE_LIMIT, search_skills
 from .store import SkillRegistry
 from .versions import SkillVersion
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -51,3 +58,54 @@ def activate(
     snapshot = registry.resolve(item.id)
     check_requirements(snapshot.document, tools, tool_policy)
     return ActiveSkill(item.ref, snapshot, registry)
+
+
+@dataclass
+class SkillChoices:
+    """Only these reviewed versions may be selected during the first model step."""
+
+    candidates: tuple[ActiveSkill, ...]
+    selected: ActiveSkill | None = None
+
+
+def suggest(
+    prompt: str, registry: SkillRegistry, tools: Sequence[Tool], tool_policy: ToolPolicy
+) -> ActiveSkill | SkillChoices | None:
+    """Leave ordinary questions alone and never use the model as a separate router."""
+    if len(prompt) > 4000 or re.search(
+        r"什么是|是什么|什么意思|不要使用|不用技能|(?:^|\s)(what (?:is|are)|define|do not use|don't use)\b",
+        normalize(prompt),
+    ):
+        return None
+    try:
+        matches = search_skills(registry, prompt)
+        eligible = []
+        for hit in matches:
+            try:
+                snapshot = registry.resolve(hit.item.id)
+                if snapshot.version != hit.item.version:
+                    continue
+                check_requirements(snapshot.document, tools, tool_policy)
+            except ValueError:
+                continue
+            eligible.append((hit, snapshot))
+            if len(eligible) == VISIBLE_LIMIT:
+                break
+    except sqlite3.OperationalError:
+        logger.warning("技能索引暂不可用，跳过本轮自动检索")
+        return None
+    if not eligible:
+        return None
+    first, snapshot = eligible[0]
+    rival = eligible[1][0] if len(eligible) > 1 else None
+    # Even a large category/description boost cannot settle two literal matches.
+    if first.strong and (
+        rival is None or (rival.reason == "lexical" and first.score - rival.score >= 15)
+    ):
+        return ActiveSkill(first.item.ref, snapshot, registry, first.reason)
+    return SkillChoices(
+        tuple(
+            ActiveSkill(hit.item.ref, version, registry, "skill_view")
+            for hit, version in eligible
+        )
+    )

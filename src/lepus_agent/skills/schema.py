@@ -1,5 +1,9 @@
 """Skill tables installed by the shared state.db migration sequence."""
 
+SKILL_ALIASES = (
+    "ALTER TABLE skills ADD COLUMN local_aliases TEXT NOT NULL DEFAULT '[]'",
+)
+
 SKILL_SCHEMA = (
     """CREATE TABLE skills (
         id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL,

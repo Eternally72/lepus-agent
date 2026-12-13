@@ -1,6 +1,6 @@
 # Lepus Skills 模块开发方案
 
-**状态 · V2.0 S01～S03 已实现，下一项 S04　｜　2026-12-13　｜　开发基线 `main@8ac3d28`**
+**状态 · V2.0 S01～S04 已实现，下一项 S05　｜　2026-12-14　｜　开发基线 `main@8ac3d28`**
 
 目标是让用户通过自然语言教会 Lepus 一套工作方法，能在相似任务中复用、核对来源、纠正错误和恢复旧版本。长期使用时，Lepus 可以在授权范围内学习，尽量减少打断。
 
@@ -95,7 +95,7 @@ flowchart TD
 | [core/agent.py](../src/lepus_agent/core/agent.py) | 在工作区和会话确定后准备 Memory 与 Skills，把本轮快照、事件和可用工具交给运行循环 |
 | [core/context.py](../src/lepus_agent/core/context.py) 与 [core/prompt.py](../src/lepus_agent/core/prompt.py) | 为已激活的必要步骤保留预算，候选简介按剩余预算分配。技能指令、用户请求、记忆资料分区组装 |
 | [core/loop.py](../src/lepus_agent/core/loop.py) | 保留模型与工具调度及步数限制。技能发现、排序、文件解析和学习逻辑放在循环外 |
-| [tools/](../src/lepus_agent/tools/) | 所有模型可调用的技能工具集中在 `tools/skills.py`，由 `build_tools()` 注册，统一经过现有审批与执行器 |
+| [tools/](../src/lepus_agent/tools/) | `build_tools()` 提供本轮常规工具。技能工具集中在 `tools/skills.py`，根据候选、预算和剩余步数临时加入首步工具表，统一经过现有审批与执行器 |
 | [terminal.py](../src/lepus_agent/terminal.py)、[CLI](../src/lepus_agent/lepus_cli/) 与 [TUI](../src/lepus_agent/lepus_tui/) | 共用选择、安装、审核与版本服务。界面负责展示和收集决定 |
 | [memory/schema.py](../src/lepus_agent/memory/schema.py) 与 [memory/history.py](../src/lepus_agent/memory/history.py) | 沿用同一 SQLite 迁移序列和轮次 ID。技能定义自己的表结构，整库只维护一个 `user_version` |
 
@@ -163,7 +163,7 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 | 拟议配置 | 取值 | 建议启用顺序 |
 | --- | --- | --- |
-| `LEPUS_SKILL_ACTIVATION` | `off` 关闭、`explicit` 仅点名、`auto` 自动匹配 | S03 已支持 `off` 和 `explicit`，默认 `explicit`。`auto` 通过误激活测试后再开放 |
+| `LEPUS_SKILL_ACTIVATION` | `off` 关闭、`explicit` 仅点名、`auto` 自动匹配 | S03 支持 `off` 和 `explicit`。S04 开放 `auto`，默认仍为 `explicit` |
 | `LEPUS_SKILL_APPROVAL` | `manual` 每次确认、`assisted` 代批低风险变更、`auto` 授权范围内自动批准 | 先用 `manual`，V2.4 验证通过后逐档开放 |
 | `LEPUS_SKILL_LEARNING` | `off` 关闭、`explicit` 主动学习、`review` 自动提案、`auto` 允许自动发布 | V2.0～V2.1 关闭，V2.2 起逐档实现 |
 
@@ -187,10 +187,10 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 - [x] **S02 注册与隔离**　已在 `feat/skills@2195949` 实现[本地发现](../src/lepus_agent/skills/discovery.py)、[注册与启停](../src/lepus_agent/skills/store.py)、[版本与规则身份](../src/lepus_agent/skills/versions.py)及[索引迁移](../src/lepus_agent/skills/schema.py)。
   - [15 个专项测试](../tests/test_skill_registry.py)覆盖 v6 升 v7 后读取旧会话和记忆、四种来源、权限与范围、版本变更、同名冲突、链接与越界、索引重建、事务回滚和并发扫描。全量 168 个测试通过。已核对源码包和 wheel，使用解包后的 wheel 验证了跨会话读取与模拟随附资源的登记。
   - 在临时库中登记同一批 Hermes 文本技能。全部 44 份登记成功，重复扫描零写入。仅在 A 中启用后，B 看不到 A 的私有技能，重建 B 的索引仍保留 A 的结果。未执行技能指令或脚本。
-- [x] **S03 显式执行**　已在 `feat/skills` 从 [run_agent()](../src/lepus_agent/core/agent.py) 接入[点名与本轮快照](../src/lepus_agent/skills/engine.py)、[工具可用性检查](../src/lepus_agent/skills/policy.py)与[必要上下文预算](../src/lepus_agent/core/context.py)。
+- [x] **S03 显式执行**　已在 `feat/skills@8d7ef4e` 从 [run_agent()](../src/lepus_agent/core/agent.py) 接入[点名与本轮快照](../src/lepus_agent/skills/engine.py)、[工具可用性检查](../src/lepus_agent/skills/policy.py)与[必要上下文预算](../src/lepus_agent/core/context.py)。
   - [15 个执行测试](../tests/test_skill_execution.py)和 [CLI 配置测试](../tests/test_cli.py)已通过。全量 184 个测试通过。另用解包后的 wheel、OpenAI SDK 和本地模拟 HTTP 验证点名读取、普通续聊及缺失命令三个场景，分别发出 2、1、2 次请求。工具真实读取临时文件，模型回答由测试提供。
-- [ ] **S04 本地检索**　精确匹配、双语别名、FTS5、分类加分、无匹配退出、候选简介和按需选择。
-  - 固定样例覆盖跨类、同义表达、简单问答、候选冲突和正文超限。歧义选择后仍能在 3 次模型请求内完成一次实际工具调用并给出回答。
+- [x] **S04 本地检索**　已在 `feat/skills` 实现[FTS5 检索和分类加分](../src/lepus_agent/skills/retrieval.py)、双语别名、无匹配退出和[按需选择](../src/lepus_agent/tools/skills.py)。
+  - [20 个检索与执行测试](../tests/test_skill_retrieval.py)覆盖跨类召回、别名、简单问答、候选冲突、版本变化、审批、预算和 v7 升 v8。全量 204 个测试通过。另用 wheel、OpenAI SDK 与模拟 HTTP 验证歧义选择、普通问答、中文别名直达，三轮分别请求 3、1、1 次。歧义场景实际读取临时 README 并返回第 4 行。
 - [ ] **S05 使用记录**　在现有事件流加入 `skill.selected`、`skill.loaded`、`skill.skipped`，关联版本和轮次。
   - 区分已选择、实际注入、工具成功、任务结束与效果未知。超时、拒绝、取消不记成验证通过。日志不复制正文与敏感输入。
 - [ ] **S06 最小入口与回归**　CLI 和 TUI 输入框均能显式选用技能，支持查看当前可用项和关闭技能。补充离线评测、README 和打包测试。
@@ -208,16 +208,24 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 - [本地示例](../README.md#skills-本地注册)使用 `SkillRegistry(db, home, workspace)`。工作区取规范化绝对路径，项目目录名取 `uuid5(NAMESPACE_URL, workspace).hex`。查找按数据库中的工作区路径隔离。全局技能在同一资料库的各项目间共享。
 - `scan()` 只读取当前项目、全局和随附目录的直接子目录。普通工作区与临时检查区不参与扫描。用户资料内的符号链接和硬链接均被拒绝。无效项通过 `ScanIssue` 返回，其他有效项仍可登记。
 - 新发现的本地文件来源为 `user`，包内文件为 `bundled`。宿主可在首次扫描前用 `register("project/名称", origin=...)` 为已放置的文件登记 `imported` 或 `learned`。文件中的元数据无法改变来源、维护权或启用状态。外部下载和学习流程尚未接入。
-- `list()` 默认列出已启用项。`get()` 与 `snapshot()` 可查范围内的停用项及历史版本。项目与全局重名时须指定范围。全局和随附技能占用同一名称时阻止覆盖并报告冲突。修改全局状态始终须用 `global/名称`。
-- 扫描时按原文哈希跳过未变化的有效文件。新版本默认停用，文件丢失、损坏或冲突也会停用并移出索引。旧快照保留，恢复文件后仍需用 `set_enabled(ref, True, version=...)` 确认。启用和 `resolve()` 都会核对磁盘内容。索引仅收录已启用快照，后续 S04 查询还需按工作区过滤。
+- `list()` 默认列出已启用项。`get()` 与 `snapshot()` 可查范围内的停用项及历史版本。项目与全局重名时点名须指定范围。全局和随附技能占用同一名称时阻止覆盖并报告冲突。修改全局状态始终须用 `global/名称`。
+- 扫描时按原文哈希跳过未变化的有效文件。新版本默认停用，文件丢失、损坏或冲突也会停用并移出索引。旧快照保留，恢复文件后仍需用 `set_enabled(ref, True, version=...)` 确认。启用和 `resolve()` 都会核对磁盘内容。索引仅收录已启用快照，查询按工作区过滤。
 - 规则按类型和去掉列表标记后的唯一内容匹配。单个章节内同类型规则只剩一对未匹配时视为编辑。正文原样保留时仅更新位置。原文变化会增加修订号，无法唯一对应的规则获得新 ID。
 
 ### S03 点名约定
 
-- [输入示例](../README.md#在对话中点名使用技能)使用 `$名称 任务`、`$project/名称 任务` 或 `$global/名称 任务`。只解析本轮用户输入的第一个词。记忆检索、模型用户消息和会话回放使用去掉点名前缀的任务。关闭时保留用户原文。普通输入与关闭路径都跳过注册表查询。
+- [输入示例](../README.md#在对话中点名使用技能)使用 `$名称 任务`、`$project/名称 任务` 或 `$global/名称 任务`。只解析本轮用户输入的第一个词。记忆检索、模型用户消息和会话回放使用去掉点名前缀的任务。关闭时保留用户原文。仅点名模式下的普通输入与关闭路径都跳过注册表查询。
 - 激活前按当前工作区解析已登记的启用版本并核对磁盘哈希。选定快照携带技能 ID、版本、正文哈希和选择原因。只把范围、名称、版本及完整 Markdown 正文编入本轮系统提示。工具结果可以裁剪，不能裁剪技能。必要内容放不下时，在对应的模型请求前退出。
 - 技能可选用 `metadata.lepus.required-tools` 字符串列表声明必需工具。工具未注册、已禁用或需要审批但没有确认入口时，在第一次请求前报告。每次实际调用仍由工具执行器检查权限，`allowed-tools` 不参与授权。
 - 本轮不重新读取技能文件。已启用的新版本在下轮点名时生效。模型请求前后和工具执行前会复查注册状态，包括等待审批后。若停用、扫描发现冲突或新版尚待启用，本轮停止且不提交残缺的对话。已经完成的工具操作保留原有效果。
+
+### S04 检索约定
+
+- [自动匹配](../README.md#自动匹配技能)仅在 `auto` 模式且未点名时发生。超过 4,000 字符的输入、部分定义类问句及明确要求不用技能的常见表达会跳过自动检索。检索依赖词法和人工别名，无法保证识别所有语义或否定句。
+- `set_local_aliases(ref, aliases, version=...)` 将最多 32 条本地短语保存在 `skills.local_aliases`，每条最长 128 个字符。更新与索引同步提交。原文别名继续生效，本地别名跨文档版本保留。v7 升级时该字段默认为空列表。
+- `search_skills(registry, query, category=...)` 复用词法切分和 SQLite FTS5。先限定作用域与启用状态，名称和别名优先，再按分列加权 BM25 取最多 20 项。类别默认只加分。显式传入 `category="research"` 时，仅保留该路径和下级路径。`category_paths(registry, prefix)` 支持前缀补全。
+- 复排时名称或别名的完整短语、主要字段覆盖率、正文命中和分类共同计分。只有唯一且领先的强匹配才能直接激活。多个同名或同别名命中进入候选选择。覆盖率、分差和预算余量均为首版启发式参数，后续按评测结果校准。
+- 宿主检查候选快照与工具需求。首步最多提供 3 条简介，每条最多 120 字符。工具定义需留出最近一轮回放空间，自动加载预检为工具交互另留 512 字节。模型可忽略或单独调用一次 `skill_view(ref)`。选择时重新校验范围、授权、磁盘哈希、版本和实际剩余预算。工具结果仅含选择标识和版本。第二步起撤下选择工具，选中正文按 S03 的本轮规则加载。
 
 ### 首条端到端验收用例
 

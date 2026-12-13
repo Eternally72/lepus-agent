@@ -14,7 +14,7 @@ from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.summary import summarize_prefix
 from lepus_agent.provider.base import Message, ModelProvider
-from lepus_agent.skills.engine import activate, parse_invocation
+from lepus_agent.skills.engine import activate, parse_invocation, suggest
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
 from lepus_agent.tools import Permission, ToolPolicy, build_tools
@@ -60,9 +60,12 @@ async def run_agent(
             tool_policy = (policy or ToolPolicy()).for_memory(memory_policy)
             ref, prompt = parse_invocation(prompt, skill_policy)
             skill = None
-            if ref:
+            if ref or skill_policy.activation == "auto":
                 registry = SkillRegistry(session.db, home, workspace)
-                skill = activate(ref, registry, tools, tool_policy)
+                if ref:
+                    skill = activate(ref, registry, tools, tool_policy)
+                else:
+                    skill = suggest(prompt, registry, tools, tool_policy)
             memory.prepare(prompt)
             result = await run_turn(
                 prompt,

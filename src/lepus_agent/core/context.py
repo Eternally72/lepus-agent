@@ -15,6 +15,10 @@ def _size(text: str) -> int:
     return len(text.encode("utf-8"))
 
 
+def _schema_cost(tool: ToolDefinition) -> int:
+    return 32 + _size(json.dumps(asdict(tool), ensure_ascii=False))
+
+
 def _message_cost(message: Message) -> int:
     # Count UTF-8 bytes conservatively, with room for role and protocol framing.
     cost = 16 + _size(message.content or "")
@@ -95,10 +99,7 @@ class TurnContext:
         self.tools = tuple(tools)
         self.references = references
         self.summary = summary
-        schema_cost = sum(
-            32 + _size(json.dumps(asdict(tool), ensure_ascii=False))
-            for tool in self.tools
-        )
+        schema_cost = sum(_schema_cost(tool) for tool in self.tools)
         self._available = (
             budget.window - budget.output - schema_cost - _message_cost(system) - 16
         )
@@ -154,8 +155,24 @@ class TurnContext:
             )
         return block, shorter
 
+    def remaining(self, current: Sequence[Message]) -> int:
+        return self._available - sum(_message_cost(m) for m in current)
+
+    def fits_skill(
+        self, skill: ActiveSkill, current: Sequence[Message], reserve: int = 512
+    ) -> bool:
+        """Reserve space for tool interaction until the actual selection cost is known."""
+        return _size("\n\n" + skill_instructions(skill)) + reserve <= self.remaining(
+            current
+        )
+
+    def fits_selector(self, tool: ToolDefinition, current: Sequence[Message]) -> bool:
+        # Optional introductions must leave room for the latest exchange.
+        recent = self._suffixes[0][1] if self._suffixes else 0
+        return _schema_cost(tool) + recent <= self.remaining(current)
+
     def prepare(self, current: Sequence[Message]) -> list[Message]:
-        remaining = self._available - sum(_message_cost(m) for m in current)
+        remaining = self.remaining(current)
         if remaining >= 0:
             system = self.system
             # Preserve at least the most recent complete exchange. Optional

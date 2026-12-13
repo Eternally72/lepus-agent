@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from lepus_agent.tools import Permission, Tool, ToolPolicy
+from lepus_agent.tools import Tool, ToolPolicy
 
 from .models import SkillDocument
 
@@ -13,8 +13,8 @@ class SkillPolicy:
     activation: str = "explicit"
 
     def __post_init__(self) -> None:
-        if self.activation not in ("off", "explicit"):
-            raise ValueError("LEPUS_SKILL_ACTIVATION 应为 off 或 explicit")
+        if self.activation not in ("off", "explicit", "auto"):
+            raise ValueError("LEPUS_SKILL_ACTIVATION 应为 off、explicit 或 auto")
 
 
 DEFAULT_SKILL_POLICY = SkillPolicy()
@@ -37,8 +37,5 @@ def check_requirements(
         tool = by_name.get(name)
         if tool is None:
             raise ValueError(f"技能需要的工具未注册：{name}")
-        permission = policy.permission_for(tool)
-        if permission == Permission.DENY or (
-            permission == Permission.ASK and policy.confirm is None
-        ):
+        if not policy.can_request(tool):
             raise ValueError(f"当前权限不允许使用技能所需的工具：{name}")

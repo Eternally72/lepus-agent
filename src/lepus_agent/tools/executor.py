@@ -91,6 +91,9 @@ async def execute_calls(
     for call in calls:
         if not isinstance(call.id, str) or not call.id.strip() or call.id in seen:
             raise ValueError("同一批工具调用的调用 ID 必须非空且唯一")
+        tool = registry.get(call.name)
+        if len(calls) > 1 and tool and tool.standalone:
+            raise ValueError(f"{call.name} 必须单独调用")
         seen.add(call.id)
 
     results = []

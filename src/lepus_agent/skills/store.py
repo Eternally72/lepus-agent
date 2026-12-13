@@ -7,7 +7,7 @@ from pathlib import Path
 from time import time
 from typing import Literal
 
-from lepus_agent.memory.lexical import terms
+from lepus_agent.memory.lexical import normalize, terms
 from lepus_agent.memory.store import write_transaction
 
 from .discovery import directories
@@ -24,7 +24,7 @@ _OWNERS = {
     "learned": "agent",
 }
 _INFO = """SELECT s.id,s.workspace,s.name,s.origin,s.owner,s.version,s.status,s.enabled,
-    v.content_hash,v.description,v.aliases,v.categories
+    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases
     FROM skills s JOIN skill_versions v ON v.skill_id=s.id AND v.version=s.version
     WHERE s.workspace IN ('',?)"""
 
@@ -43,6 +43,7 @@ class SkillInfo:
     description: str
     aliases: tuple[str, ...]
     categories: tuple[str, ...]
+    local_aliases: tuple[str, ...]
 
     @property
     def ref(self) -> str:
@@ -91,6 +92,7 @@ class SkillRegistry:
                 *row[8:10],
                 tuple(json.loads(row[10])),
                 tuple(json.loads(row[11])),
+                tuple(json.loads(row[12])),
             )
             for row in rows
         ]
@@ -163,7 +165,7 @@ class SkillRegistry:
     def _index(self, item: SkillInfo, doc: SkillDocument) -> None:
         fields = (
             item.name,
-            " ".join(item.aliases),
+            " ".join((*item.aliases, *item.local_aliases)),
             item.description,
             " ".join(r.text for r in doc.rules if r.kind == "prerequisite"),
             " ".join(item.categories),
@@ -175,18 +177,52 @@ class SkillRegistry:
             (item.id, *(" ".join(terms(value)) for value in fields)),
         )
 
+    def _editable(self, ref: str | int, version: int) -> SkillInfo:
+        item = self.get(ref)
+        if type(version) is not int or version != item.version:
+            raise ValueError("请核对当前技能版本")
+        if not item.workspace and ref != item.ref:
+            raise ValueError("修改全局技能请明确指定 global/名称")
+        return item
+
+    def set_local_aliases(
+        self, ref: str | int, aliases: list[str] | tuple[str, ...], *, version: int
+    ) -> SkillInfo:
+        """Replace local trigger phrases without editing the upstream document."""
+        if not isinstance(aliases, (list, tuple)) or len(aliases) > 32:
+            raise ValueError("请提供最多 32 条技能别名")
+        labels = {}
+        for label in aliases:
+            if (
+                not isinstance(label, str)
+                or not label.isprintable()
+                or not 1 <= len(label.strip()) <= 128
+            ):
+                raise ValueError("别名应为 1～128 个可打印字符")
+            labels.setdefault(normalize(label), label.strip())
+        values = tuple(labels.values())
+        with write_transaction(self.db):
+            item = self._editable(ref, version)
+            if item.local_aliases == values:
+                return item
+            self.db.execute(
+                "UPDATE skills SET local_aliases=? WHERE id=?",
+                (json.dumps(values), item.id),
+            )
+            if item.enabled:
+                words = terms(" ".join((*item.aliases, *values)))
+                self.db.execute(
+                    "UPDATE skill_fts SET aliases=? WHERE rowid=?",
+                    (" ".join(words), item.id),
+                )
+            return self.get(item.id)
+
     def set_enabled(self, ref: str | int, enabled: bool, *, version: int) -> SkillInfo:
         """Bind the user's decision to the version they inspected."""
         with write_transaction(self.db):
-            item = self.get(ref)
-            if (
-                type(enabled) is not bool
-                or type(version) is not int
-                or version != item.version
-            ):
-                raise ValueError("请核对启停参数和当前技能版本")
-            if not item.workspace and ref != item.ref:
-                raise ValueError("修改全局技能请明确指定 global/名称")
+            item = self._editable(ref, version)
+            if type(enabled) is not bool:
+                raise ValueError("请核对启停参数")
             if enabled:
                 self._check_file(item)
             if enabled != item.enabled:

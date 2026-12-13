@@ -15,6 +15,12 @@ class ToolPolicy:
     def permission_for(self, tool: Tool) -> Permission:
         return Permission(self.overrides.get(tool.definition.name, tool.permission))
 
+    def can_request(self, tool: Tool) -> bool:
+        permission = self.permission_for(tool)
+        return permission == Permission.ALLOW or (
+            permission == Permission.ASK and self.confirm is not None
+        )
+
     def for_memory(self, policy: MemoryPolicy) -> ToolPolicy:
         overrides = dict(self.overrides)
         if policy.write != "explicit":
@@ -33,7 +39,8 @@ class ToolPolicy:
 
     def validate(self, registry: ToolRegistry) -> None:
         for name, mode in self.overrides.items():
-            if registry.get(name) is None:
+            # The first-step selector is absent on turns without candidates.
+            if registry.get(name) is None and name != "skill_view":
                 raise ValueError(f"权限配置指定了未注册工具：{name}")
             if mode not in Permission:
                 raise ValueError(f"工具 {name} 的权限配置无效")

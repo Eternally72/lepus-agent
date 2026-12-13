@@ -90,7 +90,7 @@ class CliTests(unittest.TestCase):
             with self.assertLogs("lepus", level="ERROR") as logs:
                 self.assertEqual(main(), 1)
             self.assertIn("未找到", logs.output[0])
-            os.environ["LEPUS_SKILL_ACTIVATION"] = "auto"
+            os.environ["LEPUS_SKILL_ACTIVATION"] = "unsupported"
             with self.assertLogs("lepus", level="ERROR") as logs:
                 self.assertEqual(main(), 1)
             self.assertIn("LEPUS_SKILL_ACTIVATION", logs.output[0])

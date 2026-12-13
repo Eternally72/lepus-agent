@@ -35,3 +35,4 @@ class Tool:
     handler: Callable[..., str | Awaitable[str]]
     permission: Permission = Permission.ASK
     include_call_id: bool = False
+    standalone: bool = False
