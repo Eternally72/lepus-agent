@@ -28,6 +28,7 @@ async def ask(
             budget=settings.budget,
             policy=policy,
             memory_policy=settings.memory,
+            skill_policy=settings.skills,
             on_event=on_event,
         )
 

@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 from lepus_agent.memory.policy import MemoryPolicy
 
-from .base import Permission, ToolCall
+from .base import Permission, Tool, ToolCall
 from .registry import ToolRegistry
 
 
@@ -11,6 +11,9 @@ from .registry import ToolRegistry
 class ToolPolicy:
     overrides: Mapping[str, Permission] = field(default_factory=dict)
     confirm: Callable[[ToolCall], Awaitable[bool]] | None = None
+
+    def permission_for(self, tool: Tool) -> Permission:
+        return Permission(self.overrides.get(tool.definition.name, tool.permission))
 
     def for_memory(self, policy: MemoryPolicy) -> ToolPolicy:
         overrides = dict(self.overrides)

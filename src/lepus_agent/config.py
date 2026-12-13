@@ -7,6 +7,7 @@ from dotenv import dotenv_values
 
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
+from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 
 # Source launches keep the calling directory as the agent workspace. A wheel
 # has no checkout, so its launch directory serves as the project root.
@@ -43,6 +44,7 @@ class Settings:
     budget: ContextBudget = DEFAULT_BUDGET
     output_parameter: str = "max_completion_tokens"
     memory: MemoryPolicy = DEFAULT_POLICY
+    skills: SkillPolicy = DEFAULT_SKILL_POLICY
 
     @classmethod
     def load(
@@ -85,4 +87,5 @@ class Settings:
             budget,
             parameter,
             MemoryPolicy.from_values(values | (memory_options or {})),
+            SkillPolicy(values.get("LEPUS_SKILL_ACTIVATION") or "explicit"),
         )

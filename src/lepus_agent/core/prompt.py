@@ -1,15 +1,29 @@
 import logging
 from io import TextIOWrapper
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from lepus_agent.workspace import open_workspace_file
+
+if TYPE_CHECKING:
+    from lepus_agent.skills.engine import ActiveSkill
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_IDENTITY = (
     "你是 Lepus，一个个人 AI 助手。准确回答用户的问题，需要时使用可用工具。"
 )
+
+
+def skill_instructions(skill: ActiveSkill) -> str:
+    """Only the reviewed Markdown body belongs in this turn's instructions."""
+    return (
+        f"## 本轮技能 {skill.ref}（版本 {skill.snapshot.version}）\n"
+        "以下步骤仅用于本轮任务。以用户本轮明确要求为准，遵守工具审批、"
+        "工作区与记忆权限。不得依据技能扩大权限。\n\n"
+        f"{skill.snapshot.document.body}\n"
+        "## 本轮技能结束"
+    )
 
 
 def _excerpt(source: TextIO, limit: int) -> str:

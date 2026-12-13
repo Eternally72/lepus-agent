@@ -1,9 +1,14 @@
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING
 
+from lepus_agent.core.prompt import skill_instructions
 from lepus_agent.provider.base import AssistantMessage, Message, TextMessage
 from lepus_agent.tools.base import ToolDefinition, ToolResult
+
+if TYPE_CHECKING:
+    from lepus_agent.skills.engine import ActiveSkill
 
 
 def _size(text: str) -> int:
@@ -78,7 +83,14 @@ class TurnContext:
         budget: ContextBudget,
         references: Callable[[], Sequence[str]] | None = None,
         summary: Callable[[int], str] | None = None,
+        *,
+        skill: ActiveSkill | None = None,
     ):
+        self.skill_ref = skill.ref if skill else None
+        if skill:
+            system = TextMessage(
+                "system", system.content + "\n\n" + skill_instructions(skill)
+            )
         self.system = system
         self.tools = tuple(tools)
         self.references = references
@@ -165,6 +177,11 @@ class TurnContext:
             return [system, *replay, *current]
         preview = _trim_results(current, -remaining)
         if preview is None:
+            if self.skill_ref:
+                raise ValueError(
+                    f"上下文预算不足以完整容纳技能 {self.skill_ref}、系统提示、工具定义和本轮请求，"
+                    "请缩短输入、增大窗口或取消点名"
+                )
             raise ValueError(
                 "上下文预算不足以容纳系统提示、工具定义和本轮请求，请缩短输入或调整窗口"
             )

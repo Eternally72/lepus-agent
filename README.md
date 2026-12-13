@@ -269,13 +269,28 @@ with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as ses
 
 实际使用时将同一个 `profile_home()` 目录传给 `open_session` 和 `SkillRegistry`。把可信文本放在 `registry.project_dir / "<name>" / "SKILL.md"`，跨项目共用的文件放在 `registry.global_dir` 下的同名结构中。手动修改后调用 `scan()`。新发现的技能与新版本默认停用，确认版本后才进入索引。用 `snapshot(ref, version=1)` 可查看旧版。
 
-项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。全局启停始终需要写全 `global/<name>`。目前仅提供 Python 接口，对话中的点名使用和终端入口见[开发计划](docs/skills-plan.md#6-v20-实施清单)。
+项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。全局启停始终需要写全 `global/<name>`。目前通过 Python 接口管理技能库，终端管理入口见[开发计划](docs/skills-plan.md#6-v20-实施清单)。
+
+## 在对话中点名使用技能
+
+默认 `LEPUS_SKILL_ACTIVATION=explicit`。在当前项目或全局库中登记并启用技能后，可以在 CLI 或 TUI 输入框键入 `$project-guide 请阅读 README.md`。单次命令使用单引号，避免 shell 展开 `$`。上面的临时库示例退出后不会留下可用技能。
+
+```bash
+uv run lepus '$project-guide 请阅读 README.md'
+uv run lepus '$project/project-guide 请阅读 README.md'
+uv run lepus '$global/project-guide 请阅读 README.md'
+```
+
+- 仅识别输入开头的一个技能名，用空格或换行分隔任务。普通提问不扫描技能库。输入中间的 `$project-guide`、`$HOME` 和金额 `$10` 保持原样。纯数字名称请写全范围，例如 `$project/123`。
+- 找不到、重名、未启用、文件已变化或预算不足时，本轮会给出原因。修改文件后请重新扫描并确认版本。启用新版本后，在下一轮重新点名才会使用它。停用技能会中止正在使用它的轮次，已执行的工具操作不会自动撤销。
+- 选中的 Markdown 正文会完整发送给当前模型，仅在本轮系统提示中使用。会话记录保存去掉点名前缀的任务、工具交互和回答。下一轮需要重新点名。技能不能授予工具权限，也不会运行随附脚本。
+- 在 `.env` 设置 `LEPUS_SKILL_ACTIVATION=off` 后，点名前缀也按普通文本处理。`auto` 暂未开放。
 
 ## 上下文预算
 
 按所选模型设置 `LEPUS_CONTEXT_TOKENS`（默认 32768），以及 `LEPUS_OUTPUT_TOKENS`（默认 2048）。每次模型请求都预留输出空间，并把输出上限通过 `max_completion_tokens` 发给服务。使用要求旧参数名的服务时，设置 `LEPUS_OUTPUT_PARAMETER=max_tokens`。
 
-Lepus 按 UTF-8 字节数及消息封装开销保守估算输入，实际 token 数由模型分词器决定。窗口优先容纳系统提示、工具定义、本轮用户输入和对应的工具消息，再从近到远放入完整的历史轮次。若最近一轮无法放入，Lepus 会先缩短其中的工具结果，尽量保留上次问答和调用 ID。仍然放不下时才省略该轮。
+Lepus 按 UTF-8 字节数及消息封装开销保守估算输入，实际 token 数由模型分词器决定。窗口优先容纳系统提示、点名技能正文、工具定义、本轮用户输入和对应的工具消息，再从近到远放入完整的历史轮次。若最近一轮无法放入，Lepus 会先缩短其中的工具结果，尽量保留上次问答和调用 ID。仍然放不下时才省略该轮。
 
 本轮工具结果过长时也会缩短发给模型的副本，并标注截断。SQLite 保存成功轮次中工具返回的全文。连本轮必要输入都放不下时，Lepus 会在发出请求前报错。
 

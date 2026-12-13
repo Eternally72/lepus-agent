@@ -1,6 +1,6 @@
 # Lepus Skills 模块开发方案
 
-**状态 · V2.0 S01～S02 已实现，下一项 S03　｜　2026-12-13　｜　开发基线 `main@8ac3d28`**
+**状态 · V2.0 S01～S03 已实现，下一项 S04　｜　2026-12-13　｜　开发基线 `main@8ac3d28`**
 
 目标是让用户通过自然语言教会 Lepus 一套工作方法，能在相似任务中复用、核对来源、纠正错误和恢复旧版本。长期使用时，Lepus 可以在授权范围内学习，尽量减少打断。
 
@@ -163,7 +163,7 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 | 拟议配置 | 取值 | 建议启用顺序 |
 | --- | --- | --- |
-| `LEPUS_SKILL_ACTIVATION` | `off` 关闭、`explicit` 仅点名、`auto` 自动匹配 | V2.0 先跑通显式路径，自动匹配通过误激活测试后再开放 |
+| `LEPUS_SKILL_ACTIVATION` | `off` 关闭、`explicit` 仅点名、`auto` 自动匹配 | S03 已支持 `off` 和 `explicit`，默认 `explicit`。`auto` 通过误激活测试后再开放 |
 | `LEPUS_SKILL_APPROVAL` | `manual` 每次确认、`assisted` 代批低风险变更、`auto` 授权范围内自动批准 | 先用 `manual`，V2.4 验证通过后逐档开放 |
 | `LEPUS_SKILL_LEARNING` | `off` 关闭、`explicit` 主动学习、`review` 自动提案、`auto` 允许自动发布 | V2.0～V2.1 关闭，V2.2 起逐档实现 |
 
@@ -184,11 +184,11 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 - [x] **S01 文档解析**　已在 `feat/skills@6301542` 实现[文档、章节、规则结构](../src/lepus_agent/skills/models.py)及[解析器](../src/lepus_agent/skills/loader.py)，保留原文与位置。
   - [16 个专项测试](../tests/test_skill_loader.py)覆盖中英文、缺失字段、非法 YAML、重复键、超限、代码块、嵌套列表和整段回退。全量 153 个测试通过。源码包和 wheel 已检查，wheel 可解析 `project-guide`。
   - 另以本地 Hermes `main@42a5ecdaf03` 下的 44 份 `skills/**/SKILL.md` 做只读兼容检查，全部可解析。798 个章节与 1,215 个规则片段均可按原始行号还原。这项检查验证结构与位置，未评估指令执行效果。
-- [x] **S02 注册与隔离**　已在 `feat/skills` 实现[本地发现](../src/lepus_agent/skills/discovery.py)、[注册与启停](../src/lepus_agent/skills/store.py)、[版本与规则身份](../src/lepus_agent/skills/versions.py)及[索引迁移](../src/lepus_agent/skills/schema.py)。
+- [x] **S02 注册与隔离**　已在 `feat/skills@2195949` 实现[本地发现](../src/lepus_agent/skills/discovery.py)、[注册与启停](../src/lepus_agent/skills/store.py)、[版本与规则身份](../src/lepus_agent/skills/versions.py)及[索引迁移](../src/lepus_agent/skills/schema.py)。
   - [15 个专项测试](../tests/test_skill_registry.py)覆盖 v6 升 v7 后读取旧会话和记忆、四种来源、权限与范围、版本变更、同名冲突、链接与越界、索引重建、事务回滚和并发扫描。全量 168 个测试通过。已核对源码包和 wheel，使用解包后的 wheel 验证了跨会话读取与模拟随附资源的登记。
   - 在临时库中登记同一批 Hermes 文本技能。全部 44 份登记成功，重复扫描零写入。仅在 A 中启用后，B 看不到 A 的私有技能，重建 B 的索引仍保留 A 的结果。未执行技能指令或脚本。
-- [ ] **S03 显式执行**　从 `run_agent()` 接入点名激活、必要上下文预算及本轮版本固定。
-  - 用模拟 Provider 完成一次 `read_file` 调用并返回回答。不增加模型选择请求，必要步骤跨模型请求保持完整，下一轮不自动沿用。
+- [x] **S03 显式执行**　已在 `feat/skills` 从 [run_agent()](../src/lepus_agent/core/agent.py) 接入[点名与本轮快照](../src/lepus_agent/skills/engine.py)、[工具可用性检查](../src/lepus_agent/skills/policy.py)与[必要上下文预算](../src/lepus_agent/core/context.py)。
+  - [15 个执行测试](../tests/test_skill_execution.py)和 [CLI 配置测试](../tests/test_cli.py)已通过。全量 184 个测试通过。另用解包后的 wheel、OpenAI SDK 和本地模拟 HTTP 验证点名读取、普通续聊及缺失命令三个场景，分别发出 2、1、2 次请求。工具真实读取临时文件，模型回答由测试提供。
 - [ ] **S04 本地检索**　精确匹配、双语别名、FTS5、分类加分、无匹配退出、候选简介和按需选择。
   - 固定样例覆盖跨类、同义表达、简单问答、候选冲突和正文超限。歧义选择后仍能在 3 次模型请求内完成一次实际工具调用并给出回答。
 - [ ] **S05 使用记录**　在现有事件流加入 `skill.selected`、`skill.loaded`、`skill.skipped`，关联版本和轮次。
@@ -211,6 +211,13 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 - `list()` 默认列出已启用项。`get()` 与 `snapshot()` 可查范围内的停用项及历史版本。项目与全局重名时须指定范围。全局和随附技能占用同一名称时阻止覆盖并报告冲突。修改全局状态始终须用 `global/名称`。
 - 扫描时按原文哈希跳过未变化的有效文件。新版本默认停用，文件丢失、损坏或冲突也会停用并移出索引。旧快照保留，恢复文件后仍需用 `set_enabled(ref, True, version=...)` 确认。启用和 `resolve()` 都会核对磁盘内容。索引仅收录已启用快照，后续 S04 查询还需按工作区过滤。
 - 规则按类型和去掉列表标记后的唯一内容匹配。单个章节内同类型规则只剩一对未匹配时视为编辑。正文原样保留时仅更新位置。原文变化会增加修订号，无法唯一对应的规则获得新 ID。
+
+### S03 点名约定
+
+- [输入示例](../README.md#在对话中点名使用技能)使用 `$名称 任务`、`$project/名称 任务` 或 `$global/名称 任务`。只解析本轮用户输入的第一个词。记忆检索、模型用户消息和会话回放使用去掉点名前缀的任务。关闭时保留用户原文。普通输入与关闭路径都跳过注册表查询。
+- 激活前按当前工作区解析已登记的启用版本并核对磁盘哈希。选定快照携带技能 ID、版本、正文哈希和选择原因。只把范围、名称、版本及完整 Markdown 正文编入本轮系统提示。工具结果可以裁剪，不能裁剪技能。必要内容放不下时，在对应的模型请求前退出。
+- 技能可选用 `metadata.lepus.required-tools` 字符串列表声明必需工具。工具未注册、已禁用或需要审批但没有确认入口时，在第一次请求前报告。每次实际调用仍由工具执行器检查权限，`allowed-tools` 不参与授权。
+- 本轮不重新读取技能文件。已启用的新版本在下轮点名时生效。模型请求前后和工具执行前会复查注册状态，包括等待审批后。若停用、扫描发现冲突或新版尚待启用，本轮停止且不提交残缺的对话。已经完成的工具操作保留原有效果。
 
 ### 首条端到端验收用例
 
