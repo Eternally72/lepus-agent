@@ -1,0 +1,37 @@
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+class Permission(StrEnum):
+    ALLOW = "allow"
+    ASK = "ask"
+    DENY = "deny"
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    name: str
+    description: str
+    parameters: dict[str, object]
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: str  # Raw JSON supplied by the model.
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    tool_call_id: str
+    content: str
+
+
+@dataclass(frozen=True)
+class Tool:
+    definition: ToolDefinition
+    handler: Callable[..., str | Awaitable[str]]
+    permission: Permission = Permission.ASK
+    include_call_id: bool = False

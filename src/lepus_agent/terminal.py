@@ -1,0 +1,291 @@
+"""Conversation state shared by the line-oriented and full-screen terminals."""
+
+import argparse
+import json
+import sqlite3
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from rich.markdown import Markdown
+
+from lepus_agent.cli import ask
+from lepus_agent.config import Settings, environment, profile_home
+from lepus_agent.core.loop import StepLimitExceeded
+from lepus_agent.events import RunEvent
+from lepus_agent.memory.candidates import Candidate, decide, pending
+from lepus_agent.memory.display import describe_due
+from lepus_agent.memory.domains import describe_domains, domains
+from lepus_agent.memory.history import (
+    SessionSummary,
+    list_sessions,
+    open_session,
+    read_history,
+)
+from lepus_agent.memory.notes import MemoryStore
+from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.memory.profiles import Profile, declare, profiles, review_profile
+from lepus_agent.memory.store import AtomicStore
+from lepus_agent.memory.summary import load_digest
+from lepus_agent.memory.topics import describe_topics, topics
+from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
+
+TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
+
+
+def _permission(value: str) -> tuple[str, Permission]:
+    name, _, mode = value.partition("=")
+    if not name or mode not in Permission:
+        raise argparse.ArgumentTypeError("格式为 工具名=allow|ask|deny")
+    return name, Permission(mode)
+
+
+def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
+    parser.add_argument(
+        "--memory-read", choices=("auto", "manual", "off"), help="长期记忆读取模式"
+    )
+    parser.add_argument(
+        "--memory-write",
+        choices=("explicit", "review", "off"),
+        help="长期记忆写入模式，review 模式额外请求一次模型提取待审候选",
+    )
+    parser.add_argument(
+        "--memory-graph",
+        action=argparse.BooleanOptionalAction,
+        help="启用或关闭 PPR 图扩散",
+    )
+    parser.add_argument(
+        "--memory-lifecycle",
+        action=argparse.BooleanOptionalAction,
+        help="启用或关闭当前记忆的时效、重要性与可信度重排",
+    )
+    parser.add_argument(
+        "--tool-permission",
+        metavar="TOOL=MODE",
+        action="append",
+        type=_permission,
+        default=[],
+        help="工具权限 allow、ask 或 deny，可重复指定",
+    )
+    return parser
+
+
+def memory_options(args: argparse.Namespace) -> dict[str, str]:
+    return {
+        f"LEPUS_MEMORY_{name.upper()}": str(value).lower()
+        for name in ("read", "write", "graph", "lifecycle")
+        if (value := getattr(args, "memory_" + name)) is not None
+    }
+
+
+def tool_arguments(call: ToolCall) -> str:
+    try:
+        arguments = json.loads(call.arguments)
+    except ValueError:
+        # The history may include a failed call with malformed arguments.
+        return call.arguments
+    return json.dumps(arguments, ensure_ascii=False, indent=2)
+
+
+def render_answer(text: str) -> Markdown:
+    return Markdown(text, hyperlinks=False, code_theme="monokai")
+
+
+def describe_event(event: RunEvent) -> str:
+    if event.kind == "memory.extracting":
+        return "回答已保存，正在提取待审记忆…"
+    if event.kind == "memory.proposed":
+        return f"新增 {event.detail} 条待审记忆"
+    if event.kind == "memory.extraction_failed":
+        return "未能提取候选，本轮回答已保存"
+    if event.kind == "model.started":
+        return f"正在请求模型 · 第 {event.step} 步"
+    label = {
+        "tool.approval_requested": "等待确认",
+        "tool.started": "正在执行",
+        "tool.succeeded": "已完成",
+        "tool.failed": "执行失败",
+        "tool.denied": "已拒绝",
+        "tool.cancelled": "已取消",
+    }.get(event.kind)
+    return f"{event.tool_name} · {label}" if label else ""
+
+
+class Conversation:
+    """Keep UI state per session. The agent owns persistence and context replay."""
+
+    def __init__(
+        self,
+        session_id: str | None,
+        overrides: dict[str, Permission],
+        memory_options: dict[str, str] | None = None,
+    ):
+        self.home: Path
+        self.memory_options = memory_options
+        self.overrides = overrides
+        self.events: list[RunEvent] = []
+        self.settings: Settings | None = None
+        self.configuration_error = ""
+        self._load_settings()
+        self.select(session_id)
+
+    def _load_settings(self) -> None:
+        try:
+            self.settings = Settings.load(memory_options=self.memory_options)
+        except ValueError as exc:
+            self.home = profile_home()
+            self.configuration_error = str(exc)
+        else:
+            self.home = self.settings.home
+            self.configuration_error = ""
+
+    @property
+    def model(self) -> str:
+        return self.settings.model if self.settings else "尚未配置模型"
+
+    @property
+    def memory_status(self) -> str:
+        if self.settings is None:
+            return ""
+        mode = self.settings.memory
+        graph = " + PPR" if mode.graph and mode.read != "off" else ""
+        return f"记忆 {mode.read}/{mode.write}{graph} · 会话仍保存"
+
+    def sessions(self) -> list[SessionSummary]:
+        return list_sessions(self.home, Path.cwd())
+
+    @contextmanager
+    def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
+        # The review UI also works offline, without model credentials.
+        policy = (
+            self.settings.memory
+            if self.settings
+            else MemoryPolicy.from_values(environment() | (self.memory_options or {}))
+        )
+        with open_session(self.home, "__local_memory__") as session:
+            yield AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}"), policy
+
+    def candidates(self) -> list[Candidate]:
+        with self._inspect() as (store, policy):
+            return pending(store.db, Path(store.workspace), policy)
+
+    def review(self, candidate_id: str, *, approve: bool) -> str:
+        with self._inspect() as (store, policy):
+            item = decide(
+                store.db, Path(store.workspace), policy, candidate_id, approve=approve
+            )
+            return f"已保存记忆 {item.id}" if item else "已拒绝候选"
+
+    def topic_details(self, label: str | None = None) -> str:
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            return describe_topics(topics(store, label), lifecycle=policy.lifecycle)
+
+    def domain_details(self, label: str | None = None) -> str:
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            return describe_domains(domains(store, label), lifecycle=policy.lifecycle)
+
+    def stale_details(self) -> str:
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            return describe_due(store.review_due())
+
+    def profile_items(self) -> list[Profile]:
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            user = MemoryStore(self.home / "memories").read("user", bounded=True)
+            return [item for item in profiles(store, user) if item.status != "rejected"]
+
+    def profile_review(self, profile_id: str, *, approve: bool) -> str:
+        with self._inspect() as (store, policy):
+            return review_profile(store, policy, profile_id, approve=approve)
+
+    def declare(self, signal: str) -> str:
+        with self._inspect() as (store, policy):
+            if policy.read == "off" or policy.write == "off":
+                raise ValueError("声明画像需要开启长期记忆读取和写入")
+            item = declare(store, signal)
+            return f"已保存项目声明 {item.signal} · {item.id} v{item.version}"
+
+    def summary(self) -> str:
+        with self._inspect() as (store, _):
+            return (
+                load_digest(store.db, store.workspace, self.session_id).render()
+                or "本会话尚无压缩摘要"
+            )
+
+    def select(self, session_id: str | None = None) -> None:
+        if session_id is not None and not session_id.strip():
+            raise ValueError("会话名称不能为空")
+        messages = read_history(self.home, session_id, Path.cwd()) if session_id else []
+        self.session_id = session_id or uuid4().hex
+        self.history: list[tuple[str, str]] = []
+        self.events.clear()
+        for message in messages:
+            if isinstance(message, TextMessage):
+                self.history.append(("user", message.content))
+            elif (
+                isinstance(message, AssistantMessage)
+                and not message.tool_calls
+                and message.content
+            ):
+                self.history.append(("assistant", message.content))
+
+    def tool_details(self) -> str:
+        latest = {
+            (event.step, event.tool_call_id): event
+            for event in self.events
+            if event.tool_call_id
+        }
+        lines = [
+            f"{event.tool_call_id} · {describe_event(event)}"
+            for event in latest.values()
+        ]
+        calls = {}
+        entries = []
+        for message in read_history(self.home, self.session_id, Path.cwd()):
+            if isinstance(message, AssistantMessage):
+                calls = {call.id: call for call in message.tool_calls}
+            elif isinstance(message, ToolResult) and message.tool_call_id in calls:
+                call = calls[message.tool_call_id]
+                entries.append(
+                    f"{call.name} · {call.id}\n参数\n{tool_arguments(call)}\n结果\n{message.content}"
+                )
+        if entries:
+            lines.append("\n\n".join(reversed(entries)))
+        return "\n".join(lines) or "本会话暂无工具调用"
+
+    async def send(
+        self,
+        prompt: str,
+        confirm: Callable[[ToolCall], Awaitable[bool]],
+        on_event: Callable[[RunEvent], None],
+    ) -> str:
+        if self.settings is None:
+            self._load_settings()
+        if self.settings is None:
+            raise ValueError(self.configuration_error)
+        self.events.clear()
+
+        def receive(event: RunEvent) -> None:
+            self.events.append(event)
+            on_event(event)
+
+        answer = await ask(
+            prompt,
+            self.settings,
+            session_id=self.session_id,
+            policy=ToolPolicy(self.overrides, confirm),
+            on_event=receive,
+        )
+        self.history.extend([("user", prompt), ("assistant", answer)])
+        return answer

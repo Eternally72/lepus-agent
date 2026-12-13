@@ -1,0 +1,136 @@
+$lepus-base: #11141e;
+$lepus-panel: #1b2030;
+$lepus-light: #e3e7f7;
+$lepus-dim: #a2acc6;
+$lepus-iris: #b5a1ff;
+$lepus-mint: #7fd9cd;
+
+Screen {
+    background: $lepus-base;
+    color: $lepus-light;
+}
+#top {
+    height: 3;
+    padding: 1 2;
+    background: $lepus-panel;
+}
+#brand {
+    width: auto;
+    color: $lepus-iris;
+    text-style: bold;
+    padding-right: 2;
+}
+#session {
+    width: 1fr;
+    color: $lepus-dim;
+    text-overflow: ellipsis;
+    text-wrap: nowrap;
+}
+#model {
+    width: auto;
+    max-width: 45%;
+    text-overflow: ellipsis;
+    text-wrap: nowrap;
+    color: $lepus-mint;
+    padding-left: 1;
+}
+#messages {
+    height: 1fr;
+    padding: 0 2;
+    scrollbar-size: 1 1;
+}
+#welcome {
+    height: 1fr;
+    content-align: center middle;
+    color: $lepus-iris;
+}
+.user {
+    margin-top: 1;
+    padding: 0 1;
+    border-left: thick $lepus-iris;
+    background: #262337;
+}
+.author {
+    margin-top: 1;
+    text-style: bold;
+    color: $lepus-mint;
+}
+.error { color: #ff9c9c; }
+.notice { color: $lepus-dim; }
+#status {
+    height: auto;
+    max-height: 3;
+    padding: 0 2;
+    color: $lepus-dim;
+}
+#compose {
+    margin: 0 1;
+    padding: 0 1;
+    height: 5;
+    border: round #505977;
+    background: $lepus-panel;
+    align-vertical: middle;
+}
+#compose:focus-within { border: round $lepus-iris; }
+#prompt, #prompt:focus {
+    width: 1fr;
+    height: 3;
+    padding: 0;
+    border: none;
+    background: $lepus-panel;
+    color: $lepus-light;
+    scrollbar-size: 1 1;
+}
+#send {
+    min-width: 10;
+    border: none;
+    background: $lepus-iris;
+    color: $lepus-base;
+    text-style: bold;
+    margin-left: 1;
+}
+#send:hover { background: $lepus-mint; }
+Footer {
+    background: $lepus-base;
+    color: $lepus-dim;
+    padding-left: 1;
+}
+FooterKey .footer-key--key { color: $lepus-iris; background: $lepus-panel; }
+ModalScreen {
+    align: center middle;
+    background: #080913 70%;
+}
+.panel {
+    width: 88%;
+    max-width: 84;
+    height: 80%;
+    border: round $lepus-iris;
+    padding: 0 2;
+    background: $lepus-panel;
+}
+.panel VerticalScroll, .panel OptionList {
+    height: 1fr;
+    background: $lepus-panel;
+    border: none;
+    scrollbar-size: 1 1;
+}
+.panel OptionList > .option-list--option { padding: 0 1; }
+.panel OptionList:focus > .option-list--option-highlighted {
+    color: $lepus-light;
+    background: #443a68;
+}
+.title { color: $lepus-mint; text-style: bold; margin-bottom: 1; }
+.tabs { color: $lepus-iris; margin-bottom: 1; }
+Screen.compact .tabs { margin-bottom: 0; }
+.hint { color: $lepus-dim; margin-top: 1; }
+.empty { height: 1fr; }
+#decisions { height: 3; align: right middle; }
+#decisions Button { margin-left: 1; min-width: 12; border: none; }
+#decisions Button:focus { text-style: bold underline; }
+#allow { background: $lepus-iris; color: $lepus-base; border: none; }
+Approval .panel { max-height: 22; }
+Screen.compact #top { height: 1; padding: 0 2; }
+Screen.compact #compose { height: 3; }
+Screen.compact #prompt, Screen.compact #send { height: 1; }
+Screen.compact .title { margin-bottom: 0; }
+Screen.compact .hint { margin-top: 0; }

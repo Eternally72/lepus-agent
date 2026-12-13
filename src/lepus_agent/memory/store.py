@@ -1,0 +1,612 @@
+"""Workspace-scoped, versioned atomic memories. Mutations use short transactions."""
+
+import hashlib
+import json
+import math
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from time import time
+from uuid import uuid4
+
+from .lexical import normalize, terms
+from .lifecycle import assess, validate_ratings
+
+KINDS = ("fact", "event", "preference", "decision", "plan", "experience", "constraint")
+RELATIONS = {
+    "caused_by": 1.0,
+    "depends_on": 0.9,
+    "supports": 0.8,
+    "related_event": 0.6,
+    "same_entity": 0.25,
+}
+COLUMNS = """v.id, m.id, m.version, v.version, v.content, m.kind, m.workspace, m.archived,
+    v.recorded_at, v.occurred_at, v.valid_from, v.valid_until, v.closed_by, v.aliases,
+    v.domain, v.signal, v.declared, v.importance, v.confidence, v.confirmed_at"""
+TABLES = "memory_versions v JOIN memories m ON m.id=v.memory_id"
+
+
+@dataclass(frozen=True)
+class Memory:
+    rowid: int
+    id: str
+    latest: int
+    version: int
+    content: str
+    kind: str
+    workspace: str
+    archived: bool
+    recorded_at: float
+    occurred_at: float | None
+    valid_from: float
+    valid_until: float | None
+    closed_by: str | None
+    aliases_json: str
+    domain: str
+    signal: str
+    declared: bool
+    importance: float | None
+    confidence: float | None
+    confirmed_at: float | None
+
+    @property
+    def aliases(self) -> list[str]:
+        return json.loads(self.aliases_json)
+
+    def status(self, at: float | None = None) -> str:
+        at = time() if at is None else at
+        if self.archived:
+            return "archived"
+        if self.closed_by == "corrected":
+            return "corrected"
+        if self.valid_from > at:
+            return "pending"
+        if self.valid_until is not None and self.valid_until <= at:
+            return self.closed_by or "expired"
+        return "active"
+
+
+@dataclass(frozen=True)
+class View:
+    """Apply this predicate before ranking or traversing any edge."""
+
+    workspace: str
+    history: bool = False
+    at: float | None = None
+
+    def predicate(self) -> tuple[str, tuple]:
+        _timestamp(self.at)
+        if self.history and self.at is not None:
+            raise ValueError("不能同时指定历史记录和查询时点")
+        visible = "m.workspace IN ('', ?)"
+        if self.history:
+            return visible, (self.workspace,)
+        at = time() if self.at is None else self.at
+        return (
+            visible
+            + """ AND m.archived=0 AND v.closed_by IS NOT 'corrected'
+            AND v.valid_from<=? AND (v.valid_until IS NULL OR v.valid_until>?)""",
+            (self.workspace, at, at),
+        )
+
+
+def _timestamp(value: float | None) -> None:
+    if value is not None and (
+        type(value) not in (float, int) or not math.isfinite(value)
+    ):
+        raise ValueError("时间必须为有效的 Unix 时间戳")
+
+
+def _validate(content: str, aliases: list[str]) -> tuple[str, list[str]]:
+    if (
+        not isinstance(content, str)
+        or not 0 < len(content.strip()) <= 2000
+        or "\0" in content
+    ):
+        raise ValueError("原子记忆须为 1～2000 个字符")
+    if (
+        not isinstance(aliases, list)
+        or len(aliases) > 10
+        or any(
+            not isinstance(a, str) or not 0 < len(a.strip()) <= 80 or "\0" in a
+            for a in aliases
+        )
+    ):
+        raise ValueError("别名必须是不超过 10 项的短文本列表")
+    return content.strip(), sorted({normalize(a) for a in aliases})
+
+
+def classify(domain: str, signal: str) -> tuple[str, str]:
+    """Normalize a broad category and an optional, reviewable preference signal."""
+    if not isinstance(domain, str) or not domain.isprintable() or len(domain) > 60:
+        raise ValueError("领域须为不超过 60 字的单行文本")
+    if not isinstance(signal, str) or not signal.isprintable():
+        raise ValueError("画像线索须为单行文本")
+    if signal:
+        key, _, value = signal.partition("=")
+        key, value = normalize(key), value.strip()
+        if not 0 < len(key) <= 40 or "=" in key or not 0 < len(value) <= 120:
+            raise ValueError("请用 键=值 表示画像线索，键最多 40 字，值最多 120 字")
+        signal = f"{key}={value}"
+    return normalize(domain), signal
+
+
+def content_digest(text: str) -> str:
+    return _fingerprint("text", normalize(" ".join(text.split())))
+
+
+@contextmanager
+def write_transaction(db: sqlite3.Connection) -> Iterator[None]:
+    """Join an enclosing approval transaction so record and decision commit together."""
+    if db.in_transaction:
+        yield
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        yield
+
+
+class AtomicStore:
+    """Store L0 facts in the same database as the originating run."""
+
+    def __init__(self, db: sqlite3.Connection, workspace: Path, turn_id: str):
+        self.db = db
+        self.workspace = str(workspace.resolve())
+        self.turn_id = turn_id
+
+    def get(
+        self,
+        memory_id: str,
+        *,
+        history: bool = False,
+        at: float | None = None,
+        version: int | None = None,
+    ) -> Memory:
+        where, params = View(self.workspace, history, at).predicate()
+        row = self.db.execute(
+            f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where} AND m.id=?
+                AND (? IS NULL OR v.version=?) ORDER BY v.version DESC LIMIT 1""",
+            (*params, memory_id, version, version),
+        ).fetchone()
+        if row is None:
+            raise ValueError("未找到范围内的记忆或指定版本")
+        return Memory(*row)
+
+    def sources(self, memory: Memory) -> list[str]:
+        item = self.get(memory.id, history=True, version=memory.version)
+        return [
+            r[0]
+            for r in self.db.execute(
+                "SELECT DISTINCT turn_id FROM memory_sources WHERE version_id=?",
+                (item.rowid,),
+            )
+        ]
+
+    def recent(
+        self,
+        *,
+        history: bool = False,
+        at: float | None = None,
+        limit: int = 20,
+        offset: int = 0,
+        since: float | None = None,
+        before: float | None = None,
+    ) -> list[Memory]:
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ValueError("limit 应为 1～100，offset 不能为负数")
+        where, params = View(self.workspace, history, at).predicate()
+        rows = self.db.execute(
+            f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where}
+            AND (? IS NULL OR v.occurred_at>=?) AND (? IS NULL OR v.occurred_at<?)
+            ORDER BY v.recorded_at DESC, v.id DESC LIMIT ? OFFSET ?""",
+            (*params, since, since, before, before, limit, offset),
+        )
+        return [Memory(*row) for row in rows]
+
+    def review_due(self, limit: int = 20) -> list[Memory]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit 应为 1～100")
+        now = time()
+        where, params = View(self.workspace, at=now).predicate()
+        rows = self.db.execute(
+            f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where}
+            ORDER BY coalesce(v.confirmed_at,v.recorded_at),v.id""",
+            params,
+        )
+        items = []
+        for row in rows:
+            item = Memory(*row)
+            if assess(item, now).warning:
+                items.append(item)
+                if len(items) == limit:
+                    break
+        return items
+
+    def _editable(
+        self, memory_id: str, version: int, *, allow_global: bool = False
+    ) -> Memory:
+        item = self.get(memory_id, history=True)
+        if not item.workspace and not allow_global:
+            raise ValueError("全局记忆只能由用户直接修改")
+        if type(version) is not int or version != item.version:
+            raise ValueError("记忆版本已变化，请重新读取")
+        return item
+
+    def _edge(self, src: int, dst: int, relation: str) -> None:
+        if relation not in RELATIONS or src == dst:
+            raise ValueError("不支持的关系或自连接")
+        self.db.execute(
+            "INSERT OR IGNORE INTO memory_edges VALUES(?,?,?,?)",
+            (src, dst, relation, RELATIONS[relation]),
+        )
+        if relation in {"same_entity", "related_event"}:
+            self.db.execute(
+                "INSERT OR IGNORE INTO memory_edges VALUES(?,?,?,?)",
+                (dst, src, relation, RELATIONS[relation]),
+            )
+
+    def _insert(
+        self,
+        memory_id: str,
+        version: int,
+        content: str,
+        aliases: list[str],
+        start: float,
+        end: float | None,
+        occurred: float | None,
+        domain: str,
+        signal: str,
+        declared: bool,
+        *,
+        recorded_at: float | None = None,
+        closed_by: str | None = None,
+        link_aliases: bool = True,
+        importance: float | None = None,
+        confidence: float | None = None,
+        confirmed_at: float | None = None,
+    ) -> int:
+        if end is not None and end <= start:
+            raise ValueError("有效期结束时间必须晚于开始时间")
+        rowid = self.db.execute(
+            """INSERT INTO memory_versions
+          (memory_id, version, content, aliases, recorded_at, occurred_at, valid_from, valid_until,
+           domain, signal, declared, closed_by, importance, confidence, confirmed_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                memory_id,
+                version,
+                content,
+                json.dumps(aliases, ensure_ascii=False),
+                time() if recorded_at is None else recorded_at,
+                occurred,
+                start,
+                end,
+                domain,
+                signal,
+                declared,
+                closed_by,
+                importance,
+                confidence,
+                confirmed_at,
+            ),
+        ).lastrowid
+        self.db.execute(
+            "INSERT INTO memory_fts(rowid,terms,aliases) VALUES(?,?,?)",
+            (
+                rowid,
+                " ".join(terms(content)),
+                " ".join(t for a in aliases for t in terms(a)),
+            ),
+        )
+        for alias in aliases:
+            self.db.execute("INSERT INTO memory_aliases VALUES(?,?)", (alias, rowid))
+            if not link_aliases:
+                continue
+            # A shared explicit entity is weak evidence. Bound fan-out for popular names.
+            neighbors = self.db.execute(
+                f"""SELECT v.id FROM {TABLES}
+                JOIN memory_aliases a ON a.version_id=v.id
+                WHERE a.alias=? AND m.workspace=(SELECT workspace FROM memories WHERE id=?)
+                AND m.id!=? AND m.archived=0 AND v.version=m.version
+                ORDER BY v.id DESC LIMIT 5""",
+                (alias, memory_id, memory_id),
+            ).fetchall()
+            for (neighbor,) in neighbors:
+                self._edge(rowid, neighbor, "same_entity")
+        return rowid
+
+    def _existing(self, operation: str, fingerprint: str) -> Memory | None:
+        if self.db.execute(
+            "SELECT 1 FROM memory_forgotten WHERE turn_id=? AND operation_id=?",
+            (self.turn_id, operation),
+        ).fetchone():
+            raise ValueError("已遗忘的操作不能重放")
+        row = self.db.execute(
+            """SELECT s.fingerprint,v.memory_id,v.version FROM memory_sources s
+            JOIN memory_versions v ON v.id=s.version_id WHERE s.turn_id=? AND s.operation_id=?""",
+            (self.turn_id, operation),
+        ).fetchone()
+        if not row:
+            return None
+        if row[0] != fingerprint:
+            raise ValueError("同一操作 ID 不能提交不同的内容")
+        return self.get(row[1], version=row[2], history=True)
+
+    def _source(self, rowid: int, operation: str, fingerprint: str) -> None:
+        self.db.execute(
+            "INSERT INTO memory_sources VALUES(?,?,?,?)",
+            (rowid, self.turn_id, operation, fingerprint),
+        )
+
+    def record(
+        self,
+        content: str,
+        *,
+        kind: str = "fact",
+        aliases: list[str] | None = None,
+        related_id: str | None = None,
+        relation: str = "related_event",
+        valid_from: float | None = None,
+        valid_until: float | None = None,
+        occurred_at: float | None = None,
+        global_scope: bool = False,
+        operation: str | None = None,
+        domain: str = "",
+        signal: str = "",
+        declared: bool = False,
+        importance: float | None = None,
+        confidence: float | None = None,
+    ) -> Memory:
+        validate_ratings(importance, confidence)
+        content, aliases = _validate(content, [] if aliases is None else aliases)
+        domain, signal = classify(domain, signal)
+        if declared and (kind != "preference" or not signal or content != signal):
+            raise ValueError("声明须与偏好内容一致")
+        if kind not in KINDS:
+            raise ValueError("未知的记忆类型")
+        for timestamp in (valid_from, valid_until, occurred_at):
+            _timestamp(timestamp)
+        workspace = "" if global_scope else self.workspace
+        operation = operation or uuid4().hex
+        fingerprint = _fingerprint(
+            "record",
+            workspace,
+            kind,
+            content,
+            aliases,
+            related_id,
+            relation,
+            valid_from,
+            valid_until,
+            occurred_at,
+            *((domain, signal, declared) if domain or signal else ()),
+            *(
+                (importance, confidence)
+                if importance is not None or confidence is not None
+                else ()
+            ),
+        )
+        with write_transaction(self.db):
+            existing = self._existing(operation, fingerprint)
+            if existing:
+                return existing
+            row = self.db.execute(
+                f"""SELECT m.id,v.id,v.importance,v.confidence FROM {TABLES}
+                WHERE m.workspace=? AND m.archived=0 AND v.version=m.version AND m.kind=?
+                AND v.content=? AND v.aliases=? AND v.occurred_at IS ? AND v.valid_until IS ?
+                AND (v.valid_from=? OR (? IS NULL AND v.valid_from<=?))
+                AND v.domain=? AND v.signal=? AND v.declared=? LIMIT 1""",
+                (
+                    workspace,
+                    kind,
+                    content,
+                    json.dumps(aliases, ensure_ascii=False),
+                    occurred_at,
+                    valid_until,
+                    valid_from,
+                    valid_from,
+                    time(),
+                    domain,
+                    signal,
+                    declared,
+                ),
+            ).fetchone()
+            if row:
+                memory_id, rowid, previous_importance, previous_confidence = row
+                if (importance is not None and importance != previous_importance) or (
+                    confidence is not None and confidence != previous_confidence
+                ):
+                    raise ValueError("记忆已存在，请使用 rate 和版本号修改评分")
+            else:
+                memory_id = uuid4().hex
+                self.db.execute(
+                    "INSERT INTO memories(id,workspace,kind,version) VALUES(?,?,?,1)",
+                    (memory_id, workspace, kind),
+                )
+                rowid = self._insert(
+                    memory_id,
+                    1,
+                    content,
+                    aliases,
+                    time() if valid_from is None else valid_from,
+                    valid_until,
+                    occurred_at,
+                    domain,
+                    signal,
+                    declared,
+                    importance=importance,
+                    confidence=confidence,
+                )
+            if related_id is not None:
+                other = self.get(related_id)
+                if other.workspace != workspace:
+                    raise ValueError("关联记忆必须在同一范围内")
+                self._edge(rowid, other.rowid, relation)
+            self._source(rowid, operation, fingerprint)
+            return self.get(memory_id, history=True)
+
+    def revise(
+        self,
+        memory_id: str,
+        version: int,
+        content: str,
+        *,
+        correction: bool = False,
+        aliases: list[str] | None = None,
+        valid_until: float | None = None,
+        operation: str | None = None,
+        allow_global: bool = False,
+        domain: str | None = None,
+        signal: str = "",
+        declared: bool = False,
+        importance: float | None = None,
+        confidence: float | None = None,
+    ) -> Memory:
+        validate_ratings(importance, confidence)
+        _timestamp(valid_until)
+        operation = operation or uuid4().hex
+        fingerprint = _fingerprint(
+            "revise",
+            self.workspace,
+            memory_id,
+            version,
+            content,
+            aliases,
+            correction,
+            valid_until,
+            *((domain, signal, declared) if domain is not None or signal else ()),
+            *(
+                (importance, confidence)
+                if importance is not None or confidence is not None
+                else ()
+            ),
+        )
+        with write_transaction(self.db):
+            existing = self._existing(operation, fingerprint)
+            if existing:
+                return existing
+            old = self._editable(memory_id, version, allow_global=allow_global)
+            domain, signal = classify(old.domain if domain is None else domain, signal)
+            if old.declared != declared or (
+                declared and (not signal or content != signal)
+            ):
+                raise ValueError("请用 declare 修改明确声明")
+            if old.archived:
+                raise ValueError("请先恢复归档记忆")
+            content, aliases = _validate(
+                content, old.aliases if aliases is None else aliases
+            )
+            start = time()
+            if correction:
+                start = old.valid_from
+                if valid_until is None:
+                    valid_until = old.valid_until
+                self.db.execute(
+                    "UPDATE memory_versions SET closed_by='corrected' WHERE id=?",
+                    (old.rowid,),
+                )
+            else:
+                if old.valid_from >= start:
+                    raise ValueError("尚未生效的记忆请使用纠正")
+                self.db.execute(
+                    """UPDATE memory_versions SET closed_by='superseded',
+                    valid_until=min(coalesce(valid_until,?),?) WHERE id=?""",
+                    (start, start, old.rowid),
+                )
+            self.db.execute(
+                "UPDATE memories SET version=version+1 WHERE id=?", (memory_id,)
+            )
+            rowid = self._insert(
+                memory_id,
+                version + 1,
+                content,
+                aliases,
+                start,
+                valid_until,
+                old.occurred_at if correction else None,
+                domain,
+                signal,
+                declared,
+                importance=old.importance if importance is None else importance,
+                confidence=confidence,
+            )
+            self._source(rowid, operation, fingerprint)
+            return self.get(memory_id, history=True)
+
+    def rate(
+        self,
+        memory_id: str,
+        version: int,
+        *,
+        importance: float | None = None,
+        confidence: float | None = None,
+        confirm: bool = False,
+        allow_global: bool = False,
+    ) -> Memory:
+        """Rate one current version without changing its evidence or extending its life."""
+        validate_ratings(importance, confidence)
+        if type(confirm) is not bool or (
+            importance is None and confidence is None and not confirm
+        ):
+            raise ValueError("请提供重要性、可信度或 --confirm")
+        with write_transaction(self.db):
+            item = self._editable(memory_id, version, allow_global=allow_global)
+            now = time()
+            if item.status(now) != "active":
+                raise ValueError("仅能给当前有效版本评分或确认")
+            self.db.execute(
+                """UPDATE memory_versions SET importance=coalesce(?,importance),
+                confidence=coalesce(?,confidence), confirmed_at=coalesce(?,confirmed_at) WHERE id=?""",
+                (importance, confidence, now if confirm else None, item.rowid),
+            )
+            return self.get(memory_id, history=True)
+
+    def archive(
+        self,
+        memory_id: str,
+        version: int,
+        *,
+        restore: bool = False,
+        allow_global: bool = False,
+    ) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._editable(memory_id, version, allow_global=allow_global)
+            self.db.execute(
+                "UPDATE memories SET archived=? WHERE id=?",
+                (int(not restore), memory_id),
+            )
+
+    def forget(
+        self, memory_id: str, version: int, *, allow_global: bool = False
+    ) -> None:
+        """Erase structured copies only. The user's transcript remains a separate record."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            item = self._editable(memory_id, version, allow_global=allow_global)
+            # Old exports may refer to a different version or a remapped ID.
+            digests = {_fingerprint("id", memory_id)}
+            digests.update(
+                content_digest(text)
+                for (text,) in self.db.execute(
+                    "SELECT content FROM memory_versions WHERE memory_id=?",
+                    (memory_id,),
+                )
+            )
+            self.db.executemany(
+                "INSERT OR IGNORE INTO memory_import_blocks VALUES (?,?)",
+                ((item.workspace, digest) for digest in digests),
+            )
+            self.db.execute(
+                """INSERT OR IGNORE INTO memory_forgotten
+                SELECT turn_id, operation_id FROM memory_sources s
+                JOIN memory_versions v ON s.version_id=v.id WHERE memory_id=?""",
+                (memory_id,),
+            )
+            self.db.execute("DELETE FROM memories WHERE id=?", (memory_id,))
+
+
+def _fingerprint(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()

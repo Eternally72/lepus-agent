@@ -1,0 +1,88 @@
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from dotenv import dotenv_values
+
+from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
+from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
+
+# Source launches keep the calling directory as the agent workspace. A wheel
+# has no checkout, so its launch directory serves as the project root.
+_SOURCE = Path(__file__).resolve()
+PROJECT_ROOT = (
+    _SOURCE.parents[2] if _SOURCE.parents[1].name == "src" else Path.cwd().resolve()
+)
+
+
+def environment(env_file: Path | None = None) -> dict[str, str | None]:
+    return dotenv_values(env_file or PROJECT_ROOT / ".env") | os.environ
+
+
+def _home(value: str | None) -> Path:
+    home = (PROJECT_ROOT / Path(value or ".lepus").expanduser()).resolve()
+    if home == PROJECT_ROOT or not home.is_relative_to(PROJECT_ROOT):
+        raise ValueError("LEPUS_HOME 必须位于 Lepus 项目根目录内的子目录")
+    for name in ("state.db", "memories", "locks"):
+        if (home / name).is_symlink():
+            raise ValueError(f"资料目录中的 {name} 不能使用符号链接")
+    return home
+
+
+def profile_home(env_file: Path | None = None) -> Path:
+    return _home(environment(env_file).get("LEPUS_HOME"))
+
+
+@dataclass(frozen=True)
+class Settings:
+    base_url: str
+    model: str
+    api_key: str = field(repr=False)
+    home: Path = field(default_factory=profile_home)
+    budget: ContextBudget = DEFAULT_BUDGET
+    output_parameter: str = "max_completion_tokens"
+    memory: MemoryPolicy = DEFAULT_POLICY
+
+    @classmethod
+    def load(
+        cls,
+        env_file: Path | None = None,
+        *,
+        memory_options: dict[str, str] | None = None,
+    ) -> Settings:
+        values = environment(env_file)
+
+        def required(name: str) -> str:
+            value = (values.get(name) or "").strip()
+            if not value:
+                raise ValueError(f"请在 .env 或环境变量中填写 {name}")
+            return value
+
+        base_url = required("LEPUS_BASE_URL")
+        url = urlsplit(base_url)
+        if url.scheme not in {"http", "https"} or not url.hostname:
+            raise ValueError("LEPUS_BASE_URL 需要填写完整的 HTTP 或 HTTPS 地址")
+        try:
+            budget = ContextBudget(
+                int(values.get("LEPUS_CONTEXT_TOKENS") or DEFAULT_BUDGET.window),
+                int(values.get("LEPUS_OUTPUT_TOKENS") or DEFAULT_BUDGET.output),
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "请检查 LEPUS_CONTEXT_TOKENS 和 LEPUS_OUTPUT_TOKENS"
+            ) from exc
+        parameter = values.get("LEPUS_OUTPUT_PARAMETER") or "max_completion_tokens"
+        if parameter not in ("max_completion_tokens", "max_tokens"):
+            raise ValueError(
+                "LEPUS_OUTPUT_PARAMETER 应为 max_completion_tokens 或 max_tokens"
+            )
+        return cls(
+            base_url,
+            required("LEPUS_MODEL"),
+            required("LEPUS_API_KEY"),
+            _home(values.get("LEPUS_HOME")),
+            budget,
+            parameter,
+            MemoryPolicy.from_values(values | (memory_options or {})),
+        )

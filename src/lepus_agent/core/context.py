@@ -1,0 +1,171 @@
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
+
+from lepus_agent.provider.base import AssistantMessage, Message, TextMessage
+from lepus_agent.tools.base import ToolDefinition, ToolResult
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _message_cost(message: Message) -> int:
+    # Count UTF-8 bytes conservatively, with room for role and protocol framing.
+    cost = 16 + _size(message.content or "")
+    if isinstance(message, ToolResult):
+        return cost + _size(message.tool_call_id)
+    if isinstance(message, AssistantMessage):
+        cost += _size(message.reasoning_content or "")
+        cost += sum(
+            32 + _size(c.id) + _size(c.name) + _size(c.arguments)
+            for c in message.tool_calls
+        )
+    return cost
+
+
+@dataclass(frozen=True)
+class ContextBudget:
+    window: int = 32_768
+    output: int = 2_048
+
+    def __post_init__(self) -> None:
+        if not 0 < self.output < self.window:
+            raise ValueError("上下文窗口必须大于输出预留，且两者均为正整数")
+
+    def prepare(
+        self,
+        system: TextMessage,
+        history: Sequence[Message],
+        current: Sequence[Message],
+        tools: Sequence[ToolDefinition],
+    ) -> list[Message]:
+        """Prepare a single request outside the multi-step loop."""
+        return TurnContext(system, history, tools, self).prepare(current)
+
+
+DEFAULT_BUDGET = ContextBudget()
+
+
+def _trim_results(messages: Sequence[Message], excess: int) -> list[Message] | None:
+    """Shorten only tool output. Return None if even the required messages won't fit."""
+    preview = list(messages)
+    marker = "\n[工具结果已截断]"
+    results = [(i, m) for i, m in enumerate(messages) if isinstance(m, ToolResult)]
+    for index, result in sorted(
+        results, key=lambda pair: _size(pair[1].content), reverse=True
+    ):
+        raw = result.content.encode("utf-8")
+        if len(raw) <= _size(marker):
+            continue
+        keep = max(0, len(raw) - excess - _size(marker))
+        text = raw[:keep].decode("utf-8", errors="ignore") + marker
+        preview[index] = ToolResult(result.tool_call_id, text)
+        excess -= len(raw) - _size(text)
+        if excess <= 0:
+            return preview
+    return None
+
+
+class TurnContext:
+    """Freeze the system message, tool schemas and replay costs for one turn."""
+
+    def __init__(
+        self,
+        system: TextMessage,
+        history: Sequence[Message],
+        tools: Sequence[ToolDefinition],
+        budget: ContextBudget,
+        references: Callable[[], Sequence[str]] | None = None,
+        summary: Callable[[int], str] | None = None,
+    ):
+        self.system = system
+        self.tools = tuple(tools)
+        self.references = references
+        self.summary = summary
+        schema_cost = sum(
+            32 + _size(json.dumps(asdict(tool), ensure_ascii=False))
+            for tool in self.tools
+        )
+        self._available = (
+            budget.window - budget.output - schema_cost - _message_cost(system) - 16
+        )
+
+        self._history = tuple(history)
+        # Each boundary describes a suffix starting with a user message.
+        self._suffixes: list[tuple[int, int]] = []
+        cost = 0
+        for index in range(len(history) - 1, -1, -1):
+            message = history[index]
+            cost += _message_cost(message)
+            if isinstance(message, TextMessage) and message.role == "user":
+                self._suffixes.append((index, cost))
+                if cost > self._available:
+                    break
+
+    def _replay(self, available: int) -> Sequence[Message]:
+        start = len(self._history)
+        for index, cost in self._suffixes:
+            if cost > available:
+                # A single long read should not erase the last question and answer.
+                if start == len(self._history):
+                    return _trim_results(self._history[index:], cost - available) or ()
+                break
+            start = index
+        return self._history[start:]
+
+    def _summarize(self, remaining: int, recent: int) -> tuple[str, Sequence[Message]]:
+        replay = self._replay(remaining)
+        if self.summary is None or remaining - recent < 128:
+            return "", replay
+
+        def count(turns: Sequence[Message]) -> int:
+            return sum(isinstance(m, TextMessage) and m.role == "user" for m in turns)
+
+        # If the whole local window fits, only older rows in SQLite need a summary.
+        text = None
+        if len(replay) == len(self._history):
+            text = self.summary(count(replay))
+            if not text:
+                return "", replay
+        reserve = min(remaining - recent, 1800, max(128, remaining // 4))
+        shorter = self._replay(remaining - reserve)
+        if text is None or len(shorter) != len(replay):
+            text = self.summary(count(shorter))
+        if not text:
+            return "", replay
+        block = "\n\n" + text
+        if _size(block) > reserve:
+            block = (
+                block.encode("utf-8")[: reserve - 3].decode("utf-8", errors="ignore")
+                + "…"
+            )
+        return block, shorter
+
+    def prepare(self, current: Sequence[Message]) -> list[Message]:
+        remaining = self._available - sum(_message_cost(m) for m in current)
+        if remaining >= 0:
+            system = self.system
+            # Preserve at least the most recent complete exchange. Optional
+            # references must never crowd out a question or tool response.
+            recent = self._suffixes[0][1] if self._suffixes else 0
+            if self.references and remaining > recent:
+                extra = ""
+                for text in self.references():
+                    block = "\n\n" + text
+                    cost = _size(block)
+                    if cost <= remaining - recent:
+                        remaining -= cost
+                        extra += block
+                if extra:
+                    system = TextMessage("system", (self.system.content or "") + extra)
+            summary, replay = self._summarize(remaining, recent)
+            if summary:
+                system = TextMessage("system", system.content + summary)
+            return [system, *replay, *current]
+        preview = _trim_results(current, -remaining)
+        if preview is None:
+            raise ValueError(
+                "上下文预算不足以容纳系统提示、工具定义和本轮请求，请缩短输入或调整窗口"
+            )
+        return [self.system, *preview]

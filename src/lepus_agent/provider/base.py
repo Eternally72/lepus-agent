@@ -1,0 +1,34 @@
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
+
+from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
+
+
+@dataclass(frozen=True)
+class TextMessage:
+    role: Literal["system", "user"]
+    content: str
+
+
+@dataclass(frozen=True)
+class AssistantMessage:
+    content: str | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
+    # Some providers require this field when replaying an assistant message.
+    reasoning_content: str | None = field(default=None, repr=False)
+
+
+type Message = TextMessage | AssistantMessage | ToolResult
+
+
+class ProviderError(Exception):
+    """A model request failed or returned an unusable response."""
+
+
+class ModelProvider(Protocol):
+    async def complete(
+        self, messages: Sequence[Message], *, tools: Sequence[ToolDefinition] = ()
+    ) -> AssistantMessage:
+        """Request one assistant message for the supplied conversation."""
+        ...
