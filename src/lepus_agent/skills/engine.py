@@ -50,9 +50,9 @@ class ActiveSkill:
             raise SkillRevoked(f"技能 {self.ref} 已停用或不可用，本轮已停止")
 
 
-def parse_invocation(prompt: str, policy: SkillPolicy) -> tuple[str | None, str]:
-    """Separate the leading selector from the task before memory lookup and replay."""
-    if policy.activation == "off" or not prompt.lstrip().startswith("$"):
+def split_selector(prompt: str) -> tuple[str | None, str]:
+    """Recognize a selector even when the user is still composing the task."""
+    if not prompt.lstrip().startswith("$"):
         return None, prompt
     token, *task = prompt.split(maxsplit=1)
     ref = token[1:]
@@ -64,9 +64,17 @@ def parse_invocation(prompt: str, policy: SkillPolicy) -> tuple[str | None, str]
             validate_name(ref)
         except SkillFormatError:
             return None, prompt
-    if not task:
+    return ref, task[0] if task else ""
+
+
+def parse_invocation(prompt: str, policy: SkillPolicy) -> tuple[str | None, str]:
+    """Separate the leading selector from the task before memory lookup and replay."""
+    if policy.activation == "off":
+        return None, prompt
+    ref, task = split_selector(prompt)
+    if ref is not None and not task:
         raise ValueError("请在技能名称后用空格分隔并写明本轮任务")
-    return ref, task[0]
+    return ref, task
 
 
 def activate(

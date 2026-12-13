@@ -39,6 +39,8 @@ HELP = """ /new [名称]      开始新会话
  /approve ID     批准候选
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
+ /skills         查看已启用技能，输入 $名称 任务 点名使用
+ /skills disable 范围/名称 版本号   停用指定版本，全局技能影响所有项目
  /help           显示命令
  /exit           退出"""
 
@@ -69,9 +71,31 @@ def _progress(event: RunEvent) -> None:
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 
 
+def _skills(chat: Conversation, args: list[str]) -> None:
+    match args:
+        case []:
+            mode = chat.skill_mode
+            print(f"技能模式 · {mode}")
+            entries = chat.skill_entries(_confirm)
+            if not entries:
+                print("暂无已启用的技能")
+                return
+            for entry in entries:
+                print(entry.label)
+            if mode == "off":
+                print("本次已关闭技能，$名称 会作为普通文本发送")
+            else:
+                print("输入 $范围/名称 任务 即可使用")
+            print("停用请用 /skills disable 范围/名称 版本号（全局技能影响所有项目）")
+        case ["disable", ref, version] if version.removeprefix("v").isdecimal():
+            print(chat.disable_skill(ref, int(version.removeprefix("v"))))
+        case _:
+            raise ValueError("请使用 /skills 或 /skills disable project/名称 1")
+
+
 def _command(chat: Conversation, line: str) -> None:
-    command, _, name = line.partition(" ")
-    name = name.strip()
+    command, *rest = line.split(maxsplit=1)
+    name = rest[0] if rest else ""
     if command == "/sessions":
         sessions = chat.sessions()
         for session in sessions:
@@ -96,6 +120,12 @@ def _command(chat: Conversation, line: str) -> None:
             print("本会话暂无已完成的对话")
     elif command == "/tools":
         print(chat.tool_details())
+    elif command == "/skills":
+        if name and not sys.stdin.isatty():
+            raise ValueError(
+                "停用技能请在交互终端输入，或用 lepus '/skills disable 范围/名称 版本号'"
+            )
+        _skills(chat, name.split())
     elif command == "/summary":
         print(chat.summary())
     elif command == "/topics":
@@ -178,11 +208,17 @@ def main() -> int:
     logging.basicConfig(format="%(name)s: %(message)s")
     try:
         overrides = dict(args.tool_permission)
-        if args.prompt is None:
-            return _interactive(
-                Conversation(args.session, overrides, memory_options(args)), args.trace
+        if args.prompt is None or args.prompt.split(maxsplit=1)[0] == "/skills":
+            chat = Conversation(
+                args.session, overrides, memory_options(args), args.skills
             )
-        settings = Settings.load(memory_options=memory_options(args))
+            if args.prompt is None:
+                return _interactive(chat, args.trace)
+            _skills(chat, args.prompt.split()[1:])
+            return 0
+        settings = Settings.load(
+            memory_options=memory_options(args), skill_activation=args.skills
+        )
         session_id = uuid4().hex if args.session is None else args.session
         print(f"会话 ID：{session_id}", file=sys.stderr)
         answer = asyncio.run(

@@ -1,0 +1,255 @@
+import io
+import os
+import unittest
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+
+from lepus_agent.cli import main
+from lepus_agent.lepus_tui.app import LepusApp
+from lepus_agent.lepus_tui.dialogs import SkillPanel
+from lepus_agent.lepus_tui.main import main as tui_main
+from lepus_agent.memory.history import list_sessions, open_session, read_history
+from lepus_agent.provider.base import AssistantMessage, TextMessage
+from lepus_agent.skills import SkillRegistry, load_skill
+from lepus_agent.skills.evaluation import evaluate
+from lepus_agent.terminal import Conversation
+from lepus_agent.tools import ToolCall, ToolResult
+
+GUIDE = load_skill(Path(__file__).parent / "fixtures/skills/project-guide/SKILL.md")
+TASK = "请阅读 README.md"
+PROMPT = "$project/project-guide " + TASK
+
+
+class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.home = self.root / ".lepus"
+        self.enterContext(chdir(self.root))
+        self.enterContext(patch("lepus_agent.config.PROJECT_ROOT", self.root))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "LEPUS_API_KEY": "offline",
+                    "LEPUS_BASE_URL": "https://offline.invalid",
+                    "LEPUS_MODEL": "test",
+                },
+                clear=True,
+            )
+        )
+        self.connect = self.enterContext(patch("lepus_agent.cli.openai_provider"))
+        self.complete = AsyncMock(return_value=AssistantMessage("完成"))
+        self.connect.return_value.__aenter__.return_value.complete = self.complete
+        db = self.enterContext(open_session(self.home, "setup")).db
+        self.registry = SkillRegistry(db, self.home, self.root)
+
+    def install(self, scope="project", source=GUIDE.source, enabled=True):
+        directory = (
+            self.registry.project_dir
+            if scope == "project"
+            else self.registry.global_dir
+        )
+        path = directory / GUIDE.name / "SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+        item = self.registry.register(f"{scope}/{GUIDE.name}")
+        self.registry.set_enabled(item.ref, enabled, version=item.version)
+        return path
+
+    def cli(self, *args, stdin="", code=0):
+        with (
+            patch("sys.argv", ["lepus", *args]),
+            patch("sys.stdin", io.StringIO(stdin)),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(main(), code, err.getvalue())
+        return out.getvalue()
+
+    def test_offline_list_and_versioned_disable_do_not_create_turns(self):
+        os.environ.clear()
+        self.assertIn("暂无", self.cli("/skills"))
+        self.install()
+        self.install("global")
+        listing = self.cli(stdin="/skills\n/exit\n")
+        for scope in ("project", "global"):
+            self.assertIn(f"${scope}/project-guide  v1", listing)
+        self.assertIn(GUIDE.description, listing)
+        self.assertNotIn(GUIDE.body, listing)
+        self.cli("/skills disable project-guide 1", code=1)
+        self.cli("/skills disable global/project-guide 2", code=1)
+        self.cli(stdin="/skills disable global/project-guide 1\n/exit\n")
+        self.assertTrue(self.registry.get("global/project-guide").enabled)
+        self.assertIn("已停用", self.cli("/skills disable global/project-guide v1"))
+        self.assertFalse(self.registry.get("global/project-guide").enabled)
+        self.assertTrue(self.registry.get("project/project-guide").enabled)
+        self.assertNotIn("global/project-guide", self.cli("/skills"))
+        self.assertEqual(list_sessions(self.home), [])
+        self.connect.assert_not_called()
+
+    def test_list_checks_current_files_grants_and_untrusted_descriptions(self):
+        path = self.install(
+            source=GUIDE.source.replace(
+                GUIDE.description,
+                '"标题\\x1b[31m\\n下一行"\nmetadata: {lepus: {required-tools: [read_file]}}',
+            )
+        )
+        self.install("global", enabled=False)
+        listing = self.cli("/skills")
+        self.assertNotIn("global/project-guide", listing)
+        self.assertNotIn("\x1b", listing)
+        self.assertIn("标题 [31m 下一行", listing)
+        self.assertIn(
+            "不可用", self.cli("--tool-permission", "read_file=deny", "/skills")
+        )
+        path.write_text(GUIDE.source)
+        self.assertIn("文件已变化", self.cli("/skills"))
+        self.cli("/skills unexpected", code=1)
+        self.connect.assert_not_called()
+
+    def test_empty_auto_and_temporary_off_keep_the_original_request(self):
+        self.cli("--skills", "explicit", TASK)
+        self.cli("--skills", "auto", TASK)
+        self.install()
+        os.environ["LEPUS_SKILL_ACTIVATION"] = "auto"
+        self.cli("--skills", "off", PROMPT)
+        self.assertEqual(self.complete.await_count, 3)
+        plain, empty, off = self.complete.await_args_list
+        self.assertEqual(plain, empty)
+        self.assertEqual(off.kwargs["tools"], plain.kwargs["tools"])
+        self.assertNotIn("skill_view", [t.name for t in off.kwargs["tools"]])
+        self.assertEqual(off.args[0][-1], TextMessage("user", PROMPT))
+        self.assertEqual(off.args[0][0], plain.args[0][0])
+        self.assertEqual(os.environ["LEPUS_SKILL_ACTIVATION"], "auto")
+        self.assertTrue(self.registry.get(GUIDE.name).enabled)
+
+    def test_tui_entry_point_applies_temporary_mode_without_credentials(self):
+        os.environ.clear()
+        with (
+            patch("sys.argv", ["lepus-tui", "--skills", "off"]),
+            patch("sys.stdin.isatty", return_value=True),
+            patch("sys.stdout.isatty", return_value=True),
+            patch.object(LepusApp, "run", autospec=True) as run,
+        ):
+            self.assertEqual(tui_main(), 0)
+        self.assertEqual(run.call_args.args[0].chat.skill_mode, "off")
+        self.connect.assert_not_called()
+
+    async def test_offline_benchmark_is_isolated_and_covers_both_languages(self):
+        os.environ.clear()
+        self.install()
+        before = set(self.home.rglob("*"))
+        rows = await evaluate()
+        self.assertEqual(len(rows), 4)
+        self.assertIn("Top-1 12/12", rows[-1])
+        self.assertIn("Recall@3 12/12", rows[-1])
+        self.assertIn("跨类漏选 0/2", rows[-1])
+        self.assertIn("误激活 0/8", rows[-1])
+        self.assertIn("误候选 0/8", rows[-1])
+        self.assertIn("模拟请求 27", rows[-1])
+        self.assertEqual(set(self.home.rglob("*")), before)
+        self.assertEqual(self.registry.resolve(GUIDE.name).document, GUIDE)
+        self.connect.assert_not_called()
+
+    def test_cli_explicit_tool_and_followup(self):
+        self.install()
+        Path("README.md").write_text("# Demo\n演示项目\n启动\nuv run demo\n")
+        self.complete.side_effect = [
+            AssistantMessage(
+                tool_calls=(ToolCall("r", "read_file", '{"path":"README.md"}'),)
+            ),
+            AssistantMessage("README.md:4: uv run demo"),
+            AssistantMessage("继续"),
+        ]
+        output = self.cli("--session", "s", stdin=f"/skills\n{PROMPT}\n继续\n/exit\n")
+        self.assertIn("README.md:4: uv run demo", output)
+        first, second, third = self.complete.await_args_list
+        self.assertEqual(first.args[0][-1], TextMessage("user", TASK))
+        for request in (first, second):
+            self.assertIn(GUIDE.body, request.args[0][0].content)
+        self.assertIsInstance(second.args[0][-1], ToolResult)
+        self.assertIn("README.md:4: uv run demo", second.args[0][-1].content)
+        self.assertNotIn(GUIDE.body, str(third.args[0]))
+        self.assertEqual(
+            read_history(self.home, "s", self.root)[0], TextMessage("user", TASK)
+        )
+
+    async def test_tui_picker_preserves_draft_and_submits_only_on_enter(self):
+        self.install()
+        self.install("global")
+        app = LepusApp(Conversation("s", {}))
+        async with app.run_test(size=(50, 18)) as pilot:
+            draft = "$HOME\n" + TASK
+            app.editor.load_text(draft)
+            await pilot.press("ctrl+k")
+            self.assertIsInstance(app.screen, SkillPanel)
+            await pilot.press("escape")
+            self.assertEqual(app.editor.text, draft)
+            await pilot.press("ctrl+k", "enter")
+            self.assertEqual(app.editor.text, "$global/project-guide " + draft)
+            await pilot.press("ctrl+k", "down", "enter")
+            self.assertEqual(app.editor.text, "$project/project-guide " + draft)
+            self.assertEqual(app.editor.cursor_location, app.editor.document.end)
+            self.assertTrue(app.editor.has_focus)
+            self.connect.assert_not_called()
+            await pilot.press("enter")
+            await pilot.pause()
+            self.complete.assert_awaited_once()
+            messages = self.complete.await_args.args[0]
+            self.assertEqual(messages[-1], TextMessage("user", draft))
+            self.assertIn("project/project-guide", messages[0].content)
+            self.assertIn(GUIDE.body, messages[0].content)
+
+    async def test_tui_offline_confirmation_cancel_and_stale_version(self):
+        self.install()
+        os.environ.clear()
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/skills")
+            await pilot.press("enter", "d", "n")
+            self.assertTrue(self.registry.get(GUIDE.name).enabled)
+            await pilot.press("ctrl+k", "d")
+            self.install(source=GUIDE.source + "\n新增说明")
+            await pilot.press("y")
+            self.assertTrue(self.registry.get(GUIDE.name).enabled)
+            await pilot.press("ctrl+k", "d", "y")
+            self.assertFalse(self.registry.get(GUIDE.name).enabled)
+            await pilot.press("ctrl+k")
+            self.assertEqual(app.screen.entries, [])
+            await pilot.press("escape")
+            self.assertEqual(app.editor.text, "")
+        self.connect.assert_not_called()
+
+    async def test_tui_blocks_changed_file_and_keeps_local_commands_offline(self):
+        path = self.install()
+        path.write_text(GUIDE.source + "\nchange")
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/skills disable project/project-guide 1")
+            await pilot.press("enter")
+            self.assertTrue(self.registry.get(GUIDE.name).enabled)
+            app.editor.load_text(TASK)
+            await pilot.press("ctrl+k", "enter")
+            self.assertIn("文件已变化", app.screen.entries[0].problem)
+            await pilot.press("escape")
+            self.assertEqual(app.editor.text, TASK)
+        self.connect.assert_not_called()
+
+    async def test_tui_off_keeps_selection_local_and_sends_literal_text(self):
+        self.install()
+        app = LepusApp(Conversation(None, {}, skill_activation="off"))
+        async with app.run_test() as pilot:
+            app.editor.load_text(PROMPT)
+            await pilot.press("ctrl+k", "enter")
+            self.assertIsInstance(app.screen, SkillPanel)
+            await pilot.press("escape", "enter")
+            await pilot.pause()
+            self.complete.assert_awaited_once()
+            messages = self.complete.await_args.args[0]
+            self.assertEqual(messages[-1], TextMessage("user", PROMPT))
+            self.assertNotIn(GUIDE.body, str(messages))
+            self.assertNotIn(
+                "skill_view", [t.name for t in self.complete.await_args.kwargs["tools"]]
+            )

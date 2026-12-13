@@ -10,7 +10,7 @@ An open-source personal AI agent powered by a custom-built agent harness, design
 | CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
 | TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
 
-两个界面均可在未配置模型时浏览本地会话。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
+两个界面均可在未配置模型时浏览本地会话、[查看和停用技能](#查看和停用技能)。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
 
 ### CLI
 
@@ -35,6 +35,7 @@ uv run lepus "用一句话介绍一下月球。"
 | `Ctrl+S` | 打开会话列表，方向键选择，回车继续 |
 | `Ctrl+N` | 新建会话 |
 | `Ctrl+T` | 查看工具参数、执行状态和结果 |
+| `Ctrl+K` | 查看技能，方向键选择，回车填入草稿，`D` 请求停用 |
 | `Ctrl+R` | 打开记忆面板。按 `1` 审核候选，`2` 查看主题，`3` 查看会话摘要，`4` 查看领域，`5` 审核画像，`6` 查看待复核记忆 |
 | `Y` / `N` | 在工具审批窗口允许一次 / 拒绝 |
 | `Esc` | 关闭弹窗、拒绝待审批的工具，或在等待模型时中断本轮 |
@@ -269,7 +270,20 @@ with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as ses
 
 实际使用时将同一个 `profile_home()` 目录传给 `open_session` 和 `SkillRegistry`。把可信文本放在 `registry.project_dir / "<name>" / "SKILL.md"`，跨项目共用的文件放在 `registry.global_dir` 下的同名结构中。手动修改后调用 `scan()`。新发现的技能与新版本默认停用，确认版本后才进入索引。用 `snapshot(ref, version=1)` 可查看旧版。
 
-项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。全局启停始终需要写全 `global/<name>`。目前通过 Python 接口管理技能库，终端管理入口见[开发计划](docs/skills-plan.md#6-v20-实施清单)。
+项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。全局启停始终需要写全 `global/<name>`。登记、启用和恢复使用仍通过 Python 接口完成。
+
+## 查看和停用技能
+
+在任一终端输入 `/skills`，或直接运行 `./start_cli.sh '/skills'`。列表显示当前项目和全局库中已启用的技能、版本和简介。文件已变化或所需工具不可用时会标出原因。列表只检查已登记项，不扫描新文件、不调用模型，也不产生对话轮次。
+
+| 目的 | 操作 |
+| --- | --- |
+| 在 TUI 选用 | 按 `Ctrl+K`，用方向键选择，按 `Enter` 填入带范围的技能名。保留多行草稿，已有点名前缀会被替换。再按一次 `Enter` 发送 |
+| 本次启动关闭全部技能 | `./start_cli.sh --skills off` 或 `./start_tui.sh --skills off`。也可指定 `explicit` 或 `auto`，仅覆盖本进程的 `LEPUS_SKILL_ACTIVATION` |
+| 在 CLI 持久停用一项 | 例如列表显示 `$project/project-guide  v1`，在交互终端输入 `/skills disable project/project-guide 1`，或运行 `./start_cli.sh '/skills disable project/project-guide 1'`。管道输入不能停用技能 |
+| 在 TUI 持久停用一项 | 在列表选中后按 `D`，核对范围与版本，按 `Y` 确认或 `N` 取消 |
+
+停用 `global/名称` 影响同一资料库内的所有项目。版本已变化时操作会被拒绝，请重新打开列表核对。停用保留原文件、快照与使用记录。恢复前先检查当前版本，再用 `registry.set_enabled(ref, True, version=...)` 启用。
 
 ## 在对话中点名使用技能
 
@@ -343,6 +357,19 @@ with open_session(profile_home(), "usage-review") as session:
 在同一个 `with` 块中可用 `usage.get(turn_id)` 查询某轮。确认实际体验后，可用 `usage.set_feedback(turn_id, "helpful")` 或 `usage.set_feedback(turn_id, "unhelpful")` 评价已加载技能并完成回答的轮次，传入 `None` 可撤销。反馈目前通过 Python 接口维护。
 
 工具成功仅表示对应调用完成，`skill_view` 本身不计入工作工具。即使轮次为 `completed`，没有明确反馈时技能效果仍未知。模型超时、执行失败、取消和未观察到结束事件分别记作 `timeout`、`failed`、`cancelled` 和 `unknown`。
+
+## Skills 离线评测
+
+```bash
+uv run --locked python -m lepus_agent.skills.evaluation
+uv run --locked python -m unittest discover -s tests -p 'test_skill*.py' -v
+```
+
+评测集 v1 在资料目录下创建临时技能文件，使用内存数据库和模拟 Provider，无需模型凭据。四组依次使用名称和描述、追加正文、追加双语别名、追加分类。每组用相同的 4 个虚构技能和 20 个中英文问题，包含 12 个有目标的问题（其中 2 个跨类）和 8 个普通问题。
+
+- Top-1 和 Recall@3 分别统计宿主首选命中和前三项覆盖。普通问题分开统计错误直接激活、错误提供候选。P95 只计本地匹配与校验耗时。
+- 模拟模型遇到候选固定选择第一项，然后直接回答。简介与正文按 UTF-8 字节累计，不含提示包装和工具定义的其他字段。首组用 `…` 占位以满足文档格式。请求数包含候选选择，不能据此判断真实模型的回答质量。
+- 专项测试还会用 uv 离线构建源码包和 wheel，在解包的 wheel 上重复运行 CLI 和 TUI 测试。
 
 ## 上下文预算
 

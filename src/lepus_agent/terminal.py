@@ -5,18 +5,20 @@ import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from rich.markdown import Markdown
 
 from lepus_agent.cli import ask
-from lepus_agent.config import Settings, environment, profile_home
+from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.candidates import Candidate, decide, pending
 from lepus_agent.memory.display import describe_due
 from lepus_agent.memory.domains import describe_domains, domains
+from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.history import (
     SessionSummary,
     list_sessions,
@@ -30,7 +32,9 @@ from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
-from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
+from lepus_agent.skills import SkillInfo, SkillRegistry
+from lepus_agent.skills.engine import activate
+from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
 
@@ -45,6 +49,11 @@ def _permission(value: str) -> tuple[str, Permission]:
 def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
+    parser.add_argument(
+        "--skills",
+        choices=("off", "explicit", "auto"),
+        help="本次启动的技能模式，覆盖 LEPUS_SKILL_ACTIVATION",
+    )
     parser.add_argument(
         "--memory-read", choices=("auto", "manual", "off"), help="长期记忆读取模式"
     )
@@ -115,6 +124,19 @@ def describe_event(event: RunEvent) -> str:
     return f"{event.tool_name} · {label}" if label else ""
 
 
+@dataclass(frozen=True)
+class SkillEntry:
+    item: SkillInfo
+    problem: str = ""
+
+    @property
+    def label(self) -> str:
+        text = f"不可用 · {self.problem}" if self.problem else self.item.description
+        # Descriptions and tool names come from user-editable YAML.
+        summary = "".join(c if c.isprintable() else " " for c in text)
+        return f"${self.item.ref}  v{self.item.version}  ·  {' '.join(summary.split())[:120]}"
+
+
 class Conversation:
     """Keep UI state per session. The agent owns persistence and context replay."""
 
@@ -123,9 +145,11 @@ class Conversation:
         session_id: str | None,
         overrides: dict[str, Permission],
         memory_options: dict[str, str] | None = None,
+        skill_activation: str | None = None,
     ):
         self.home: Path
         self.memory_options = memory_options
+        self.skill_activation = skill_activation
         self.overrides = overrides
         self.events: list[RunEvent] = []
         self.settings: Settings | None = None
@@ -135,7 +159,10 @@ class Conversation:
 
     def _load_settings(self) -> None:
         try:
-            self.settings = Settings.load(memory_options=self.memory_options)
+            self.settings = Settings.load(
+                memory_options=self.memory_options,
+                skill_activation=self.skill_activation,
+            )
         except ValueError as exc:
             self.home = profile_home()
             self.configuration_error = str(exc)
@@ -158,14 +185,57 @@ class Conversation:
     def sessions(self) -> list[SessionSummary]:
         return list_sessions(self.home, Path.cwd())
 
-    @contextmanager
-    def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
-        # The review UI also works offline, without model credentials.
-        policy = (
+    def _memory_policy(self) -> MemoryPolicy:
+        return (
             self.settings.memory
             if self.settings
             else MemoryPolicy.from_values(environment() | (self.memory_options or {}))
         )
+
+    @property
+    def skill_mode(self) -> str:
+        if self.settings:
+            return self.settings.skills.activation
+        return skill_policy(environment(), self.skill_activation).activation
+
+    def skill_entries(
+        self, confirm: Callable[[ToolCall], Awaitable[bool]]
+    ) -> list[SkillEntry]:
+        """Inspect only enabled skills, using the same grants as an explicit turn."""
+        workspace = Path.cwd()
+        with open_session(self.home, "__local_skills__") as session:
+            registry = SkillRegistry(session.db, self.home, workspace)
+            memory = MemoryEngine(
+                session.db, self.home, workspace, uuid4().hex, self._memory_policy()
+            )
+            tools = build_tools(
+                memory=memory.notes, workspace=workspace, home=self.home, engine=memory
+            )
+            policy = ToolPolicy(self.overrides, confirm).for_memory(memory.policy)
+            entries = []
+            for item in registry.list():
+                try:
+                    active = activate(item.ref, registry, tools, policy)
+                    if active.snapshot.version != item.version:
+                        raise ValueError("版本已变化，请刷新列表")
+                except ValueError as exc:
+                    entries.append(SkillEntry(item, str(exc)))
+                else:
+                    entries.append(SkillEntry(item))
+            return entries
+
+    def disable_skill(self, ref: str, version: int) -> str:
+        if "/" not in ref:
+            raise ValueError("请指定 project/名称 或 global/名称")
+        with open_session(self.home, "__local_skills__") as session:
+            registry = SkillRegistry(session.db, self.home, Path.cwd())
+            item = registry.set_enabled(ref, False, version=version)
+        return f"已停用 {item.ref} v{item.version}"
+
+    @contextmanager
+    def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
+        # The review UI also works offline, without model credentials.
+        policy = self._memory_policy()
         with open_session(self.home, "__local_memory__") as session:
             yield AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}"), policy
 

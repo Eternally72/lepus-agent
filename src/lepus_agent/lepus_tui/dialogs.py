@@ -6,7 +6,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static
 
 from lepus_agent.memory.history import SessionSummary
-from lepus_agent.terminal import TURN_ERRORS, Conversation, tool_arguments
+from lepus_agent.terminal import TURN_ERRORS, Conversation, SkillEntry, tool_arguments
 from lepus_agent.tools import ToolCall
 
 
@@ -35,6 +35,67 @@ class Sessions(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(self.sessions[event.option_index].session_id)
+
+
+class SkillPanel(ModalScreen[str | None]):
+    BINDINGS: ClassVar = [
+        ("escape,n", "dismiss", "返回"),
+        ("d", "disable", "停用"),
+        ("y", "confirm", "确认停用"),
+    ]
+
+    def __init__(self, chat: Conversation, entries: list[SkillEntry]):
+        super().__init__()
+        self.chat = chat
+        self.entries = entries
+        self.mode = chat.skill_mode
+        self.pending: SkillEntry | None = None
+        self.hint = Static(markup=False, classes="hint")
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="panel"):
+            yield Static(f"已启用技能 · {self.mode}", classes="title")
+            if self.entries:
+                yield OptionList(*(e.label for e in self.entries), markup=False)
+                choose = "本次已关闭技能" if self.mode == "off" else "Enter 填入"
+                self.hint.update(f"↑ ↓ 选择   {choose}   D 停用   Esc 返回")
+            else:
+                yield Static("暂无已启用的技能", classes="empty")
+                self.hint.update("Esc 返回")
+            yield self.hint
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        entry = self.entries[event.option_index]
+        if self.pending or self.mode == "off":
+            return
+        if entry.problem:
+            self.notify(entry.label, severity="warning", markup=False)
+            return
+        self.dismiss(entry.item.ref)
+
+    def action_disable(self) -> None:
+        if not self.entries or self.pending:
+            return
+        options = self.query_one(OptionList)
+        if options.highlighted is None:
+            return
+        self.pending = self.entries[options.highlighted]
+        options.disabled = True
+        item = self.pending.item
+        scope = "当前项目" if item.workspace else "所有项目"
+        self.hint.update(
+            f"停用 {item.ref} v{item.version}（{scope}）？  Y 确认   N 取消"
+        )
+
+    def action_confirm(self) -> None:
+        if self.pending is None:
+            return
+        item = self.pending.item
+        try:
+            self.notify(self.chat.disable_skill(item.ref, item.version))
+        except TURN_ERRORS as exc:
+            self.notify(str(exc), severity="error")
+        self.dismiss()
 
 
 class ToolDetails(ModalScreen):

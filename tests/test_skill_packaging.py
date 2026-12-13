@@ -1,0 +1,72 @@
+"""Run the source terminal contract against a wheel built from the sdist."""
+
+import os
+import subprocess
+import sys
+import tarfile
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN_WHEEL_TESTS = """
+import sys, unittest
+from pathlib import Path
+
+wheel = Path("unpacked").resolve()
+sys.path.insert(0, str(wheel))
+import lepus_agent
+assert Path(lepus_agent.__file__).resolve().is_relative_to(wheel)
+suite = unittest.defaultTestLoader.discover(sys.argv[1], pattern="test_skill_terminals.py")
+assert suite.countTestCases()
+raise SystemExit(not unittest.TextTestRunner().run(suite).wasSuccessful())
+"""
+
+
+class SkillPackagingTests(unittest.TestCase):
+    def test_offline_wheel_matches_source_terminals(self):
+        work = Path(self.enterContext(TemporaryDirectory()))
+        build = subprocess.run(
+            [
+                os.environ.get("UV", "uv"),
+                "build",
+                "--offline",
+                "--no-cache",
+                "--out-dir",
+                str(work),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(build.returncode, 0, build.stderr)
+        with (
+            tarfile.open(next(work.glob("*.tar.gz"))) as source,
+            ZipFile(next(work.glob("*.whl"))) as wheel,
+        ):
+            files = {name.partition("/")[2] for name in source.getnames()}
+            for path in (
+                "lepus_agent/lepus_tui/lepus.tcss",
+                "lepus_agent/skills/evaluation.py",
+            ):
+                self.assertIn("src/" + path, files)
+                self.assertIn(path, wheel.namelist())
+            self.assertTrue({"start_cli.sh", "start_tui.sh"} <= files)
+            for name in files.union(wheel.namelist()):
+                self.assertFalse(
+                    {".lepus", ".env", "state.db"}.intersection(Path(name).parts), name
+                )
+            wheel.extractall(work / "unpacked")
+
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", RUN_WHEEL_TESTS, str(ROOT / "tests")],
+            cwd=work,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=90,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

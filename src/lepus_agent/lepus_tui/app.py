@@ -10,6 +10,7 @@ from textual.widgets import Button, Footer, Static, TextArea
 from textual.worker import Worker, WorkerState
 
 from lepus_agent.events import RunEvent
+from lepus_agent.skills.engine import split_selector
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -18,7 +19,7 @@ from lepus_agent.terminal import (
 )
 from lepus_agent.tools import ToolCall
 
-from .dialogs import Approval, MemoryPanel, Sessions, ToolDetails
+from .dialogs import Approval, MemoryPanel, Sessions, SkillPanel, ToolDetails
 
 LOGO = r"""
  (\_/)    █    █▀▀  █▀█  █ █  █▀▀
@@ -50,6 +51,7 @@ class LepusApp(App[None]):
         Binding("ctrl+n", "new", "新会话", priority=True),
         Binding("ctrl+s", "sessions", "会话", priority=True),
         Binding("ctrl+t", "tools", "工具", priority=True),
+        Binding("ctrl+k", "skills", "技能", priority=True),
         Binding("ctrl+r", "memory", "记忆", priority=True),
         Binding("escape", "cancel", "中断"),
         Binding("ctrl+q", "quit", "退出", priority=True),
@@ -136,6 +138,13 @@ class LepusApp(App[None]):
         prompt = self.editor.text.strip()
         if not prompt or self.turn is not None:
             return
+        if prompt.split(maxsplit=1)[0] == "/skills":
+            if prompt == "/skills":
+                self.editor.load_text("")
+                self.action_skills()
+            else:
+                self.status.update("按 Ctrl+K 查看技能，选中后按 D 停用")
+            return
         self.editor.load_text("")
         self.send_button.label = "中断"
         self.status.update("正在准备对话…")
@@ -188,7 +197,10 @@ class LepusApp(App[None]):
             return False
         if action == "cancel":
             return self.turn is not None
-        if action in {"new", "sessions", "tools", "memory"} and self.turn is not None:
+        if (
+            action in {"new", "sessions", "tools", "memory", "skills"}
+            and self.turn is not None
+        ):
             return None
         return True
 
@@ -222,6 +234,20 @@ class LepusApp(App[None]):
 
     def action_memory(self) -> None:
         self.push_screen(MemoryPanel(self.chat))
+
+    def action_skills(self) -> None:
+        try:
+            entries = self.chat.skill_entries(self._confirm)
+            self.push_screen(SkillPanel(self.chat, entries), self._choose_skill)
+        except TURN_ERRORS as exc:
+            self.status.update(str(exc))
+
+    def _choose_skill(self, ref: str | None) -> None:
+        if ref is not None:
+            _, task = split_selector(self.editor.text)
+            self.editor.load_text(f"${ref} {task}")
+            self.editor.move_cursor(self.editor.document.end)
+        self.editor.focus()
 
     def action_scroll_up(self) -> None:
         self.transcript.scroll_page_up(animate=False)

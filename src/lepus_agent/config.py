@@ -35,6 +35,10 @@ def profile_home(env_file: Path | None = None) -> Path:
     return _home(environment(env_file).get("LEPUS_HOME"))
 
 
+def skill_policy(values: dict[str, str | None], override: str | None) -> SkillPolicy:
+    return SkillPolicy(override or values.get("LEPUS_SKILL_ACTIVATION") or "explicit")
+
+
 @dataclass(frozen=True)
 class Settings:
     base_url: str
@@ -52,6 +56,7 @@ class Settings:
         env_file: Path | None = None,
         *,
         memory_options: dict[str, str] | None = None,
+        skill_activation: str | None = None,
     ) -> Settings:
         values = environment(env_file)
 
@@ -87,5 +92,5 @@ class Settings:
             budget,
             parameter,
             MemoryPolicy.from_values(values | (memory_options or {})),
-            SkillPolicy(values.get("LEPUS_SKILL_ACTIVATION") or "explicit"),
+            skill_policy(values, skill_activation),
         )
