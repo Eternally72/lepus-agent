@@ -222,7 +222,23 @@ uv run lepus-memory rate ID --version 1 --importance 0.9 --confidence 0.8 --conf
 
 命令中的 `ID` 和版本号需换成实际值。全局记忆的修改也需要 `--global`。添加时可以用 `--from`、`--until` 指定有效区间，用 `--occurred` 记录事件发生时间。`list --since 日期 --before 日期` 按事件发生时间筛选。跨版本的 `--history` 搜索仅使用词法检索，避免串联互不同时有效的事件。
 
-记忆的实现与演进见[记忆系统架构](docs/memory-architecture.md)。下一阶段的 [Skills 模块开发方案](docs/skills-plan.md) 列出了从纯文本技能到自主维护的开发顺序和验收标准，目前处于设计阶段。
+记忆的实现与演进见[记忆系统架构](docs/memory-architecture.md)。
+
+## Skills 文档解析
+
+V2.0 的 S01 已提供本地文本解析接口。以下示例在项目根目录运行，读取[示例技能](tests/fixtures/skills/project-guide/SKILL.md)，无需配置模型。
+
+```python
+from pathlib import Path
+from lepus_agent.skills import load_skill
+
+doc = load_skill(Path("tests/fixtures/skills/project-guide/SKILL.md"))
+print(doc.name, doc.description)
+for rule in doc.rules:
+    print(rule.kind, rule.start_line, rule.end_line, rule.text.strip())
+```
+
+`load_skill()` 校验文件名和所属目录名。`parse_skill(text)` 可直接解析内存中的文本。格式错误抛出 `SkillFormatError`。两者都只解析文档，技能注册、对话激活和工具调用将在[后续阶段](docs/skills-plan.md#6-v20-实施清单)接入。
 
 ## 上下文预算
 

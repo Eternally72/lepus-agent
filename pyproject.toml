@@ -4,8 +4,10 @@ version = "0.1.0"
 requires-python = ">=3.14.6"
 dependencies = [
     "filelock>=4.2.4",
+    "markdown-it-py>=4,<5",
     "openai>=3.66.0",
     "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.3,<7",
     "rich>=15,<16",
     "textual>=8.2.8,<9",
 ]
