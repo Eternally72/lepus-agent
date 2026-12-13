@@ -222,7 +222,7 @@ uv run lepus-memory rate ID --version 1 --importance 0.9 --confidence 0.8 --conf
 
 命令中的 `ID` 和版本号需换成实际值。全局记忆的修改也需要 `--global`。添加时可以用 `--from`、`--until` 指定有效区间，用 `--occurred` 记录事件发生时间。`list --since 日期 --before 日期` 按事件发生时间筛选。跨版本的 `--history` 搜索仅使用词法检索，避免串联互不同时有效的事件。
 
-更多设计和后续阶段见[记忆系统架构](docs/memory-architecture.md)。
+记忆的实现与演进见[记忆系统架构](docs/memory-architecture.md)。下一阶段的 [Skills 模块开发方案](docs/skills-plan.md) 列出了从纯文本技能到自主维护的开发顺序和验收标准，目前处于设计阶段。
 
 ## 上下文预算
 
