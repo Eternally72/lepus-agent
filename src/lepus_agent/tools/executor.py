@@ -44,7 +44,11 @@ async def execute_tool(
     allowed = permission == Permission.ALLOW
     if permission == Permission.ASK:
         emit("tool.approval_requested")
-        allowed = policy.confirm is not None and await policy.confirm(call)
+        try:
+            allowed = policy.confirm is not None and await policy.confirm(call)
+        except asyncio.CancelledError:
+            emit("tool.cancelled")
+            raise
     if not allowed:
         emit("tool.denied")
         return ToolResult(call.id, f"权限拒绝：{call.name} 未执行")

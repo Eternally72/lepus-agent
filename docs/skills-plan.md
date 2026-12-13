@@ -1,6 +1,6 @@
 # Lepus Skills 模块开发方案
 
-**状态 · V2.0 S01～S04 已实现，下一项 S05　｜　2026-12-14　｜　开发基线 `main@8ac3d28`**
+**状态 · V2.0 S01～S05 已实现，下一项 S06　｜　2026-12-14　｜　开发基线 `main@8ac3d28`**
 
 目标是让用户通过自然语言教会 Lepus 一套工作方法，能在相似任务中复用、核对来源、纠正错误和恢复旧版本。长期使用时，Lepus 可以在授权范围内学习，尽量减少打断。
 
@@ -189,10 +189,10 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
   - 在临时库中登记同一批 Hermes 文本技能。全部 44 份登记成功，重复扫描零写入。仅在 A 中启用后，B 看不到 A 的私有技能，重建 B 的索引仍保留 A 的结果。未执行技能指令或脚本。
 - [x] **S03 显式执行**　已在 `feat/skills@8d7ef4e` 从 [run_agent()](../src/lepus_agent/core/agent.py) 接入[点名与本轮快照](../src/lepus_agent/skills/engine.py)、[工具可用性检查](../src/lepus_agent/skills/policy.py)与[必要上下文预算](../src/lepus_agent/core/context.py)。
   - [15 个执行测试](../tests/test_skill_execution.py)和 [CLI 配置测试](../tests/test_cli.py)已通过。全量 184 个测试通过。另用解包后的 wheel、OpenAI SDK 和本地模拟 HTTP 验证点名读取、普通续聊及缺失命令三个场景，分别发出 2、1、2 次请求。工具真实读取临时文件，模型回答由测试提供。
-- [x] **S04 本地检索**　已在 `feat/skills` 实现[FTS5 检索和分类加分](../src/lepus_agent/skills/retrieval.py)、双语别名、无匹配退出和[按需选择](../src/lepus_agent/tools/skills.py)。
+- [x] **S04 本地检索**　已在 `feat/skills@0ccc440` 实现[FTS5 检索和分类加分](../src/lepus_agent/skills/retrieval.py)、双语别名、无匹配退出和[按需选择](../src/lepus_agent/tools/skills.py)。
   - [20 个检索与执行测试](../tests/test_skill_retrieval.py)覆盖跨类召回、别名、简单问答、候选冲突、版本变化、审批、预算和 v7 升 v8。全量 204 个测试通过。另用 wheel、OpenAI SDK 与模拟 HTTP 验证歧义选择、普通问答、中文别名直达，三轮分别请求 3、1、1 次。歧义场景实际读取临时 README 并返回第 4 行。
-- [ ] **S05 使用记录**　在现有事件流加入 `skill.selected`、`skill.loaded`、`skill.skipped`，关联版本和轮次。
-  - 区分已选择、实际注入、工具成功、任务结束与效果未知。超时、拒绝、取消不记成验证通过。日志不复制正文与敏感输入。
+- [x] **S05 使用记录**　已在 `feat/skills` 扩展[事件流](../src/lepus_agent/events.py)并实现[使用记录与明确反馈](../src/lepus_agent/skills/usage.py)，按轮次关联实际技能版本。
+  - [16 个专项测试](../tests/test_skill_usage.py)覆盖选择和加载时机、拒绝、取消、超时、版本变化、跨项目隔离、反馈、重复事件、事务失败、敏感内容和 v8 升 v9。全量 220 个测试通过。另以解包后的 wheel 和模拟模型核对 CLI 的 `--trace`、SQLite 事件顺序、工具次数及重开资料库后的反馈。
 - [ ] **S06 最小入口与回归**　CLI 和 TUI 输入框均能显式选用技能，支持查看当前可用项和关闭技能。补充离线评测、README 和打包测试。
   - 空库与关闭路径不增加工具定义或模型请求。现有测试通过。源码、wheel、CLI、TUI 行为一致。
 
@@ -226,6 +226,14 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 - `search_skills(registry, query, category=...)` 复用词法切分和 SQLite FTS5。先限定作用域与启用状态，名称和别名优先，再按分列加权 BM25 取最多 20 项。类别默认只加分。显式传入 `category="research"` 时，仅保留该路径和下级路径。`category_paths(registry, prefix)` 支持前缀补全。
 - 复排时名称或别名的完整短语、主要字段覆盖率、正文命中和分类共同计分。只有唯一且领先的强匹配才能直接激活。多个同名或同别名命中进入候选选择。覆盖率、分差和预算余量均为首版启发式参数，后续按评测结果校准。
 - 宿主检查候选快照与工具需求。首步最多提供 3 条简介，每条最多 120 字符。工具定义需留出最近一轮回放空间，自动加载预检为工具交互另留 512 字节。模型可忽略或单独调用一次 `skill_view(ref)`。选择时重新校验范围、授权、磁盘哈希、版本和实际剩余预算。工具结果仅含选择标识和版本。第二步起撤下选择工具，选中正文按 S03 的本轮规则加载。
+
+### S05 使用记录约定
+
+- [查询与反馈示例](../README.md#技能使用记录与反馈)使用 `SkillUsageStore(db, workspace)`。每轮至多关联一个版本。按 `turn_id` 查询时仍执行工作区过滤，包含使用全局技能的轮次。通过版本外键取得原始内容哈希，后续更新不改变历史归属。
+- `skill.selected` 表示已选定快照。`skill.loaded` 表示本轮首次把完整指令组装进通过检查的请求。直接匹配通常在第 1 步加载，模型通过 `skill_view` 选择时通常在第 2 步加载。后续请求复用该版本，不重复计次。
+- `skill.skipped` 记录未加载的原因。确定目标版本后超预算、停用或授权撤回时保留目标版本。没有匹配、目标不存在或模型忽略候选时只记录事件，不给任一候选归因。不保存查询文本、匹配短语、指令正文和工具载荷。
+- `run_events`、`skill_usage` 和完成时的会话消息在对应事件的同一事务内更新。技能事件按轮次和事件类型去重。工具事件还区分模型步数和调用 ID。只有加载后发生的工作工具事件才计入工具统计，排除 `skill_view`。
+- 轮次状态和技能效果分开。未收到结束事件时状态为 `unknown`，超时、失败、取消均可保留此前工具记录。用户可对已加载并完成回答的轮次明确给出 `helpful` 或 `unhelpful`，也可以撤回。没有反馈时保持空值。当前不生成自动评分或学习提案。
 
 ### 首条端到端验收用例
 

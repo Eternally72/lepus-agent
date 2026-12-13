@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from lepus_agent.events import NO_EVENTS, RunEvents
 from lepus_agent.memory.lexical import normalize
 from lepus_agent.tools import Tool, ToolPolicy
 
@@ -18,6 +19,10 @@ from .versions import SkillVersion
 logger = logging.getLogger(__name__)
 
 
+class SkillRevoked(ValueError):
+    """An already selected skill was disabled or withdrawn."""
+
+
 @dataclass(frozen=True)
 class ActiveSkill:
     ref: str
@@ -25,11 +30,24 @@ class ActiveSkill:
     registry: SkillRegistry = field(repr=False)
     reason: str = "explicit"
 
+    def emit(
+        self, events: RunEvents, kind: str, step: int, *, detail: str | None = None
+    ) -> None:
+        trigger = self.reason if self.reason in ("explicit", "skill_view") else "auto"
+        events.emit(
+            kind,
+            step=step,
+            skill_id=self.snapshot.skill_id,
+            skill_version=self.snapshot.version,
+            skill_trigger=trigger,
+            detail=detail or self.reason,
+        )
+
     def check_active(self) -> None:
         """Check the current grant without reloading or replacing the pinned body."""
         item = self.registry.get(self.snapshot.skill_id)
         if not item.enabled or item.status != "ready":
-            raise ValueError(f"技能 {self.ref} 已停用或不可用，本轮已停止")
+            raise SkillRevoked(f"技能 {self.ref} 已停用或不可用，本轮已停止")
 
 
 def parse_invocation(prompt: str, policy: SkillPolicy) -> tuple[str | None, str]:
@@ -52,11 +70,31 @@ def parse_invocation(prompt: str, policy: SkillPolicy) -> tuple[str | None, str]
 
 
 def activate(
-    ref: str, registry: SkillRegistry, tools: Sequence[Tool], tool_policy: ToolPolicy
+    ref: str,
+    registry: SkillRegistry,
+    tools: Sequence[Tool],
+    tool_policy: ToolPolicy,
+    *,
+    events: RunEvents = NO_EVENTS,
 ) -> ActiveSkill:
-    item = registry.get(ref)
-    snapshot = registry.resolve(item.id)
-    check_requirements(snapshot.document, tools, tool_policy)
+    item = None
+    reason = "unresolved"
+    try:
+        item = registry.get(ref)
+        reason = "unavailable" if item.enabled else "disabled"
+        snapshot = registry.resolve(item.id)
+        reason = "requirements"
+        check_requirements(snapshot.document, tools, tool_policy)
+    except ValueError:
+        events.emit(
+            "skill.skipped",
+            step=1,
+            skill_trigger="explicit",
+            detail=reason,
+            skill_id=item.id if item else None,
+            skill_version=item.version if item else None,
+        )
+        raise
     return ActiveSkill(item.ref, snapshot, registry)
 
 
@@ -66,17 +104,41 @@ class SkillChoices:
 
     candidates: tuple[ActiveSkill, ...]
     selected: ActiveSkill | None = None
+    attempted: ActiveSkill | None = None
+    skip_reason: str = "selection_rejected"
+
+    def skipped(self, events: RunEvents, reason: str | None = None) -> None:
+        if self.attempted:
+            self.attempted.emit(
+                events, "skill.skipped", 1, detail=reason or self.skip_reason
+            )
+        else:
+            events.emit(
+                "skill.skipped",
+                step=1,
+                skill_trigger="skill_view",
+                detail=reason or self.skip_reason,
+            )
 
 
 def suggest(
-    prompt: str, registry: SkillRegistry, tools: Sequence[Tool], tool_policy: ToolPolicy
+    prompt: str,
+    registry: SkillRegistry,
+    tools: Sequence[Tool],
+    tool_policy: ToolPolicy,
+    *,
+    events: RunEvents = NO_EVENTS,
 ) -> ActiveSkill | SkillChoices | None:
     """Leave ordinary questions alone and never use the model as a separate router."""
+
+    def skip(reason: str) -> None:
+        events.emit("skill.skipped", step=1, skill_trigger="auto", detail=reason)
+
     if len(prompt) > 4000 or re.search(
         r"什么是|是什么|什么意思|不要使用|不用技能|(?:^|\s)(what (?:is|are)|define|do not use|don't use)\b",
         normalize(prompt),
     ):
-        return None
+        return skip("query_filtered")
     try:
         matches = search_skills(registry, prompt)
         eligible = []
@@ -93,9 +155,9 @@ def suggest(
                 break
     except sqlite3.OperationalError:
         logger.warning("技能索引暂不可用，跳过本轮自动检索")
-        return None
+        return skip("index_unavailable")
     if not eligible:
-        return None
+        return skip("no_eligible_skill" if matches else "no_match")
     first, snapshot = eligible[0]
     rival = eligible[1][0] if len(eligible) > 1 else None
     # Even a large category/description boost cannot settle two literal matches.

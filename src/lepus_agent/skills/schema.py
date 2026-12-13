@@ -1,5 +1,27 @@
 """Skill tables installed by the shared state.db migration sequence."""
 
+SKILL_USAGE = (
+    "ALTER TABLE run_events ADD COLUMN skill_id INTEGER",
+    "ALTER TABLE run_events ADD COLUMN skill_version INTEGER",
+    "ALTER TABLE run_events ADD COLUMN skill_trigger TEXT",
+    "CREATE INDEX events_by_turn ON run_events(turn_id,kind,step,tool_call_id)",
+    # A turn may end without a committed conversation (timeout or cancellation).
+    """CREATE TABLE skill_usage (
+        turn_id TEXT PRIMARY KEY, workspace TEXT NOT NULL, session_id TEXT NOT NULL,
+        skill_id INTEGER NOT NULL, skill_version INTEGER NOT NULL,
+        trigger TEXT NOT NULL CHECK(trigger IN ('explicit','auto','skill_view')),
+        selection_reason TEXT, selected_step INTEGER, loaded_step INTEGER, skip_reason TEXT,
+        turn_status TEXT NOT NULL DEFAULT 'unknown'
+            CHECK(turn_status IN ('unknown','completed','failed','timeout','cancelled')),
+        created_at REAL NOT NULL, finished_at REAL,
+        feedback TEXT CHECK(feedback IN ('helpful','unhelpful')), feedback_at REAL,
+        CHECK(loaded_step IS NULL OR (selected_step IS NOT NULL AND skip_reason IS NULL)),
+        CHECK(feedback IS NULL OR (loaded_step IS NOT NULL AND turn_status='completed')),
+        FOREIGN KEY(skill_id,skill_version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    "CREATE INDEX usage_by_workspace ON skill_usage(workspace,created_at DESC)",
+)
+
 SKILL_ALIASES = (
     "ALTER TABLE skills ADD COLUMN local_aliases TEXT NOT NULL DEFAULT '[]'",
 )

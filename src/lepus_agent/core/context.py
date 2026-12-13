@@ -56,6 +56,10 @@ class ContextBudget:
 DEFAULT_BUDGET = ContextBudget()
 
 
+class ContextBudgetExceeded(ValueError):
+    """Required messages cannot fit, even after removing optional context."""
+
+
 def _trim_results(messages: Sequence[Message], excess: int) -> list[Message] | None:
     """Shorten only tool output. Return None if even the required messages won't fit."""
     preview = list(messages)
@@ -195,11 +199,11 @@ class TurnContext:
         preview = _trim_results(current, -remaining)
         if preview is None:
             if self.skill_ref:
-                raise ValueError(
+                raise ContextBudgetExceeded(
                     f"上下文预算不足以完整容纳技能 {self.skill_ref}、系统提示、工具定义和本轮请求，"
                     "请缩短输入、增大窗口或取消点名"
                 )
-            raise ValueError(
+            raise ContextBudgetExceeded(
                 "上下文预算不足以容纳系统提示、工具定义和本轮请求，请缩短输入或调整窗口"
             )
         return [self.system, *preview]

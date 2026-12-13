@@ -4,7 +4,12 @@ from unittest.mock import AsyncMock, Mock
 from openai import APITimeoutError, AsyncOpenAI, omit
 from openai.types.chat import ChatCompletion
 
-from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.provider.base import (
+    AssistantMessage,
+    ProviderError,
+    ProviderTimeout,
+    TextMessage,
+)
 from lepus_agent.provider.openai import OpenAIProvider
 from lepus_agent.tools import ToolCall, ToolDefinition, ToolResult
 
@@ -89,7 +94,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_is_reported_as_a_provider_error(self):
         self.create.side_effect = APITimeoutError(request=Mock(headers={}))
-        with self.assertRaisesRegex(ProviderError, "超时"):
+        with self.assertRaisesRegex(ProviderTimeout, "超时"):
             await self.provider.complete([TextMessage("user", "hello")])
 
     async def test_invalid_compatible_responses_are_provider_errors(self):

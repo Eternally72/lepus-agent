@@ -11,6 +11,7 @@ from filelock import FileLock, Timeout
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.schema import migrate
 from lepus_agent.provider.base import AssistantMessage, Message, TextMessage
+from lepus_agent.skills.usage import record_usage
 from lepus_agent.tools.base import ToolCall, ToolResult
 
 REPLAY_TURNS = 20
@@ -125,16 +126,6 @@ class SessionHistory:
         db.execute(
             "CREATE INDEX IF NOT EXISTS turns_by_session ON turns(session_id, id)"
         )
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS run_events (
-                id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
-                kind TEXT NOT NULL, timestamp REAL NOT NULL, step INTEGER,
-                tool_name TEXT, tool_call_id TEXT, detail TEXT
-            )
-        """)
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS events_by_session ON run_events(session_id, id)"
-        )
         migrate(db)
 
     def load(self) -> list[Message]:
@@ -162,17 +153,29 @@ class SessionHistory:
 
     def record_event(
         self, event: RunEvent, completed_turn: Sequence[Message] | None = None
-    ) -> None:
+    ) -> bool:
+        """Commit a transition, its usage record and any completed turn together."""
         with self.db:
-            if completed_turn is not None:
-                self._insert_turn(completed_turn, event.turn_id)
-            self.db.execute(
+            inserted = self.db.execute(
                 """
-                INSERT INTO run_events(session_id, turn_id, kind, timestamp, step, tool_name, tool_call_id, detail)
-                VALUES (:session_id, :turn_id, :kind, :timestamp, :step, :tool_name, :tool_call_id, :detail)
+                INSERT INTO run_events(session_id,turn_id,kind,timestamp,step,tool_name,
+                                       tool_call_id,detail,skill_id,skill_version,skill_trigger)
+                SELECT :session_id,:turn_id,:kind,:timestamp,:step,:tool_name,
+                       :tool_call_id,:detail,:skill_id,:skill_version,:skill_trigger
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM run_events WHERE turn_id=:turn_id AND kind=:kind
+                    AND (:kind LIKE 'skill.%' OR (step IS :step AND tool_call_id IS :tool_call_id))
+                )
             """,
                 asdict(event),
             )
+            if not inserted.rowcount:
+                return False
+            if completed_turn is not None:
+                self._insert_turn(completed_turn, event.turn_id)
+            if self.workspace is not None:
+                record_usage(self.db, str(self.workspace), event)
+            return True
 
 
 @contextmanager

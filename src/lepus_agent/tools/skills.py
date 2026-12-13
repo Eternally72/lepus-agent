@@ -26,6 +26,8 @@ def skill_view_tool(
         if not isinstance(ref, str) or ref not in offered or choices.selected:
             raise ValueError("只能选择本轮展示的一项技能")
         skill = offered[ref]
+        choices.attempted = skill
+        choices.skip_reason = "candidate_changed"
         snapshot = skill.registry.resolve(skill.snapshot.skill_id)
         if (
             snapshot.version != skill.snapshot.version
@@ -37,6 +39,7 @@ def skill_view_tool(
             skill, [*messages, ToolResult(call_id, receipt)], reserve=0
         ):
             logger.info("选择工具占用超出剩余预算，跳过技能")
+            choices.skip_reason = "budget"
             raise ValueError("剩余上下文预算不足，已跳过技能")
         choices.selected = skill
         return receipt

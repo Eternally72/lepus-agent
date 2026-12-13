@@ -2,11 +2,16 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget, TurnContext
+from lepus_agent.core.context import (
+    DEFAULT_BUDGET,
+    ContextBudget,
+    ContextBudgetExceeded,
+    TurnContext,
+)
 from lepus_agent.core.prompt import DEFAULT_IDENTITY
 from lepus_agent.events import NO_EVENTS, RunEvents
 from lepus_agent.provider.base import Message, ModelProvider, ProviderError, TextMessage
-from lepus_agent.skills.engine import ActiveSkill, SkillChoices
+from lepus_agent.skills.engine import ActiveSkill, SkillChoices, SkillRevoked
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
 from lepus_agent.tools.skills import skill_view_tool
 
@@ -63,17 +68,24 @@ async def run_turn(
     active = skill if isinstance(skill, ActiveSkill) else None
     choices = skill if isinstance(skill, SkillChoices) else None
     selector = None
+    loaded = False
     if active:
+        active.emit(events, "skill.selected", 1)
         if active.reason == "explicit" or context.fits_skill(active, messages):
             context = make_context(registry, active)
         else:
             logger.info("上下文预算不足，跳过自动匹配的技能")
+            active.emit(events, "skill.skipped", 1, detail="budget")
             active = None
-    elif choices and max_steps >= 3:
-        selector = skill_view_tool(choices, context, messages)
-        if selector and policy and not policy.can_request(selector):
+    elif choices:
+        if max_steps >= 3:
+            selector = skill_view_tool(choices, context, messages)
+        if not selector:
+            choices.skipped(events, "step_limit" if max_steps < 3 else "budget")
+        elif policy and not policy.can_request(selector):
+            choices.skipped(events, "permission_denied")
             selector = None
-        if selector:
+        else:
             registry = ToolRegistry([*tools, selector])
             context = make_context(registry)
     if policy is not None:
@@ -82,7 +94,18 @@ async def run_turn(
     for step in range(1, max_steps + 1):
         check_active = active.check_active if active else None
         logger.debug("请求模型，第 %d/%d 步", step, max_steps)
-        outbound = context.prepare(messages)
+        try:
+            outbound = context.prepare(messages)
+            if active and not loaded:
+                active.check_active()
+        except (ContextBudgetExceeded, SkillRevoked) as exc:
+            if active and not loaded:
+                reason = "revoked" if isinstance(exc, SkillRevoked) else "budget"
+                active.emit(events, "skill.skipped", step, detail=reason)
+            raise
+        if active and not loaded:
+            active.emit(events, "skill.loaded", step)
+            loaded = True
         events.emit("model.started", step=step)
         if check_active:
             check_active()
@@ -90,6 +113,15 @@ async def run_turn(
         if check_active:
             check_active()
         messages.append(reply)
+        if (
+            selector
+            and choices
+            and not any(
+                call.name == selector.definition.name for call in reply.tool_calls
+            )
+        ):
+            choices.skipped(events, "not_selected")
+            choices = None
         if not reply.tool_calls:
             if not reply.content:
                 raise ProviderError("模型回复缺少文本或工具调用")
@@ -106,10 +138,15 @@ async def run_turn(
                 check_active=check_active,
             )
         )
-        if selector and choices:
+        if selector:
             # A selection is only available on the first request, even if ignored.
             selector = None
-            active = choices.selected
+            if choices:
+                active = choices.selected
+                if active:
+                    active.emit(events, "skill.selected", step)
+                else:
+                    choices.skipped(events)
             registry = ToolRegistry(tools)
             context = make_context(registry, active)
 

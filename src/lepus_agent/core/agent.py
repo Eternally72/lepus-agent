@@ -41,7 +41,8 @@ async def run_agent(
     with open_session(home, session_id, workspace) as session:
 
         def publish(event: RunEvent, messages: Sequence[Message] | None = None) -> None:
-            session.record_event(event, messages)
+            if not session.record_event(event, messages):
+                return
             if on_event is not None:
                 try:
                     on_event(event)
@@ -63,9 +64,9 @@ async def run_agent(
             if ref or skill_policy.activation == "auto":
                 registry = SkillRegistry(session.db, home, workspace)
                 if ref:
-                    skill = activate(ref, registry, tools, tool_policy)
+                    skill = activate(ref, registry, tools, tool_policy, events=events)
                 else:
-                    skill = suggest(prompt, registry, tools, tool_policy)
+                    skill = suggest(prompt, registry, tools, tool_policy, events=events)
             memory.prepare(prompt)
             result = await run_turn(
                 prompt,

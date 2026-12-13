@@ -26,6 +26,10 @@ class ProviderError(Exception):
     """A model request failed or returned an unusable response."""
 
 
+class ProviderTimeout(ProviderError):
+    """The provider timed out before a response was available."""
+
+
 class ModelProvider(Protocol):
     async def complete(
         self, messages: Sequence[Message], *, tools: Sequence[ToolDefinition] = ()

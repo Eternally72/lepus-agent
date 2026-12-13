@@ -4,6 +4,7 @@ from .frontmatter import SkillFormatError
 from .loader import load_skill, parse_skill
 from .models import SkillDocument, SkillRule, SkillSection
 from .store import ScanIssue, SkillInfo, SkillRegistry
+from .usage import SkillUsage, SkillUsageStore
 from .versions import RuleRevision, SkillVersion
 
 __all__ = [
@@ -15,6 +16,8 @@ __all__ = [
     "SkillRegistry",
     "SkillRule",
     "SkillSection",
+    "SkillUsage",
+    "SkillUsageStore",
     "SkillVersion",
     "load_skill",
     "parse_skill",

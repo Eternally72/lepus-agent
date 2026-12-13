@@ -312,6 +312,38 @@ for hit in search_skills(registry, "请整理项目启动指南"):
 
 `set_local_aliases` 替换这项技能的本地别名列表，传入 `[]` 即可清空。原始 `SKILL.md`、文档别名和版本号保持不变。跨语言匹配依赖已有的词语或别名，词法检索可能漏掉未登记的同义表达。
 
+## 技能使用记录与反馈
+
+已登记并启用技能后，可以用 `uv run lepus --trace --session repo '$project-guide 请阅读 README.md'` 查看本轮事件。每个事件都带有 `turn_id`，方便将模型请求、工具操作和轮次结果对应起来。
+
+| 事件 | 含义 |
+| --- | --- |
+| `skill.selected` | 宿主已选定一个技能版本，仍需检查上下文预算和权限 |
+| `skill.loaded` | 完整正文首次进入本轮准备发送的模型请求，后续请求复用同一版本 |
+| `skill.skipped` | 本次没有加载技能，`detail` 给出原因，例如 `budget`、`disabled`、`no_match` |
+
+技能事件只增加 ID、版本、触发方式及固定原因码。只有能确定具体版本的事件才会形成 `skill_usage` 记录。技能正文、用户输入、工具参数、结果和回答不会复制到使用记录里。成功轮次的会话历史仍按原规则保存。
+
+以下示例读取当前项目最近的技能记录。全局技能的使用记录也按实际运行的项目隔离。
+
+```python
+from pathlib import Path
+
+from lepus_agent.config import profile_home
+from lepus_agent.memory.history import open_session
+from lepus_agent.skills import SkillUsageStore
+
+with open_session(profile_home(), "usage-review") as session:
+    usage = SkillUsageStore(session.db, Path.cwd())
+    for row in usage.list(session_id="repo", limit=10):
+        print(row.turn_id, row.skill_id, row.skill_version, row.trigger)
+        print(row.loaded_step, row.skip_reason, row.tools_succeeded, row.turn_status, row.feedback)
+```
+
+在同一个 `with` 块中可用 `usage.get(turn_id)` 查询某轮。确认实际体验后，可用 `usage.set_feedback(turn_id, "helpful")` 或 `usage.set_feedback(turn_id, "unhelpful")` 评价已加载技能并完成回答的轮次，传入 `None` 可撤销。反馈目前通过 Python 接口维护。
+
+工具成功仅表示对应调用完成，`skill_view` 本身不计入工作工具。即使轮次为 `completed`，没有明确反馈时技能效果仍未知。模型超时、执行失败、取消和未观察到结束事件分别记作 `timeout`、`failed`、`cancelled` 和 `unknown`。
+
 ## 上下文预算
 
 按所选模型设置 `LEPUS_CONTEXT_TOKENS`（默认 32768），以及 `LEPUS_OUTPUT_TOKENS`（默认 2048）。每次模型请求都预留输出空间，并把输出上限通过 `max_completion_tokens` 发给服务。使用要求旧参数名的服务时，设置 `LEPUS_OUTPUT_PARAMETER=max_tokens`。

@@ -280,7 +280,10 @@ class SkillExecutionTests(unittest.IsolatedAsyncioTestCase):
             await self.turn(budget=ContextBudget(6000, 500))
         self.complete.assert_not_awaited()
         self.assertFalse(self.history())
-        self.assertEqual([e.kind for e in self.events], ["turn.started", "turn.failed"])
+        self.assertEqual(
+            [e.kind for e in self.events],
+            ["turn.started", "skill.selected", "skill.skipped", "turn.failed"],
+        )
 
     async def test_long_tool_output_yields_space_to_the_entire_skill(self):
         self.install()

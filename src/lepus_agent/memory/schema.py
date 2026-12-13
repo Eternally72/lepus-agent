@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from lepus_agent.skills.schema import SKILL_ALIASES, SKILL_SCHEMA
+from lepus_agent.skills.schema import SKILL_ALIASES, SKILL_SCHEMA, SKILL_USAGE
 
 _V1 = (
     "ALTER TABLE turns ADD COLUMN turn_id TEXT",
@@ -108,7 +108,7 @@ _V6 = (
     "ALTER TABLE memory_versions ADD COLUMN confirmed_at REAL",
 )
 
-_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5, _V6, SKILL_SCHEMA, SKILL_ALIASES)
+_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5, _V6, SKILL_SCHEMA, SKILL_ALIASES, SKILL_USAGE)
 
 
 def migrate(db: sqlite3.Connection) -> None:
@@ -116,6 +116,17 @@ def migrate(db: sqlite3.Connection) -> None:
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version > len(_MIGRATIONS):
         raise ValueError("资料库版本较新，请先升级 Lepus")
+    # Legacy profiles can predate the event stream, even with existing turns.
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS run_events (
+            id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+            kind TEXT NOT NULL, timestamp REAL NOT NULL, step INTEGER,
+            tool_name TEXT, tool_call_id TEXT, detail TEXT
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS events_by_session ON run_events(session_id, id)"
+    )
     if version < len(_MIGRATIONS):
         with db:
             db.execute("BEGIN IMMEDIATE")

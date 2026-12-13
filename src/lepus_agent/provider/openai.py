@@ -23,6 +23,7 @@ from lepus_agent.provider.base import (
     Message,
     ModelProvider,
     ProviderError,
+    ProviderTimeout,
     TextMessage,
 )
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
@@ -137,7 +138,7 @@ class OpenAIProvider:
                 **self._output_limit,
             )
         except APITimeoutError as exc:
-            raise ProviderError("模型请求超时") from exc
+            raise ProviderTimeout("模型请求超时") from exc
         except APIConnectionError as exc:
             raise ProviderError(
                 "无法连接模型服务，请检查 LEPUS_BASE_URL 和网络"

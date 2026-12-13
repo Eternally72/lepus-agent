@@ -13,6 +13,9 @@ class RunEvent:
     tool_call_id: str | None = None
     detail: str | None = None
     timestamp: float = field(default_factory=time)
+    skill_id: int | None = None
+    skill_version: int | None = None
+    skill_trigger: str | None = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,9 @@ class RunEvents:
         tool_name: str | None = None,
         tool_call_id: str | None = None,
         detail: str | None = None,
+        skill_id: int | None = None,
+        skill_version: int | None = None,
+        skill_trigger: str | None = None,
     ) -> None:
         if self.sink is not None:
             self.sink(
@@ -40,6 +46,9 @@ class RunEvents:
                     tool_name,
                     tool_call_id,
                     detail,
+                    skill_id=skill_id,
+                    skill_version=skill_version,
+                    skill_trigger=skill_trigger,
                 )
             )
 
