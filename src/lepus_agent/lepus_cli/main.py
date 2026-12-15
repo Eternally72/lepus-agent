@@ -11,8 +11,9 @@ from rich.console import Console
 from lepus_agent.cli import ask
 from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
+from lepus_agent.lepus_cli import skills
 from lepus_agent.memory.profiles import describe_profiles
-from lepus_agent.skills import SkillPreview
+from lepus_agent.skills.commands import parse_slash
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -41,9 +42,15 @@ HELP = """ /new [名称]      开始新会话
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
  /skills         查看已启用技能，输入 $名称 任务 点名使用
+ /skills list [关键词]  搜索全部已登记技能，含未启用项
+ /skill 名称 [--version 版本号]   查看快照和来源
+ /skill history 名称    查看版本历史
+ /skill diff 名称 旧版 [新版]    比较快照
+ /skill rollback 范围/名称 旧版 --version 当前版本    恢复为停用的新版本
+ /skills scan    登记托管目录的手动改动
  /skills preview 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills install 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
- /skills disable 范围/名称 版本号   停用指定版本，全局技能影响所有项目
+ /skills enable|disable 范围/名称 版本号   启停指定版本，全局技能影响所有项目
  /help           显示命令
  /exit           退出"""
 
@@ -65,14 +72,6 @@ async def _confirm(call: ToolCall) -> bool:
     return sys.stdin.readline().strip().casefold() in {"y", "yes", "是"}
 
 
-async def _review_install(preview: SkillPreview) -> bool:
-    print(preview.describe(), file=sys.stderr)
-    if preview.script_dependent or not (sys.stdin.isatty() and sys.stderr.isatty()):
-        return False
-    print("安装以上文本并保持新技能停用？ [y/N] ", file=sys.stderr, end="", flush=True)
-    return sys.stdin.readline().strip().casefold() in {"y", "yes", "是"}
-
-
 def _trace(event: RunEvent) -> None:
     print(json.dumps(asdict(event)), file=sys.stderr, flush=True)
 
@@ -87,38 +86,22 @@ def _progress(event: RunEvent) -> None:
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 
 
-def _skills(chat: Conversation, arguments: str) -> None:
-    match arguments.split():
-        case ["preview", *_]:
-            source = arguments.removeprefix("preview").strip()
-            preview = asyncio.run(chat.preview(source))
-            print(preview.describe())
-        case ["install", *_]:
-            # A one-shot command is also usable by scripts. Piped mutations are
-            # rejected in _command, and the installer never enables a new skill.
-            review = _review_install if sys.stdin.isatty() else None
-            source = arguments.removeprefix("install").strip()
-            print(asyncio.run(chat.install(source, review=review)))
-        case []:
-            mode = chat.skill_mode
-            print(f"技能模式 · {mode}")
-            entries = chat.skill_entries(_confirm)
-            if not entries:
-                print("暂无已启用的技能")
-                return
-            for entry in entries:
-                print(entry.label)
-            if mode == "off":
-                print("本次已关闭技能，$名称 会作为普通文本发送")
-            else:
-                print("输入 $范围/名称 任务 即可使用")
-            print("停用请用 /skills disable 范围/名称 版本号（全局技能影响所有项目）")
-        case ["disable", ref, version] if version.removeprefix("v").isdecimal():
-            print(chat.disable_skill(ref, int(version.removeprefix("v"))))
-        case _:
-            raise ValueError(
-                "请使用 /skills、/skills preview 来源、/skills install 来源 或 /skills disable project/名称 1"
-            )
+def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None:
+    if line.strip() != "/skills":
+        skills.run(parse_slash(line), chat.home, interactive=interactive)
+        return
+    mode = chat.skill_mode
+    print(f"技能模式 · {mode}")
+    entries = chat.skill_entries(_confirm)
+    for entry in entries:
+        print(entry.label)
+    if not entries:
+        print("暂无已启用的技能")
+    elif mode == "off":
+        print("本次已关闭技能，$名称 会作为普通文本发送")
+    else:
+        print("输入 $范围/名称 任务 即可使用")
+    print("/skills list 查看全部 · /skill 名称 查看原文 · /help 查看管理命令")
 
 
 def _command(chat: Conversation, line: str) -> None:
@@ -148,12 +131,8 @@ def _command(chat: Conversation, line: str) -> None:
             print("本会话暂无已完成的对话")
     elif command == "/tools":
         print(chat.tool_details())
-    elif command == "/skills":
-        if name and name.split(maxsplit=1)[0] != "preview" and not sys.stdin.isatty():
-            raise ValueError(
-                "安装或停用技能请在交互终端输入，或用 lepus '/skills ...' 单次执行"
-            )
-        _skills(chat, name)
+    elif command in {"/skill", "/skills"}:
+        _skills(chat, line, interactive=True)
     elif command == "/summary":
         print(chat.summary())
     elif command == "/topics":
@@ -213,7 +192,10 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 continue
             answer = asyncio.run(
                 chat.send(
-                    line, _confirm, _trace if trace else _progress, _review_install
+                    line,
+                    _confirm,
+                    _trace if trace else _progress,
+                    skills.review_install,
                 )
             )
             if tty and console.is_terminal:
@@ -238,13 +220,16 @@ def main() -> int:
     logging.basicConfig(format="%(name)s: %(message)s")
     try:
         overrides = dict(args.tool_permission)
-        if args.prompt is None or args.prompt.split(maxsplit=1)[0] == "/skills":
+        if args.prompt is None or args.prompt.split(maxsplit=1)[0] in {
+            "/skill",
+            "/skills",
+        }:
             chat = Conversation(
                 args.session, overrides, memory_options(args), args.skills
             )
             if args.prompt is None:
                 return _interactive(chat, args.trace)
-            _skills(chat, args.prompt.strip().removeprefix("/skills").strip())
+            _skills(chat, args.prompt)
             return 0
         settings = Settings.load(
             memory_options=memory_options(args), skill_activation=args.skills
@@ -256,7 +241,7 @@ def main() -> int:
                 args.prompt,
                 settings,
                 session_id=session_id,
-                policy=ToolPolicy(overrides, _confirm, _review_install),
+                policy=ToolPolicy(overrides, _confirm, skills.review_install),
                 on_event=_trace
                 if args.trace
                 else (_progress if settings.memory.write == "review" else None),

@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import shlex
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -33,16 +32,10 @@ from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
-from lepus_agent.skills import (
-    InstallRequest,
-    ReviewInstall,
-    SkillInfo,
-    SkillPreview,
-    SkillRegistry,
-    install_skill,
-    preview_skill,
-)
+from lepus_agent.skills import ReviewInstall, SkillInfo
+from lepus_agent.skills.commands import open_registry
 from lepus_agent.skills.engine import activate
+from lepus_agent.skills.management import label
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
@@ -140,10 +133,7 @@ class SkillEntry:
 
     @property
     def label(self) -> str:
-        text = f"不可用 · {self.problem}" if self.problem else self.item.description
-        # Descriptions and tool names come from user-editable YAML.
-        summary = "".join(c if c.isprintable() else " " for c in text)
-        return f"${self.item.ref}  v{self.item.version}  ·  {' '.join(summary.split())[:120]}"
+        return label(self.item, self.problem)
 
 
 class Conversation:
@@ -208,21 +198,26 @@ class Conversation:
         return skill_policy(environment(), self.skill_activation).activation
 
     def skill_entries(
-        self, confirm: Callable[[ToolCall], Awaitable[bool]]
+        self,
+        confirm: Callable[[ToolCall], Awaitable[bool]],
+        *,
+        include_disabled: bool = False,
     ) -> list[SkillEntry]:
-        """Inspect only enabled skills, using the same grants as an explicit turn."""
+        """Check enabled skills, using the same grants as an explicit turn."""
         workspace = Path.cwd()
-        with open_session(self.home, "__local_skills__") as session:
-            registry = SkillRegistry(session.db, self.home, workspace)
+        with open_registry(self.home) as registry:
             memory = MemoryEngine(
-                session.db, self.home, workspace, uuid4().hex, self._memory_policy()
+                registry.db, self.home, workspace, uuid4().hex, self._memory_policy()
             )
             tools = build_tools(
                 memory=memory.notes, workspace=workspace, home=self.home, engine=memory
             )
             policy = ToolPolicy(self.overrides, confirm).for_memory(memory.policy)
             entries = []
-            for item in registry.list():
+            for item in registry.list(include_disabled=include_disabled):
+                if not item.enabled:
+                    entries.append(SkillEntry(item))
+                    continue
                 try:
                     active = activate(item.ref, registry, tools, policy)
                     if active.snapshot.version != item.version:
@@ -232,47 +227,6 @@ class Conversation:
                 else:
                     entries.append(SkillEntry(item))
             return entries
-
-    def disable_skill(self, ref: str, version: int) -> str:
-        if "/" not in ref:
-            raise ValueError("请指定 project/名称 或 global/名称")
-        with open_session(self.home, "__local_skills__") as session:
-            registry = SkillRegistry(session.db, self.home, Path.cwd())
-            item = registry.set_enabled(ref, False, version=version)
-        return f"已停用 {item.ref} v{item.version}"
-
-    @staticmethod
-    def _install_request(arguments: str) -> InstallRequest:
-        parser = argparse.ArgumentParser(
-            prog="/skills install",
-            add_help=False,
-            exit_on_error=False,
-            allow_abbrev=False,
-        )
-        parser.add_argument("source")
-        parser.add_argument("--scope", choices=("project", "global"), default="project")
-        parser.add_argument("--ref")
-        parser.add_argument("--subdir")
-        try:
-            args = parser.parse_args(shlex.split(arguments))
-        except (argparse.ArgumentError, ValueError) as exc:
-            raise ValueError(
-                "用法 /skills preview|install 来源 [--ref 版本] [--subdir 目录] [--scope project|global]"
-            ) from exc
-        return InstallRequest(**vars(args))
-
-    async def preview(self, arguments: str) -> SkillPreview:
-        return await preview_skill(
-            self._install_request(arguments), workspace=Path.cwd(), home=self.home
-        )
-
-    async def install(
-        self, arguments: str, *, review: ReviewInstall | None = None
-    ) -> str:
-        request = self._install_request(arguments)
-        with open_session(self.home, "__local_install__") as session:
-            registry = SkillRegistry(session.db, self.home, Path.cwd())
-            return (await install_skill(registry, request, review=review)).describe()
 
     @contextmanager
     def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:

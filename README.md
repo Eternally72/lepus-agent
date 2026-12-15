@@ -10,7 +10,7 @@ An open-source personal AI agent powered by a custom-built agent harness, design
 | CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
 | TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
 
-两个界面均可在未配置模型时浏览本地会话、[预览技能包](#预览技能包)、[导入文本技能](#导入文本技能)、[查看和停用技能](#查看和停用技能)。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
+两个界面均可在未配置模型时浏览本地会话、[预览技能包](#预览技能包)、[导入文本技能](#导入文本技能)、[管理技能版本](#管理技能版本)。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
 
 ### CLI
 
@@ -35,7 +35,7 @@ uv run lepus "用一句话介绍一下月球。"
 | `Ctrl+S` | 打开会话列表，方向键选择，回车继续 |
 | `Ctrl+N` | 新建会话 |
 | `Ctrl+T` | 查看工具参数、执行状态和结果 |
-| `Ctrl+K` | 查看技能，方向键选择，回车填入草稿，`D` 请求停用 |
+| `Ctrl+K` | 打开技能库，`/` 搜索，`V` 预览，`H` 查看历史，`E` 启用，`D` 停用 |
 | `Ctrl+R` | 打开记忆面板。按 `1` 审核候选，`2` 查看主题，`3` 查看会话摘要，`4` 查看领域，`5` 审核画像，`6` 查看待复核记忆 |
 | `Y` / `N` | 在工具审批窗口允许一次 / 拒绝 |
 | `Esc` | 关闭弹窗、拒绝待审批的工具，或在等待模型时中断本轮 |
@@ -270,7 +270,7 @@ with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as ses
 
 实际使用时将同一个 `profile_home()` 目录传给 `open_session` 和 `SkillRegistry`。把可信文本放在 `registry.project_dir / "<name>" / "SKILL.md"`，跨项目共用的文件放在 `registry.global_dir` 下的同名结构中。手动修改后调用 `scan()`。新发现的技能与新版本默认停用，确认版本后才进入索引。用 `snapshot(ref, version=1)` 可查看旧版。
 
-项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。全局启停始终需要写全 `global/<name>`。目前通过 Python 接口启用技能。
+项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。用[独立命令或终端面板](#管理技能版本)即可完成启停和版本管理。
 
 ## 预览技能包
 
@@ -302,7 +302,7 @@ with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as ses
 
 **新安装的技能默认停用。** 交互式 CLI 和 TUI 会先展示本次检查结果。按 `Y` 安装所见版本，按 `N` 取消，CLI 直接回车或 TUI 按 `Esc` 也会取消。非交互环境下，直接通过命令行参数指定的单次安装仍可导入停用的文本，管道输入不能修改技能库。
 
-安装后不会自动进入 `/skills` 列表、检索索引或模型提示。确认原文和所需工具后，按[本地注册示例](#skills-本地注册)在实际资料库中用 `registry.set_enabled("project/project-guide", True, version=1)` 启用，范围、名称和版本以安装回执为准。
+安装后不会自动进入 `/skills` 列表、检索索引或模型提示。用 `uv run lepus-skill show project/project-guide` 查看完整快照。确认原文和所需工具后，用 `uv run lepus-skill enable project/project-guide 1` 启用，范围、名称和版本以安装回执为准。
 
 - 本地来源使用当前工作区内的相对路径。支持目录、名为 `SKILL.md` 的单份文件和 ZIP。路径有空格时用双引号。ZIP 中有多份技能时，用 `--subdir` 指向所需文件的父目录。
 - GitHub 仅支持公开仓库。可传入分支、标签或完整提交 SHA，省略 `--ref` 时取 `HEAD`。Lepus 记录实际下载的提交 SHA，`--subdir` 从仓库根目录算起。需要复现时请使用回执中的 SHA。
@@ -311,18 +311,52 @@ with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as ses
 
 也可以在交互终端告诉 Agent “请安装 `tests/fixtures/skills/project-guide` 里的技能”。识别为安装请求后，模型本轮仅可调用 `skill_install`。先确认是否允许读取或下载，再看本地预览决定是否写入技能库。模型只收到操作结果，预览内容不会随工具回执发送。即使配置 `skill_install=allow` 也需确认。拒绝、缺少审批入口、`--skills off` 或 `skill_install=deny` 都会阻止模型安装。
 
+## 管理技能版本
+
+在项目根目录运行 `uv run lepus-skill --help`。管理本地文件无需模型凭据，不调用模型，也不写入对话历史。以下示例使用自带的测试技能，假设首次安装得到 v1。
+
+```bash
+uv run lepus-skill preview tests/fixtures/skills/project-guide
+uv run lepus-skill install tests/fixtures/skills/project-guide
+uv run lepus-skill list
+uv run lepus-skill list guide
+uv run lepus-skill show project/project-guide
+uv run lepus-skill enable project/project-guide 1
+uv run lepus-skill disable project/project-guide 1
+```
+
+- `list` 包含未启用项。可按范围、名称、别名、简介、分类或来源类型搜索。多个关键词用引号括起。
+- `show` 查看已登记的快照、来源和 SHA-256。重复安装不会替换最初的来源记录。展示全局技能时，其他项目的本地来源路径会隐藏。
+- `scan` 列出项目和全局托管目录，同时登记其中的新文件与手动修改。请先保存改动再扫描。源包和已安装副本相互独立，扫描只处理托管目录和随附库。新版本默认停用。查看列表与快照不会触发扫描。
+- 启停和回滚需要写全范围和当前版本，版本可写成 `1` 或 `v1`。修改 `global/名称` 影响同一资料库内的所有项目。随附技能只读，允许启停。
+
+如果手动修改了托管副本 `project-guide/SKILL.md`，扫描后得到 v2，可以先比较再决定是否恢复。
+
+```bash
+uv run lepus-skill scan
+uv run lepus-skill history project/project-guide
+uv run lepus-skill show project/project-guide --version 1
+uv run lepus-skill diff project/project-guide 1 2
+uv run lepus-skill rollback project/project-guide 1 --version 2
+```
+
+`diff` 省略第二个版本时与当前版比较。最后一条命令将 v1 恢复为**停用的 v3**，保留 v1、v2、原始来源和本地别名。重新核对后可用 `uv run lepus-skill enable project/project-guide 3` 启用。当前版本不符、文件存在未登记改动或快照校验失败时，回滚会拒绝覆盖。
+
 ## 查看和停用技能
 
-在任一终端输入 `/skills`，或直接运行 `./start_cli.sh '/skills'`。列表显示当前项目和全局库中已启用的技能、版本和简介。文件已变化或所需工具不可用时会标出原因。列表只检查已登记项，不扫描新文件、不调用模型，也不产生对话轮次。
+在 CLI 或 TUI 输入 `/skills`，或运行 `./start_cli.sh '/skills'` 查看已启用的技能。文件已变化或所需工具不可用时会标出原因。用 `/skills list [关键词]` 查看全部登记项。用 `/skill project/project-guide` 查看快照，`/skill history project/project-guide` 查看历史，`/skill diff project/project-guide 1` 对比 v1 与当前版。
 
-| 目的 | 操作 |
+CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例如 `/skills enable project/project-guide 1`。管道输入只能执行只读操作。TUI 在输入框中支持预览包、安装和只读查询，启停与回滚通过面板确认，扫描使用独立命令。
+
+| TUI 操作 | 快捷键 |
 | --- | --- |
-| 在 TUI 选用 | 按 `Ctrl+K`，用方向键选择，按 `Enter` 填入带范围的技能名。保留多行草稿，已有点名前缀会被替换。再按一次 `Enter` 发送 |
-| 本次启动关闭全部技能 | `./start_cli.sh --skills off` 或 `./start_tui.sh --skills off`。也可指定 `explicit` 或 `auto`，仅覆盖本进程的 `LEPUS_SKILL_ACTIVATION` |
-| 在 CLI 持久停用一项 | 例如列表显示 `$project/project-guide  v1`，在交互终端输入 `/skills disable project/project-guide 1`，或运行 `./start_cli.sh '/skills disable project/project-guide 1'`。管道输入不能停用技能 |
-| 在 TUI 持久停用一项 | 在列表选中后按 `D`，核对范围与版本，按 `Y` 确认或 `N` 取消 |
+| 搜索全部技能 | `Ctrl+K` 打开，按 `/` 输入关键词，按 `Enter` 返回结果列表 |
+| 查看来源和完整快照 | 方向键选择，按 `V` 预览，按 `Esc` 返回 |
+| 比较或恢复历史版本 | 按 `H`，选择旧版本，按 `Enter` 预览，`F` 比较，`R` 查看将要写入的差异 |
+| 启用或停用 | 在技能列表按 `E` 启用或 `D` 停用。启停和回滚都要核对范围与版本，按 `Y` 确认或 `N` 取消 |
+| 选用已启用项 | 列表中按 `Enter` 填入带范围的技能名，保留多行草稿，替换已有点名前缀。再按一次 `Enter` 发送 |
 
-停用 `global/名称` 影响同一资料库内的所有项目。版本已变化时操作会被拒绝，请重新打开列表核对。停用保留原文件、快照与使用记录。恢复前先检查当前版本，再用 `registry.set_enabled(ref, True, version=...)` 启用。
+本次启动关闭全部技能可用 `./start_cli.sh --skills off` 或 `./start_tui.sh --skills off`。也可指定 `explicit` 或 `auto`，仅覆盖本进程的 `LEPUS_SKILL_ACTIVATION`。停用保留原文件、快照和使用记录。
 
 ## 在对话中点名使用技能
 

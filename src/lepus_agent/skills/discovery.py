@@ -1,14 +1,17 @@
 """Only the package and the two explicitly managed profile directories are scanned."""
 
 import os
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from uuid import NAMESPACE_URL, uuid5
 
 from lepus_agent.workspace import open_regular_file
 
 from .frontmatter import SkillFormatError, validate_name
 from .loader import read_source
+from .models import text_hash
 
 PACKAGE = Path(__file__).resolve().parent
 
@@ -52,6 +55,28 @@ class SkillDirectory:
             if not self.allow_hardlinks and os.fstat(stream.fileno()).st_nlink != 1:
                 raise SkillFormatError("技能文件不能使用硬链接")
             return read_source(stream)
+
+    def replace(self, name: str, source: str, *, expected: str) -> None:
+        """Publish a checked snapshot without editing the existing inode in place."""
+        validate_name(name)
+        path = self.path / name / "SKILL.md"
+        if self.allow_hardlinks or path.resolve() != path:
+            raise SkillFormatError("不能写入随附技能或链接")
+        mode = path.stat().st_mode & 0o777
+        with ExitStack() as cleanup:
+            with NamedTemporaryFile(
+                dir=path.parent, prefix=".rollback-", delete=False
+            ) as f:
+                pending = Path(f.name)
+                cleanup.callback(pending.unlink, missing_ok=True)
+                f.write(source.encode("utf-8"))
+                f.flush()
+                os.fsync(f.fileno())
+            pending.chmod(mode)
+            if text_hash(self.read(name)) != expected:
+                raise SkillFormatError("技能文件已变化，请重新扫描并确认版本")
+            os.replace(pending, path)
+            cleanup.pop_all()
 
 
 def directories(home: Path, workspace: str) -> dict[str, SkillDirectory]:

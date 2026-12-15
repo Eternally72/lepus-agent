@@ -17,6 +17,7 @@ dependencies = [
 lepus = "lepus_agent.cli:main"
 lepus-tui = "lepus_agent.lepus_tui.main:main"
 lepus-memory = "lepus_agent.lepus_cli.memory:main"
+lepus-skill = "lepus_agent.lepus_cli.skills:main"
 
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12.0"]

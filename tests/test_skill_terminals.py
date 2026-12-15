@@ -7,8 +7,14 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 from lepus_agent.cli import main
+from lepus_agent.lepus_cli.skills import main as skill_main
 from lepus_agent.lepus_tui.app import LepusApp
-from lepus_agent.lepus_tui.dialogs import Approval, SkillPanel, SkillReview
+from lepus_agent.lepus_tui.dialogs import (
+    Approval,
+    SkillDetails,
+    SkillPanel,
+    SkillReview,
+)
 from lepus_agent.lepus_tui.main import main as tui_main
 from lepus_agent.memory.history import list_sessions, open_session, read_history
 from lepus_agent.provider.base import AssistantMessage, TextMessage
@@ -87,6 +93,130 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.registry.get("project/project-guide").enabled)
         self.assertNotIn("global/project-guide", self.cli("/skills"))
         self.assertEqual(list_sessions(self.home), [])
+        self.connect.assert_not_called()
+
+    def test_local_manager_and_slash_commands_share_versions_without_credentials(self):
+        os.environ.clear()
+        ref = "project/project-guide"
+        folder = Path("guide source")
+        folder.mkdir()
+        (folder / "SKILL.md").write_text(GUIDE.source)
+
+        def manager(*args, code=0):
+            with (
+                patch("sys.argv", ["lepus-skill", *args]),
+                patch("sys.stdin", io.StringIO()),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(skill_main(), code, err.getvalue())
+            return out.getvalue()
+
+        self.assertIn(GUIDE.content_hash, manager("preview", str(folder)))
+        self.assertIn("未启用", manager("install", str(folder)))
+        self.assertIn("保留原版本", self.cli('/skill install "guide source/SKILL.md"'))
+        self.assertIn(ref, self.cli("/skills list imported"))
+        self.assertIn("暂无", manager("list", "unrelated"))
+        self.assertIn("directory · guide source", manager("show", ref))
+        self.assertIn(GUIDE.source, self.cli("/skill project-guide"))
+        self.assertNotIn(ref, self.cli("/skills"))
+        manager("enable", GUIDE.name, "1", code=1)
+        self.cli(stdin=f"/skill enable {ref} 1\n/exit\n")
+        self.assertFalse(self.registry.get(ref).enabled)
+        self.assertIn("已启用", manager("enable", ref, "v1"))
+        self.assertIn("已停用", manager("disable", ref, "1"))
+        path = self.registry.project_dir / GUIDE.name / "SKILL.md"
+        path.write_text(GUIDE.source + "\n新增约束")
+        self.assertNotIn("新增约束", manager("show", ref))
+        manager("enable", ref, "1", code=1)
+        self.cli(stdin="/skills scan\n/exit\n")
+        self.assertEqual(self.registry.get(ref).version, 1)
+        self.assertIn("0 个问题", manager("scan"))
+        self.assertIn("v2 当前", self.cli(f"/skill history {ref}"))
+        self.assertIn("+新增约束", manager("diff", ref, "1"))
+        self.assertIn("-新增约束", self.cli(f"/skill diff {ref} 2 1"))
+        self.assertNotIn("新增约束", self.cli(f"/skill {ref} --version v1"))
+        self.cli(f"/skill rollback {ref} 1", code=1)
+        self.cli(f"/skill rollback {ref} 1 --version v1", code=1)
+        self.cli(stdin=f"/skill rollback {ref} 1 --version v2\n/exit\n")
+        self.assertEqual(self.registry.get(ref).version, 2)
+        self.assertIn("v3（未启用）", manager("rollback", ref, "1", "--version", "2"))
+        self.assertIn("rollback:v1", manager("history", ref))
+        self.assertIn("directory · guide source", manager("show", ref))
+        self.assertEqual(path.read_text(), GUIDE.source)
+        self.assertIn("已启用", self.cli(f"/skills enable {ref} 3"))
+        self.assertEqual(self.registry.resolve(ref).version, 3)
+        self.assertEqual(list_sessions(self.home), [])
+        self.connect.assert_not_called()
+
+    async def test_tui_search_preview_history_diff_and_rollback_preserve_draft(self):
+        os.environ.clear()
+        self.install("global")
+        path = self.install()
+        self.install(source=GUIDE.source + "\n新增约束")
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test(size=(50, 18)) as pilot:
+            app.editor.load_text(TASK)
+            await pilot.press("ctrl+k", "slash", *"project/", "enter")
+            self.assertEqual(
+                [e.item.ref for e in app.screen.entries], ["project/project-guide"]
+            )
+            await pilot.press("v", "y")
+            self.assertIsInstance(app.screen, SkillDetails)
+            self.assertIn("来源   user", app.screen.text)
+            self.assertIn("新增约束", app.screen.text)
+            await pilot.press("escape", "h", "down", "enter")
+            self.assertNotIn("新增约束", app.screen.text)
+            await pilot.press("escape", "f")
+            self.assertIn("+新增约束", app.screen.text)
+            await pilot.press("escape", "r")
+            self.assertIn("-新增约束", app.screen.text)
+            self.assertIn("当前项目", app.screen.question)
+            self.assertEqual(self.registry.get("project/project-guide").version, 2)
+            await pilot.press("y")
+            item = self.registry.get("project/project-guide")
+            self.assertEqual((item.version, item.enabled), (3, False))
+            self.assertEqual(path.read_text(), GUIDE.source)
+            self.assertEqual(app.editor.text, TASK)
+            await pilot.press("ctrl+k", "down", "enter")
+            self.assertIsInstance(app.screen, SkillPanel)
+            await pilot.press("e")
+            self.assertIn(GUIDE.content_hash, app.screen.text)
+            await pilot.press("y")
+            self.assertEqual(self.registry.resolve(item.ref).version, 3)
+            self.assertEqual(self.registry.resolve("global/project-guide").version, 1)
+            self.assertEqual(app.editor.text, TASK)
+            self.assertEqual(app.chat.history, [])
+        self.connect.assert_not_called()
+
+    async def test_tui_slash_views_and_late_edit_do_not_reach_the_model(self):
+        os.environ.clear()
+        self.install()
+        path = self.install(source=GUIDE.source + "\n新版")
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            for prompt, expected in (
+                ("/skill project-guide", GUIDE.body),
+                ("/skill history project-guide", "v2 当前"),
+                ("/skill diff project-guide 1", "+新版"),
+            ):
+                app.editor.load_text(prompt)
+                await pilot.press("enter")
+                self.assertIsInstance(app.screen, SkillDetails)
+                self.assertIn(expected, app.screen.text)
+                await pilot.press("escape")
+                await pilot.pause()
+            app.editor.load_text("/skill diff project-guide bad")
+            await pilot.press("enter")
+            self.assertIsNone(app.turn)
+            app.editor.load_text("/skills list project-guide")
+            await pilot.press("enter", "h", "down", "r")
+            path.write_text(GUIDE.source + "\n临时编辑")
+            await pilot.press("y")
+            self.assertIn("临时编辑", path.read_text())
+            self.assertEqual(self.registry.get(GUIDE.name).version, 2)
+            self.assertEqual(app.chat.history, [])
+            self.assertEqual(list_sessions(self.home), [])
         self.connect.assert_not_called()
 
     def test_cli_install_accepts_quoted_paths_but_not_piped_mutations(self):
@@ -348,7 +478,8 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+k", "d", "y")
             self.assertFalse(self.registry.get(GUIDE.name).enabled)
             await pilot.press("ctrl+k")
-            self.assertEqual(app.screen.entries, [])
+            self.assertEqual(len(app.screen.entries), 1)
+            self.assertFalse(app.screen.entries[0].item.enabled)
             await pilot.press("escape")
             self.assertEqual(app.editor.text, "")
         self.connect.assert_not_called()

@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 from typing import ClassVar
 
@@ -11,6 +12,7 @@ from textual.worker import Worker, WorkerState
 
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
+from lepus_agent.skills.commands import READ_ONLY, execute, parse_slash
 from lepus_agent.skills.engine import split_selector
 from lepus_agent.terminal import (
     TURN_ERRORS,
@@ -24,6 +26,7 @@ from .dialogs import (
     Approval,
     MemoryPanel,
     Sessions,
+    SkillDetails,
     SkillPanel,
     SkillReview,
     ToolDetails,
@@ -146,43 +149,44 @@ class LepusApp(App[None]):
         prompt = self.editor.text.strip()
         if not prompt or self.turn is not None:
             return
-        parts = prompt.split(maxsplit=2)
-        inspecting = (
-            parts[0] == "/skills"
-            and len(parts) > 1
-            and parts[1] in {"install", "preview"}
-        )
-        if parts[0] == "/skills" and not inspecting:
-            if prompt == "/skills":
-                self.editor.load_text("")
-                self.action_skills()
-            else:
-                self.status.update("按 Ctrl+K 查看技能，或输入 /skills preview 来源")
-            return
-        self.editor.load_text("")
-        self.send_button.label = "中断"
+        inspecting = prompt.split(maxsplit=1)[0] in {"/skill", "/skills"}
         if inspecting:
-            self.status.update("正在检查技能包…")
-            task = self._inspect_skill(
-                prompt, parts[1], parts[2] if len(parts) == 3 else ""
-            )
+            try:
+                args = parse_slash(prompt)
+            except ValueError as exc:
+                self.status.update(str(exc))
+                return
+            if args.action == "list":
+                self.editor.load_text("")
+                self.action_skills(args.query, include_disabled=prompt != "/skills")
+                return
+            if args.action not in READ_ONLY and args.action != "install":
+                self.status.update(
+                    "按 Ctrl+K 管理技能，扫描托管目录请运行 lepus-skill scan"
+                )
+                return
+            self.status.update("正在查看技能…")
+            task = self._inspect_skill(prompt, args)
         else:
             self.status.update("正在准备对话…")
             task = self._respond(prompt)
+        self.editor.load_text("")
+        self.send_button.label = "中断"
         self.turn = self.run_worker(task, name="skills" if inspecting else "agent")
         self.refresh_bindings()
 
     async def _review_install(self, preview: SkillPreview) -> bool:
         return bool(await self.push_screen_wait(SkillReview(preview, installing=True)))
 
-    async def _inspect_skill(self, prompt: str, action: str, arguments: str) -> None:
+    async def _inspect_skill(self, prompt: str, args: argparse.Namespace) -> None:
         try:
-            if action == "preview":
-                await self.push_screen_wait(
-                    SkillReview(await self.chat.preview(arguments))
-                )
+            result = await execute(self.chat.home, args, review=self._review_install)
+            if isinstance(result, SkillPreview):
+                await self.push_screen_wait(SkillReview(result))
                 return
-            result = await self.chat.install(arguments, review=self._review_install)
+            if args.action != "install":
+                await self.push_screen_wait(SkillDetails(args.ref, result))
+                return
         except InstallDeclined:
             return
         except TURN_ERRORS as exc:
@@ -279,10 +283,12 @@ class LepusApp(App[None]):
     def action_memory(self) -> None:
         self.push_screen(MemoryPanel(self.chat))
 
-    def action_skills(self) -> None:
+    def action_skills(self, query: str = "", *, include_disabled: bool = True) -> None:
         try:
-            entries = self.chat.skill_entries(self._confirm)
-            self.push_screen(SkillPanel(self.chat, entries), self._choose_skill)
+            entries = self.chat.skill_entries(
+                self._confirm, include_disabled=include_disabled
+            )
+            self.push_screen(SkillPanel(self.chat, entries, query), self._choose_skill)
         except TURN_ERRORS as exc:
             self.status.update(str(exc))
 

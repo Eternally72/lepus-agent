@@ -3,10 +3,11 @@ from typing import ClassVar
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, OptionList, Static
+from textual.widgets import Button, Input, OptionList, Static
 
 from lepus_agent.memory.history import SessionSummary
-from lepus_agent.skills import SkillPreview
+from lepus_agent.skills import SkillPreview, management
+from lepus_agent.skills.commands import open_registry
 from lepus_agent.terminal import TURN_ERRORS, Conversation, SkillEntry, tool_arguments
 from lepus_agent.tools import ToolCall
 
@@ -38,68 +39,194 @@ class Sessions(ModalScreen[str | None]):
         self.dismiss(self.sessions[event.option_index].session_id)
 
 
-class SkillPanel(ModalScreen[str | None]):
+class SkillDetails(ModalScreen[bool]):
+    """Local snapshot or diff. Y only has an effect on a named operation."""
+
     BINDINGS: ClassVar = [
-        ("escape,n", "dismiss", "返回"),
-        ("d", "disable", "停用"),
-        ("y", "confirm", "确认停用"),
+        ("escape,n", "dismiss(False)", "返回"),
+        ("y", "confirm", "确认"),
     ]
 
-    def __init__(self, chat: Conversation, entries: list[SkillEntry]):
+    def __init__(self, title: str, text: str, question: str = ""):
+        super().__init__()
+        self.heading, self.text, self.question = title, text, question
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="panel"):
+            yield Static(self.heading, markup=False, classes="title")
+            with VerticalScroll():
+                yield Static(self.text, markup=False)
+            hint = (
+                f"{self.question}  Y 确认   N 取消"
+                if self.question
+                else "↑ ↓ 滚动    Esc 返回"
+            )
+            yield Static(hint, markup=False, classes="hint")
+
+    def on_mount(self) -> None:
+        self.query_one(VerticalScroll).focus()
+
+    def action_confirm(self) -> None:
+        if self.question:
+            self.dismiss(True)
+
+
+class SkillPanel(ModalScreen[str | None]):
+    BINDINGS: ClassVar = [
+        ("escape", "back", "返回"),
+        ("slash", "search", "搜索"),
+        ("h", "inspect('history')", "历史"),
+        ("v", "inspect('show')", "预览"),
+        ("f", "inspect('diff')", "差异"),
+        ("r", "inspect('rollback')", "回滚"),
+        ("e", "inspect('enable')", "启用"),
+        ("d", "inspect('disable')", "停用"),
+    ]
+
+    def __init__(self, chat: Conversation, entries: list[SkillEntry], query: str = ""):
         super().__init__()
         self.chat = chat
-        self.entries = entries
         self.mode = chat.skill_mode
-        self.pending: SkillEntry | None = None
+        self.items = entries
+        self.entries: list[SkillEntry] = []
+        self.selected: SkillEntry | None = None
+        self.versions: list[int] = []
+        self.heading = Static(markup=False, classes="title")
+        self.search = Input(
+            query, placeholder="/ 搜索名称、别名、分类或来源", id="skill-search"
+        )
+        self.options = OptionList(markup=False)
         self.hint = Static(markup=False, classes="hint")
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
-            yield Static(f"已启用技能 · {self.mode}", classes="title")
-            if self.entries:
-                yield OptionList(*(e.label for e in self.entries), markup=False)
-                choose = "本次已关闭技能" if self.mode == "off" else "Enter 填入"
-                self.hint.update(f"↑ ↓ 选择   {choose}   D 停用   Esc 返回")
-            else:
-                yield Static(
-                    "暂无已启用的技能\n输入 /skills install 来源 可导入文本技能",
-                    classes="empty",
-                )
-                self.hint.update("Esc 返回")
+            yield self.heading
+            yield self.search
+            yield self.options
             yield self.hint
 
+    def on_mount(self) -> None:
+        self._list()
+        self.options.focus()
+
+    def _list(self) -> None:
+        self.selected = None
+        self.search.display = True
+        self.entries = [
+            e for e in self.items if management.matches(e.item, self.search.value)
+        ]
+        self.heading.update(f"技能库 · {len(self.entries)} 项 · {self.mode}")
+        self.options.clear_options().add_options(e.label for e in self.entries)
+        self.options.highlighted = 0 if self.entries else None
+        choose = "本次已关闭技能" if self.mode == "off" else "Enter 填入"
+        if not self.entries:
+            self.hint.update(
+                "暂无匹配项 · / 搜索 · Esc 返回\n用 /skills install 来源 导入"
+            )
+        else:
+            self.hint.update(f"{choose}  V 预览  H 历史  E 启用  D 停用  Esc 返回")
+
+    def _history(self, entry: SkillEntry, rows: list[tuple[int, str]]) -> None:
+        self.selected = entry
+        self.versions = [v for v, _ in rows]
+        self.search.display = False
+        self.heading.update(f"{entry.item.ref} · 版本历史")
+        self.options.clear_options().add_options(text for _, text in rows)
+        self.options.highlighted = 0
+        self.hint.update("Enter 预览   F 与当前版比较   R 回滚   Esc 返回")
+
+    def on_input_changed(self) -> None:
+        if not self.selected:
+            self._list()
+
+    def on_input_submitted(self) -> None:
+        self.options.focus()
+
+    def action_search(self) -> None:
+        if not self.selected:
+            self.search.focus()
+
+    def action_back(self) -> None:
+        if self.search.has_focus:
+            self.options.focus()
+        elif self.selected:
+            index = self.entries.index(self.selected)
+            self._list()
+            self.options.highlighted = index
+        else:
+            self.dismiss()
+
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        entry = self.entries[event.option_index]
-        if self.pending or self.mode == "off":
+        if self.selected:
+            self.action_inspect("show")
             return
-        if entry.problem:
+        entry = self.entries[event.option_index]
+        if self.mode == "off":
+            return
+        if entry.problem or not entry.item.enabled:
             self.notify(entry.label, severity="warning", markup=False)
             return
         self.dismiss(entry.item.ref)
 
-    def action_disable(self) -> None:
-        if not self.entries or self.pending:
+    def action_inspect(self, action: str) -> None:
+        index = self.options.highlighted
+        if index is None or self.search.has_focus:
             return
-        options = self.query_one(OptionList)
-        if options.highlighted is None:
+        entry = self.selected or self.entries[index]
+        item = entry.item
+        ref, current = item.ref, item.version
+        target = self.versions[index] if self.selected else current
+        if self.selected and action in {"history", "enable", "disable"}:
             return
-        self.pending = self.entries[options.highlighted]
-        options.disabled = True
-        item = self.pending.item
-        scope = "当前项目" if item.workspace else "所有项目"
-        self.hint.update(
-            f"停用 {item.ref} v{item.version}（{scope}）？  Y 确认   N 取消"
-        )
-
-    def action_confirm(self) -> None:
-        if self.pending is None:
-            return
-        item = self.pending.item
         try:
-            self.notify(self.chat.disable_skill(item.ref, item.version))
+            with open_registry(self.chat.home) as registry:
+                if registry.get(ref) != item:
+                    raise ValueError("技能状态已变化，请重新打开面板")
+                if action == "history":
+                    rows = management.history(registry, ref)
+                    self._history(entry, rows)
+                    return
+                if action in {"diff", "rollback"}:
+                    if not self.selected:
+                        target = current - 1
+                    if not 1 <= target < current:
+                        raise ValueError("请在历史中选择早于当前版本的快照")
+                    if action == "rollback" and item.origin == "bundled":
+                        raise ValueError("随附技能只读，不能回滚")
+                    versions = (
+                        (current, target) if action == "rollback" else (target, current)
+                    )
+                    text = management.diff(registry, ref, *versions)
+                else:
+                    text = management.show(registry, ref, target)
         except TURN_ERRORS as exc:
-            self.notify(str(exc), severity="error")
-        self.dismiss()
+            self.notify(str(exc), severity="error", markup=False)
+            return
+
+        scope = "当前项目" if item.workspace else "所有项目"
+        questions = {
+            "enable": f"启用 v{current}（{scope}）？",
+            "disable": f"停用 v{current}（{scope}）？",
+            "rollback": f"将 v{current} 回滚至 v{target} 并生成停用的新版本（{scope}）？",
+        }
+        dialog = SkillDetails(ref, text, questions.get(action, ""))
+        if not dialog.question:
+            self.app.push_screen(dialog)
+            return
+
+        def decide(approved: bool | None) -> None:
+            if approved:
+                try:
+                    with open_registry(self.chat.home) as registry:
+                        result = management.change(
+                            registry, action, ref, current, target
+                        )
+                    self.notify(result, markup=False)
+                except TURN_ERRORS as exc:
+                    self.notify(str(exc), severity="error", markup=False)
+            self.dismiss()
+
+        self.app.push_screen(dialog, decide)
 
 
 class SkillReview(ModalScreen[bool]):

@@ -1,6 +1,6 @@
 # Lepus Skills 模块开发方案
 
-**状态 · V2.1 S11～S12 已实现，下一项 S13 管理入口　｜　2026-12-15　｜　开发基线 `main@8ac3d28`**
+**状态 · V2.1 S11～S13 已实现，下一项 S14 更新恢复　｜　2026-12-15　｜　开发基线 `main@8ac3d28`**
 
 目标是让用户通过自然语言教会 Lepus 一套工作方法，能在相似任务中复用、核对来源、纠正错误和恢复旧版本。长期使用时，Lepus 可以在授权范围内学习，尽量减少打断。
 
@@ -256,9 +256,10 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 - [x] **S11 统一安装。** 已在 `feat/skills@bfdce3c` 实现[本地和归档来源](../src/lepus_agent/skills/sources.py)、[GitHub 提交锁定](../src/lepus_agent/skills/github.py)与[统一安装](../src/lepus_agent/skills/install.py)。[终端命令](../README.md#导入文本技能)和[模型工具](../src/lepus_agent/tools/skills.py)共用安装服务。
   - [17 个安装测试](../tests/test_skill_install.py)及[终端回归](../tests/test_skill_terminals.py)覆盖同包重试、并发安装、版本冲突、下载失败、取消、审批、损坏归档、事务回滚和 v9 升 v10。全量 251 个测试通过。解包后的 wheel 重跑 13 个终端测试。另用 GitHub 公开示例仓库验证提交解析和下载，安装内容使用自建夹具。
-- [x] **S12 检查与预览。** 已在 `feat/skills` 实现[包检查和临时目录隔离](../src/lepus_agent/skills/sources.py)、[本地预览](../src/lepus_agent/skills/preview.py)及[终端审核](../README.md#预览技能包)。模型安装请求分别确认获取来源和写入文本。
+- [x] **S12 检查与预览。** 已在 `feat/skills@35d705b` 实现[包检查和临时目录隔离](../src/lepus_agent/skills/sources.py)、[本地预览](../src/lepus_agent/skills/preview.py)及[终端审核](../README.md#预览技能包)。模型安装请求分别确认获取来源和写入文本。
   - [12 个专项测试](../tests/test_skill_preview.py)覆盖文件清单、归档路径冲突、限额、控制字符、脚本依赖、审核期间换源、取消及拒绝后的模型访问。全量 266 个测试通过，解包后的 wheel 重跑 16 个终端测试。GitHub 下载使用模拟响应。
-- [ ] **S13 管理入口。** 拟以 `uv run lepus-skill list` 列出技能，再提供 `show`、`install`、`enable`、`disable`、`history`、`diff`、`rollback` 等子命令。扩展 S06 的 `/skills`，增加 `/skill`。在 TUI 的 `Ctrl+K` 面板补充搜索、来源、预览、差异和回滚。管理本地文件无需模型凭据。
+- [x] **S13 管理入口。** 已在 `feat/skills` 实现[独立命令](../src/lepus_agent/lepus_cli/skills.py)、[共享命令解析与调度](../src/lepus_agent/skills/commands.py)、[本地快照与差异](../src/lepus_agent/skills/management.py)、[版本回滚](../src/lepus_agent/skills/store.py)和 [TUI 面板](../src/lepus_agent/lepus_tui/dialogs.py)。参见[管理技能版本](../README.md#管理技能版本)。
+  - [8 个专项测试](../tests/test_skill_management.py)与[终端测试](../tests/test_skill_terminals.py)覆盖版本校验、来源、范围隔离、控制字符、索引、文件变化、写入与提交失败、离线命令和小屏交互。全量 277 个测试通过，解包后的 wheel 重跑 19 个终端测试。另用临时资料库验证单次命令、启动脚本及回滚前后的原文字节。
 - [ ] **S14 更新恢复。** 原始包、本地覆盖和待发布变更分开记录。按内容哈希、检查器版本和策略版本缓存检查结果。更新中断时上一可用版本仍能恢复。
 
 **验收**　同一包经不同入口安装结果相同。重复安装幂等。拒绝、无权限、恶意压缩包、离线下载失败和更新冲突不会激活新内容。安装含脚本的包时明确显示文本兼容范围，依赖脚本才能完成的流程不得伪装成可用。
@@ -277,6 +278,13 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 - 预览展示来源、范围、固定版本、文档哈希、简介、正文摘录、随附脚本及工具声明。移除控制字符，按纯文本渲染。脚本识别依据路径、扩展名和可执行标志。非空的 `metadata.lepus.required-scripts` 声明或可识别的随附脚本执行命令会阻止安装。静态规则无法覆盖所有语言和调用方式。
 - `install_skill(..., review=...)` 在写事务外等待异步审核，写入已经检查的原文。交互终端拒绝后记录 `cancelled`，不保留预览。非交互式单次命令和直接调用安装 API 沿用 S11 的显式导入语义，新技能仍停用。
 - 模型发起的安装需要 `ToolPolicy.confirm` 与 `review_install` 两个回调。安装轮次不提供 `read_file` 等其他工具，避免绕过审核。预览、文件清单和包内错误详情不会写入模型消息或会话历史。拒绝写入时记录 `tool.denied`。
+
+#### S13 管理约定
+
+- `uv run lepus-skill`、CLI 的 `/skills` 和 `/skill` 共用子命令。裸 `/skills` 保持已启用项视图。独立命令的 `list`、`/skills list` 和 TUI 的 `Ctrl+K` 包含未启用项。搜索只读本地元数据。显式 `scan` 才登记托管目录中的新文件和变更。
+- `show`、`history`、`diff` 按当前工作区和全局范围读取已登记快照。包来源取首次安装记录，其他项目的本地来源路径不展示。终端以纯文本显示本地内容。模型没有管理工具，已有的 `skill_install` 仍只能按审批流程导入。
+- 启停、回滚绑定完整名称与已核对的版本。TUI 不跨确认等待持有数据库事务。回滚前检查快照、磁盘哈希、文件类型与来源。写入同目录临时文件并原子替换，事务失败时仅在替换内容仍匹配的情况下恢复旧文件。随附技能禁止回滚。
+- 回滚只改托管副本，沿用 SQLite v10，追加 `parent_version=当前版本`、`author=user`、`reason=rollback:v目标版本` 的停用快照，保留原始来源和本地别名。版本指针、启停事件与索引在同一事务中更新。文件系统和 SQLite 之间的进程异常中断恢复留给 S14。
 
 ### V2.2 用户主动学习
 

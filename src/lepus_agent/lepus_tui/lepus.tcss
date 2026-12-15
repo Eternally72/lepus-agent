@@ -114,6 +114,13 @@ ModalScreen {
     border: none;
     scrollbar-size: 1 1;
 }
+#skill-search, #skill-search:focus {
+    height: 1;
+    padding: 0 1;
+    border: none;
+    background: $lepus-base;
+    color: $lepus-mint;
+}
 .panel OptionList > .option-list--option { padding: 0 1; }
 .panel OptionList:focus > .option-list--option-highlighted {
     color: $lepus-light;

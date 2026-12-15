@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import time
@@ -68,6 +69,8 @@ def _labels(doc: SkillDocument, *keys: str) -> tuple[str, ...]:
 
 
 def _qualified(ref: str) -> tuple[str, str]:
+    if not isinstance(ref, str) or "/" not in ref:
+        raise ValueError("请使用 project/名称 或 global/名称")
     scope, _, name = ref.partition("/")
     if scope not in ("project", "global"):
         raise ValueError("请使用 project/名称 或 global/名称")
@@ -268,7 +271,42 @@ class SkillRegistry:
             doc = parse_skill(source, directory_name=name)
             return self._save(scope, doc, origin)
 
-    def _save(self, scope: str, doc: SkillDocument, origin: Origin | None) -> SkillInfo:
+    def rollback(self, ref: str, target: int, *, version: int) -> SkillInfo:
+        """Restore a past snapshot as a new, disabled local version."""
+        if self.db.in_transaction:
+            raise ValueError("请在事务外回滚技能")
+        scope, name = _qualified(ref)
+        directory = self._dirs[scope]
+        with ExitStack() as undo:
+            with write_transaction(self.db):
+                item = self._editable(ref, version)
+                if item.origin == "bundled":
+                    raise ValueError("随附技能只读，不能回滚")
+                self._check_file(item)
+                if type(target) is not int or not 1 <= target < version:
+                    raise ValueError("无效的技能版本")
+                prior = self.snapshot(item.id, version=target).document
+                if prior.content_hash == item.content_hash:
+                    raise ValueError("请选择与当前内容不同的历史版本")
+                current = self.snapshot(item.id).document
+                result = self._save(scope, prior, None, rollback_from=target)
+                directory.replace(name, prior.source, expected=current.content_hash)
+                # If COMMIT fails, restore only our own write, never a newer edit.
+                undo.callback(
+                    directory.replace, name, current.source, expected=prior.content_hash
+                )
+                self._check_file(result)
+            undo.pop_all()
+        return result
+
+    def _save(
+        self,
+        scope: str,
+        doc: SkillDocument,
+        origin: Origin | None,
+        *,
+        rollback_from: int | None = None,
+    ) -> SkillInfo:
         workspace = self.workspace if scope == "project" else ""
         existing = self._entries(" AND s.workspace=? AND s.name=?", workspace, doc.name)
         old = existing[0] if existing else None
@@ -298,6 +336,10 @@ class SkillRegistry:
                 (workspace, doc.name, origin, _OWNERS[origin]),
             ).lastrowid
         rules = revisions(doc, previous)
+        author = _OWNERS[origin] if origin else "local"
+        reason = "file_changed" if old else "registered"
+        if rollback_from is not None:
+            author, reason = "user", f"rollback:v{rollback_from}"
         self.db.execute(
             """INSERT INTO skill_versions(skill_id,version,parent_version,source,content_hash,
                description,aliases,categories,rule_map,author,reason,created_at)
@@ -312,8 +354,8 @@ class SkillRegistry:
                 json.dumps(_labels(doc, "aliases")),
                 json.dumps(_labels(doc, "categories", "tags")),
                 json.dumps([asdict(r) for r in rules]),
-                _OWNERS[origin] if origin else "local",
-                "file_changed" if old else "registered",
+                author,
+                reason,
                 time(),
             ),
         )

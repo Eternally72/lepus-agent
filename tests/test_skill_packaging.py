@@ -51,6 +51,9 @@ class SkillPackagingTests(unittest.TestCase):
             for path in (
                 "lepus_agent/lepus_tui/lepus.tcss",
                 "lepus_agent/skills/evaluation.py",
+                "lepus_agent/skills/management.py",
+                "lepus_agent/skills/commands.py",
+                "lepus_agent/lepus_cli/skills.py",
             ):
                 self.assertIn("src/" + path, files)
                 self.assertIn(path, wheel.namelist())
@@ -59,6 +62,15 @@ class SkillPackagingTests(unittest.TestCase):
                 self.assertFalse(
                     {".lepus", ".env", "state.db"}.intersection(Path(name).parts), name
                 )
+            scripts = next(
+                name
+                for name in wheel.namelist()
+                if name.endswith(".dist-info/entry_points.txt")
+            )
+            self.assertIn(
+                "lepus-skill=lepus_agent.lepus_cli.skills:main",
+                wheel.read(scripts).decode().replace(" ", ""),
+            )
             wheel.extractall(work / "unpacked")
 
         result = subprocess.run(
