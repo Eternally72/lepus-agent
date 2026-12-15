@@ -138,18 +138,36 @@ class LepusApp(App[None]):
         prompt = self.editor.text.strip()
         if not prompt or self.turn is not None:
             return
-        if prompt.split(maxsplit=1)[0] == "/skills":
+        parts = prompt.split(maxsplit=2)
+        installing = parts[:2] == ["/skills", "install"]
+        if parts[0] == "/skills" and not installing:
             if prompt == "/skills":
                 self.editor.load_text("")
                 self.action_skills()
             else:
-                self.status.update("按 Ctrl+K 查看技能，选中后按 D 停用")
+                self.status.update("按 Ctrl+K 查看技能，或输入 /skills install 来源")
             return
         self.editor.load_text("")
         self.send_button.label = "中断"
-        self.status.update("正在准备对话…")
-        self.turn = self.run_worker(self._respond(prompt), name="agent")
+        if installing:
+            self.status.update("正在导入文本技能…")
+            task = self._install(prompt, parts[2] if len(parts) == 3 else "")
+        else:
+            self.status.update("正在准备对话…")
+            task = self._respond(prompt)
+        self.turn = self.run_worker(task, name="install" if installing else "agent")
         self.refresh_bindings()
+
+    async def _install(self, prompt: str, arguments: str) -> None:
+        await self.transcript.query("#welcome").remove()
+        try:
+            result = await self.chat.install(arguments)
+        except TURN_ERRORS as exc:
+            await self._append("error", str(exc))
+            if not self.editor.text:
+                self.editor.load_text(prompt)
+            return
+        await self._append("notice", result)
 
     async def _confirm(self, call: ToolCall) -> bool:
         return bool(await self.push_screen_wait(Approval(call)))

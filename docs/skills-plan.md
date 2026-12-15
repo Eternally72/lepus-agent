@@ -1,6 +1,6 @@
 # Lepus Skills 模块开发方案
 
-**状态 · V2.0 S01～S06 已实现，下一项 V2.1 S11　｜　2026-12-14　｜　开发基线 `main@8ac3d28`**
+**状态 · V2.1 S11 已实现，下一项 S12 检查与预览　｜　2026-12-15　｜　开发基线 `main@8ac3d28`**
 
 目标是让用户通过自然语言教会 Lepus 一套工作方法，能在相似任务中复用、核对来源、纠正错误和恢复旧版本。长期使用时，Lepus 可以在授权范围内学习，尽量减少打断。
 
@@ -148,14 +148,15 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 | V2.0 | `skill_versions` | 版本号、父版本、正文快照、哈希、规则映射、修改原因、作者与时间 |
 | V2.0 | `skill_fts` | 可重建的名称、别名、描述、条件和正文索引，排除未发布内容 |
 | V2.0 | `skill_usage` | 轮次、版本、触发方式、选择理由、执行状态、可用反馈。重复事件幂等，允许结果未知 |
-| V2.1～V2.3 | `skill_sources`、`skill_candidates` | 安装来源与固定提交、证据轮次和关联记忆版本、候选补丁、基础版本、审核状态 |
+| V2.1 | `skill_sources`、`skill_enable_events` | 每次安装的来源、固定提交、获取与检查时间、安装结果及关联版本，已登记技能的启停变化 |
+| V2.2～V2.3 | `skill_candidates` | 证据轮次和关联记忆版本、候选补丁、基础版本、审核状态 |
 | V2.4 | `skill_evaluations` | 样例集版本、模型设置、基线与候选结果、退化项、成本和发布决定 |
 
 **一致性约定**　`SKILL.md` 是用户可编辑的文档，运行时采用 SQLite 里已发布且通过检查的快照。检测到文件变化时重新解析、比较并记录来源，未通过检查的内容不得自动执行。宿主写入使用同目录临时文件和原子替换，版本指针、审核结果及索引在同一数据库事务内更新。文件系统与数据库无法共享事务，启动时按哈希核对异常中断，保留冲突文件供恢复。不能悄悄覆盖用户改动。
 
 ### 技术选择
 
-沿用标准库 `sqlite3`、`pathlib`、`hashlib`、`difflib`、`zipfile` 和已有文件锁。S01 通过 uv 声明 PyYAML 与 markdown-it-py 两项直接依赖，分别处理 YAML 元数据和 CommonMark 块结构。首版不引入额外数据库、Agent 框架或后台任务系统。
+沿用标准库 `sqlite3`、`pathlib`、`hashlib`、`difflib`、`zipfile` 和已有文件锁。S01 通过 uv 声明 PyYAML 与 markdown-it-py 两项直接依赖，分别处理 YAML 元数据和 CommonMark 块结构。S11 将已有的 `httpx2` 声明为直接依赖，用于异步下载公开仓库归档。
 
 ## 5. 权限与交互约定
 
@@ -193,7 +194,7 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
   - [20 个检索与执行测试](../tests/test_skill_retrieval.py)覆盖跨类召回、别名、简单问答、候选冲突、版本变化、审批、预算和 v7 升 v8。全量 204 个测试通过。另用 wheel、OpenAI SDK 与模拟 HTTP 验证歧义选择、普通问答、中文别名直达，三轮分别请求 3、1、1 次。歧义场景实际读取临时 README 并返回第 4 行。
 - [x] **S05 使用记录**　已在 `feat/skills@eb335fa` 扩展[事件流](../src/lepus_agent/events.py)并实现[使用记录与明确反馈](../src/lepus_agent/skills/usage.py)，按轮次关联实际技能版本。
   - [16 个专项测试](../tests/test_skill_usage.py)覆盖选择和加载时机、拒绝、取消、超时、版本变化、跨项目隔离、反馈、重复事件、事务失败、敏感内容和 v8 升 v9。全量 220 个测试通过。另以解包后的 wheel 和模拟模型核对 CLI 的 `--trace`、SQLite 事件顺序、工具次数及重开资料库后的反馈。
-- [x] **S06 最小入口与回归**　已在 `feat/skills` 实现[终端列表、点名和停用](../README.md#查看和停用技能)、[离线评测](../src/lepus_agent/skills/evaluation.py)及[打包测试](../tests/test_skill_packaging.py)。
+- [x] **S06 最小入口与回归**　已在 `feat/skills@538e033` 实现[终端列表、点名和停用](../README.md#查看和停用技能)、[离线评测](../src/lepus_agent/skills/evaluation.py)及[打包测试](../tests/test_skill_packaging.py)。
   - [10 个终端和评测测试](../tests/test_skill_terminals.py)在源码与解包后的 wheel 上均通过。验证无模型凭据的本地操作、同名选择、草稿保留、旧版本拒绝、临时关闭和实际读取 README。空库与关闭路径未增加工具定义或模型请求。全量 231 个测试通过。
 
 ### S01 解析约定
@@ -207,7 +208,7 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 - [本地示例](../README.md#skills-本地注册)使用 `SkillRegistry(db, home, workspace)`。工作区取规范化绝对路径，项目目录名取 `uuid5(NAMESPACE_URL, workspace).hex`。查找按数据库中的工作区路径隔离。全局技能在同一资料库的各项目间共享。
 - `scan()` 只读取当前项目、全局和随附目录的直接子目录。普通工作区与临时检查区不参与扫描。用户资料内的符号链接和硬链接均被拒绝。无效项通过 `ScanIssue` 返回，其他有效项仍可登记。
-- 新发现的本地文件来源为 `user`，包内文件为 `bundled`。宿主可在首次扫描前用 `register("project/名称", origin=...)` 为已放置的文件登记 `imported` 或 `learned`。文件中的元数据无法改变来源、维护权或启用状态。外部下载和学习流程尚未接入。
+- 新发现的本地文件来源为 `user`，包内文件为 `bundled`。宿主可在首次扫描前用 `register("project/名称", origin=...)` 为已放置的文件登记 `imported` 或 `learned`。文件中的元数据无法改变来源、维护权或启用状态。S11 的安装服务使用 `imported`，学习流程尚未接入。
 - `list()` 默认列出已启用项。`get()` 与 `snapshot()` 可查范围内的停用项及历史版本。项目与全局重名时点名须指定范围。全局和随附技能占用同一名称时阻止覆盖并报告冲突。修改全局状态始终须用 `global/名称`。
 - 扫描时按原文哈希跳过未变化的有效文件。新版本默认停用，文件丢失、损坏或冲突也会停用并移出索引。旧快照保留，恢复文件后仍需用 `set_enabled(ref, True, version=...)` 确认。启用和 `resolve()` 都会核对磁盘内容。索引仅收录已启用快照，查询按工作区过滤。
 - 规则按类型和去掉列表标记后的唯一内容匹配。单个章节内同类型规则只剩一对未匹配时视为编辑。正文原样保留时仅更新位置。原文变化会增加修订号，无法唯一对应的规则获得新 ID。
@@ -253,12 +254,20 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 ### V2.1 安装与管理
 
-- [ ] **S11 统一安装。** 先支持本地目录、单份 `SKILL.md` 和 ZIP，再支持指定 GitHub 仓库、子目录及固定版本。CLI、TUI 与自然语言请求都进入相同的安装服务。下载、检查、安装、启用和本轮激活分别记录。
+- [x] **S11 统一安装。** 已在 `feat/skills` 实现[本地和归档来源](../src/lepus_agent/skills/sources.py)、[GitHub 提交锁定](../src/lepus_agent/skills/github.py)与[统一安装](../src/lepus_agent/skills/install.py)。[终端命令](../README.md#导入文本技能)和[模型工具](../src/lepus_agent/tools/skills.py)共用安装服务。
+  - [17 个安装测试](../tests/test_skill_install.py)及[终端回归](../tests/test_skill_terminals.py)覆盖同包重试、并发安装、版本冲突、下载失败、取消、审批、损坏归档、事务回滚和 v9 升 v10。全量 251 个测试通过。解包后的 wheel 重跑 13 个终端测试。另用 GitHub 公开示例仓库验证提交解析和下载，安装内容使用自建夹具。
 - [ ] **S12 检查与预览。** 临时目录隔离下载内容，限制文件数、单文件与解压总大小。拒绝绝对路径、目录穿越、链接越界和重复目标。显示来源、固定提交、内容摘要、随附脚本和工具需求。未经批准的内容不对模型可见。
 - [ ] **S13 管理入口。** 拟以 `uv run lepus-skill list` 列出技能，再提供 `show`、`install`、`enable`、`disable`、`history`、`diff`、`rollback` 等子命令。扩展 S06 的 `/skills`，增加 `/skill`。在 TUI 的 `Ctrl+K` 面板补充搜索、来源、预览、差异和回滚。管理本地文件无需模型凭据。
 - [ ] **S14 更新恢复。** 原始包、本地覆盖和待发布变更分开记录。按内容哈希、检查器版本和策略版本缓存检查结果。更新中断时上一可用版本仍能恢复。
 
 **验收**　同一包经不同入口安装结果相同。重复安装幂等。拒绝、无权限、恶意压缩包、离线下载失败和更新冲突不会激活新内容。安装含脚本的包时明确显示文本兼容范围，依赖脚本才能完成的流程不得伪装成可用。
+
+#### S11 安装约定
+
+- `await install_skill(registry, InstallRequest(source, scope="project", ref=None, subdir=None))` 接受工作区内相对路径或公开 GitHub 仓库地址。手动执行 `/skills install` 无需模型。只有带安装意图的自然语言请求才可能提供 `skill_install`，工具每次单独审批。授权只覆盖本次导入。
+- GitHub 分支和标签先解析为完整 SHA，再按 SHA 请求 ZIP。只允许 GitHub API 返回的 HTTPS 下载主机 `codeload.github.com`。只在内存中读取选中的文档，不将归档解压到工作区。通过基础检查后的原文在 `skills/staging` 临时写入，再移入新建的目标目录。
+- 版本默认停用。重复安装仅在来源类型为 `imported`、范围和名称一致、文档哈希及磁盘文件仍匹配时复用。冲突不覆盖既有文件。登记失败会回滚本次写入。进程突然退出后的残留文件恢复归 S14。
+- SQLite v10 在 `skill_sources` 中按尝试记录来源、请求版本、实际提交、子目录和轮次 ID。通过 `fetched_at`、`checked_at`、`finished_at` 与 `status` 区分获取、基础检查和发布。工具被拒绝时只记录原有工具事件。启停变化记入 `skill_enable_events`，每轮实际加载仍用 S05 的 `skill_usage`。不为旧库推断历史来源或启停时间。
 
 ### V2.2 用户主动学习
 

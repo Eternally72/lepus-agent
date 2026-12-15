@@ -393,7 +393,9 @@ class UsageMigrationTests(unittest.TestCase):
         with open_session(home, "s", root) as session:
             db = session.db
             schema.migrate(db)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(
+                db.execute("PRAGMA user_version").fetchone()[0], len(schema._MIGRATIONS)
+            )
             self.assertEqual(session.load(), [TextMessage("user", "history")])
             self.assertEqual(SkillRegistry(db, home, root).get(item.id), item)
             self.assertEqual(

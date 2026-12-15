@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from lepus_agent.cli import main
 from lepus_agent.lepus_tui.app import LepusApp
-from lepus_agent.lepus_tui.dialogs import SkillPanel
+from lepus_agent.lepus_tui.dialogs import Approval, SkillPanel
 from lepus_agent.lepus_tui.main import main as tui_main
 from lepus_agent.memory.history import list_sessions, open_session, read_history
 from lepus_agent.provider.base import AssistantMessage, TextMessage
@@ -88,6 +88,65 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("global/project-guide", self.cli("/skills"))
         self.assertEqual(list_sessions(self.home), [])
         self.connect.assert_not_called()
+
+    def test_cli_install_accepts_quoted_paths_but_not_piped_mutations(self):
+        os.environ.clear()
+        folder = Path("sample skills")
+        folder.mkdir()
+        (folder / "SKILL.md").write_text(GUIDE.source)
+        command = '/skills install "sample skills" --scope global'
+        self.cli(stdin=command + "\n/exit\n")
+        self.assertEqual(self.registry.list(include_disabled=True), [])
+        self.cli("/skills install", code=1)
+        self.cli(command + " --unknown", code=1)
+        output = self.cli(command)
+        self.assertIn("global/project-guide v1（未启用）", output)
+        self.assertNotIn(GUIDE.body, output)
+        self.assertIn("保留原版本", self.cli(command))
+        self.assertEqual(self.registry.list(), [])
+        self.assertEqual(list_sessions(self.home), [])
+        self.connect.assert_not_called()
+
+    async def test_tui_install_failure_restores_draft_and_retry_stays_local(self):
+        os.environ.clear()
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            command = "/skills install SKILL.md"
+            app.editor.load_text(command)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertEqual(app.editor.text, command)
+            Path("SKILL.md").write_text(GUIDE.source)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertEqual(app.editor.text, "")
+            self.assertFalse(self.registry.get(GUIDE.name).enabled)
+            self.assertEqual(self.registry.snapshot(GUIDE.name).document, GUIDE)
+            self.assertEqual(app.chat.history, [])
+            self.assertEqual(list_sessions(self.home), [])
+        self.connect.assert_not_called()
+
+    async def test_tui_natural_install_requires_confirmation_and_does_not_load_body(
+        self,
+    ):
+        Path("SKILL.md").write_text(GUIDE.source)
+        call = ToolCall("install", "skill_install", '{"source":"SKILL.md"}')
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(call,)),
+            AssistantMessage("完成"),
+        ]
+        app = LepusApp(Conversation("install", {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("请安装 SKILL.md 中的技能")
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, Approval)
+            self.assertEqual(self.registry.list(include_disabled=True), [])
+            await pilot.press("y")
+            await pilot.pause()
+            self.assertFalse(self.registry.get(GUIDE.name).enabled)
+            result = self.complete.await_args.args[0][-1]
+            self.assertIn("未启用", result.content)
+            self.assertNotIn(GUIDE.body, str(self.complete.await_args_list))
 
     def test_list_checks_current_files_grants_and_untrusted_descriptions(self):
         path = self.install(

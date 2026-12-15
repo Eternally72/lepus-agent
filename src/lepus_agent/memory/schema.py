@@ -2,7 +2,12 @@
 
 import sqlite3
 
-from lepus_agent.skills.schema import SKILL_ALIASES, SKILL_SCHEMA, SKILL_USAGE
+from lepus_agent.skills.schema import (
+    SKILL_ALIASES,
+    SKILL_INSTALLS,
+    SKILL_SCHEMA,
+    SKILL_USAGE,
+)
 
 _V1 = (
     "ALTER TABLE turns ADD COLUMN turn_id TEXT",
@@ -108,7 +113,18 @@ _V6 = (
     "ALTER TABLE memory_versions ADD COLUMN confirmed_at REAL",
 )
 
-_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5, _V6, SKILL_SCHEMA, SKILL_ALIASES, SKILL_USAGE)
+_MIGRATIONS = (
+    _V1,
+    _V2,
+    _V3,
+    _V4,
+    _V5,
+    _V6,
+    SKILL_SCHEMA,
+    SKILL_ALIASES,
+    SKILL_USAGE,
+    SKILL_INSTALLS,
+)
 
 
 def migrate(db: sqlite3.Connection) -> None:

@@ -13,7 +13,11 @@ class ToolPolicy:
     confirm: Callable[[ToolCall], Awaitable[bool]] | None = None
 
     def permission_for(self, tool: Tool) -> Permission:
-        return Permission(self.overrides.get(tool.definition.name, tool.permission))
+        name = tool.definition.name
+        permission = Permission(self.overrides.get(name, tool.permission))
+        if name == "skill_install" and permission == Permission.ALLOW:
+            return Permission.ASK
+        return permission
 
     def can_request(self, tool: Tool) -> bool:
         permission = self.permission_for(tool)
@@ -39,8 +43,11 @@ class ToolPolicy:
 
     def validate(self, registry: ToolRegistry) -> None:
         for name, mode in self.overrides.items():
-            # The first-step selector is absent on turns without candidates.
-            if registry.get(name) is None and name != "skill_view":
+            # Skill tools only appear on eligible turns.
+            if registry.get(name) is None and name not in {
+                "skill_view",
+                "skill_install",
+            }:
                 raise ValueError(f"权限配置指定了未注册工具：{name}")
             if mode not in Permission:
                 raise ValueError(f"工具 {name} 的权限配置无效")

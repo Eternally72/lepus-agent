@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shlex
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
-from lepus_agent.skills import SkillInfo, SkillRegistry
+from lepus_agent.skills import InstallRequest, SkillInfo, SkillRegistry, install_skill
 from lepus_agent.skills.engine import activate
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 
@@ -231,6 +232,28 @@ class Conversation:
             registry = SkillRegistry(session.db, self.home, Path.cwd())
             item = registry.set_enabled(ref, False, version=version)
         return f"已停用 {item.ref} v{item.version}"
+
+    async def install(self, arguments: str) -> str:
+        parser = argparse.ArgumentParser(
+            prog="/skills install",
+            add_help=False,
+            exit_on_error=False,
+            allow_abbrev=False,
+        )
+        parser.add_argument("source")
+        parser.add_argument("--scope", choices=("project", "global"), default="project")
+        parser.add_argument("--ref")
+        parser.add_argument("--subdir")
+        try:
+            args = parser.parse_args(shlex.split(arguments))
+        except (argparse.ArgumentError, ValueError) as exc:
+            raise ValueError(
+                "用法 /skills install 来源 [--ref 版本] [--subdir 目录] [--scope project|global]"
+            ) from exc
+        request = InstallRequest(**vars(args))
+        with open_session(self.home, "__local_install__") as session:
+            registry = SkillRegistry(session.db, self.home, Path.cwd())
+            return (await install_skill(registry, request)).describe()
 
     @contextmanager
     def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:

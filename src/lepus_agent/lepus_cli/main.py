@@ -40,6 +40,7 @@ HELP = """ /new [名称]      开始新会话
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
  /skills         查看已启用技能，输入 $名称 任务 点名使用
+ /skills install 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills disable 范围/名称 版本号   停用指定版本，全局技能影响所有项目
  /help           显示命令
  /exit           退出"""
@@ -71,8 +72,10 @@ def _progress(event: RunEvent) -> None:
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 
 
-def _skills(chat: Conversation, args: list[str]) -> None:
-    match args:
+def _skills(chat: Conversation, arguments: str) -> None:
+    match arguments.split():
+        case ["install", *_]:
+            print(asyncio.run(chat.install(arguments.removeprefix("install").strip())))
         case []:
             mode = chat.skill_mode
             print(f"技能模式 · {mode}")
@@ -90,7 +93,9 @@ def _skills(chat: Conversation, args: list[str]) -> None:
         case ["disable", ref, version] if version.removeprefix("v").isdecimal():
             print(chat.disable_skill(ref, int(version.removeprefix("v"))))
         case _:
-            raise ValueError("请使用 /skills 或 /skills disable project/名称 1")
+            raise ValueError(
+                "请使用 /skills、/skills install 来源 或 /skills disable project/名称 1"
+            )
 
 
 def _command(chat: Conversation, line: str) -> None:
@@ -123,9 +128,9 @@ def _command(chat: Conversation, line: str) -> None:
     elif command == "/skills":
         if name and not sys.stdin.isatty():
             raise ValueError(
-                "停用技能请在交互终端输入，或用 lepus '/skills disable 范围/名称 版本号'"
+                "安装或停用技能请在交互终端输入，或用 lepus '/skills ...' 单次执行"
             )
-        _skills(chat, name.split())
+        _skills(chat, name)
     elif command == "/summary":
         print(chat.summary())
     elif command == "/topics":
@@ -214,7 +219,7 @@ def main() -> int:
             )
             if args.prompt is None:
                 return _interactive(chat, args.trace)
-            _skills(chat, args.prompt.split()[1:])
+            _skills(chat, args.prompt.strip().removeprefix("/skills").strip())
             return 0
         settings = Settings.load(
             memory_options=memory_options(args), skill_activation=args.skills

@@ -1,18 +1,78 @@
-"""The optional first-step skill selector. Its result never contains instructions."""
+"""Task-specific skill tools. Their results never contain instructions."""
 
 import json
 import logging
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from .base import Permission, Tool, ToolDefinition, ToolResult
+from .permissions import ToolPolicy
 
 if TYPE_CHECKING:
     from lepus_agent.core.context import TurnContext
     from lepus_agent.provider.base import Message
     from lepus_agent.skills.engine import SkillChoices
+    from lepus_agent.skills.store import SkillRegistry
 
 logger = logging.getLogger(__name__)
+
+
+def requests_install(prompt: str) -> bool:
+    """Expose the installer only on a matching user turn. Approval is separate."""
+    text = prompt.casefold()
+    return bool(
+        re.search(r"安装|导入|下载|\b(?:install|import|download)\b", text)
+        and re.search(r"技能|(?<![a-z])skills?(?![a-z])", text)
+        and not re.search(r"不要|不用|如何|怎么|\b(?:don't|do not|how|explain)\b", text)
+    )
+
+
+def skill_install_tool(
+    registry: SkillRegistry, policy: ToolPolicy, turn_id: str
+) -> Tool:
+    from lepus_agent.skills import InstallRequest, install_skill
+
+    async def install(**arguments) -> str:
+        request = InstallRequest(**arguments)
+        if (
+            request.kind != "github"
+            and policy.overrides.get("read_file") == Permission.DENY
+        ):
+            raise ValueError("当前权限禁止读取本地文件")
+        result = await install_skill(registry, request, turn_id=turn_id)
+        return result.describe()
+
+    return Tool(
+        ToolDefinition(
+            "skill_install",
+            "仅按用户明确指定的来源单独调用。确认后导入单份 SKILL.md，默认项目范围。"
+            "新技能未启用，不执行脚本。仅用户明确要求时使用 global。缺少来源时先询问。",
+            {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "工作区内目录、SKILL.md、ZIP 的相对路径或 https://github.com/所有者/仓库",
+                    },
+                    "scope": {"type": "string", "enum": ["project", "global"]},
+                    "ref": {
+                        "type": "string",
+                        "description": "GitHub 分支、标签或完整提交 SHA",
+                    },
+                    "subdir": {
+                        "type": "string",
+                        "description": "包含 SKILL.md 的包内目录",
+                    },
+                },
+                "required": ["source"],
+                "additionalProperties": False,
+            },
+        ),
+        install,
+        Permission.ASK,
+        standalone=True,
+    )
 
 
 def skill_view_tool(

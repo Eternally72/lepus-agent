@@ -60,7 +60,10 @@ class SkillPanel(ModalScreen[str | None]):
                 choose = "本次已关闭技能" if self.mode == "off" else "Enter 填入"
                 self.hint.update(f"↑ ↓ 选择   {choose}   D 停用   Esc 返回")
             else:
-                yield Static("暂无已启用的技能", classes="empty")
+                yield Static(
+                    "暂无已启用的技能\n输入 /skills install 来源 可导入文本技能",
+                    classes="empty",
+                )
                 self.hint.update("Esc 返回")
             yield self.hint
 

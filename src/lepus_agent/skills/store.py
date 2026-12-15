@@ -78,6 +78,7 @@ def _qualified(ref: str) -> tuple[str, str]:
 class SkillRegistry:
     def __init__(self, db: sqlite3.Connection, home: Path, workspace: Path):
         self.db = db
+        self.home = home.absolute()
         self.workspace = str(workspace.resolve())
         self._dirs = directories(home, self.workspace)
         self.project_dir = self._dirs["project"].path
@@ -241,6 +242,19 @@ class SkillRegistry:
             )
             for item in self.list():
                 self._index(item, self.snapshot(item.id).document)
+
+    def matching_import(self, ref: str, content_hash: str) -> SkillInfo | None:
+        """Allow a repeat install only when both the snapshot and disk still match."""
+        scope, name = _qualified(ref)
+        workspace = self.workspace if scope == "project" else ""
+        rows = self._entries(" AND s.workspace=? AND s.name=?", workspace, name)
+        if not rows:
+            return None
+        item = rows[0]
+        if item.origin != "imported" or item.content_hash != content_hash:
+            raise ValueError("同名技能已存在，安装不能覆盖当前版本")
+        self._check_file(item)
+        return item
 
     def register(self, ref: str, *, origin: Origin = "user") -> SkillInfo:
         """Register an already placed file. Only the package can supply bundled skills."""

@@ -18,6 +18,7 @@ from lepus_agent.skills.engine import activate, parse_invocation, suggest
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
 from lepus_agent.tools import Permission, ToolPolicy, build_tools
+from lepus_agent.tools.skills import requests_install, skill_install_tool
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,16 @@ async def run_agent(
             tool_policy = (policy or ToolPolicy()).for_memory(memory_policy)
             ref, prompt = parse_invocation(prompt, skill_policy)
             skill = None
-            if ref or skill_policy.activation == "auto":
+            if (
+                not ref
+                and skill_policy.activation != "off"
+                and requests_install(prompt)
+            ):
+                registry = SkillRegistry(session.db, home, workspace)
+                installer = skill_install_tool(registry, tool_policy, events.turn_id)
+                if tool_policy.can_request(installer):
+                    tools = (*tools, installer)
+            elif ref or skill_policy.activation == "auto":
                 registry = SkillRegistry(session.db, home, workspace)
                 if ref:
                     skill = activate(ref, registry, tools, tool_policy, events=events)

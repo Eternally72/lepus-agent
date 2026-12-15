@@ -380,7 +380,9 @@ class SkillMigrationTests(unittest.TestCase):
             db = session.db
             self.assertEqual(session.load(), [old])
             self.assertEqual(AtomicStore(db, home, "test").get(memory.id), memory)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(
+                db.execute("PRAGMA user_version").fetchone()[0], len(schema._MIGRATIONS)
+            )
             registry = SkillRegistry(db, home, home)
             self.assertEqual(registry.scan(), ())
             self.assertFalse(registry.list())
