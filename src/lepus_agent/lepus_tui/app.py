@@ -12,8 +12,9 @@ from textual.worker import Worker, WorkerState
 
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
-from lepus_agent.skills.commands import READ_ONLY, execute, parse_slash
+from lepus_agent.skills.commands import READ_ONLY, execute, open_registry, parse_slash
 from lepus_agent.skills.engine import split_selector
+from lepus_agent.skills.updates import pending_update
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -160,7 +161,7 @@ class LepusApp(App[None]):
                 self.editor.load_text("")
                 self.action_skills(args.query, include_disabled=prompt != "/skills")
                 return
-            if args.action not in READ_ONLY and args.action != "install":
+            if args.action not in READ_ONLY | {"install", "update", "apply", "discard"}:
                 self.status.update(
                     "按 Ctrl+K 管理技能，扫描托管目录请运行 lepus-skill scan"
                 )
@@ -180,11 +181,22 @@ class LepusApp(App[None]):
 
     async def _inspect_skill(self, prompt: str, args: argparse.Namespace) -> None:
         try:
+            if args.action in {"apply", "discard"}:
+                with open_registry(self.chat.home) as registry:
+                    details = pending_update(
+                        registry, args.ref, update_id=args.update_id
+                    )
+                verb = "发布为停用版本" if args.action == "apply" else "取消这次更新"
+                question = f"更新 #{args.update_id} · {verb}？"
+                if not await self.push_screen_wait(
+                    SkillDetails(args.ref, details, question)
+                ):
+                    return
             result = await execute(self.chat.home, args, review=self._review_install)
             if isinstance(result, SkillPreview):
                 await self.push_screen_wait(SkillReview(result))
                 return
-            if args.action != "install":
+            if args.action not in {"install", "apply", "discard"}:
                 await self.push_screen_wait(SkillDetails(args.ref, result))
                 return
         except InstallDeclined:

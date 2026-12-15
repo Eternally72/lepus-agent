@@ -8,14 +8,23 @@ from pathlib import Path
 
 from lepus_agent.memory.history import open_session
 
-from . import management
+from . import management, updates
 from .install import install_skill
 from .preview import ReviewInstall, SkillPreview, preview_skill
 from .sources import InstallRequest
 from .store import SkillRegistry
 
-READ_ONLY = {"show", "history", "diff", "list", "preview"}
-MUTATIONS = {"install", "scan", "enable", "disable", "rollback"}
+READ_ONLY = {"show", "history", "diff", "list", "preview", "pending"}
+MUTATIONS = {
+    "install",
+    "scan",
+    "enable",
+    "disable",
+    "rollback",
+    "update",
+    "apply",
+    "discard",
+}
 
 
 def _version(value: str) -> int:
@@ -67,6 +76,22 @@ def parser(*, slash: bool = False) -> argparse.ArgumentParser:
     restore.add_argument("ref")
     restore.add_argument("target", type=_version, help="要恢复的旧版本")
     restore.add_argument("--version", required=True, type=_version, help="当前版本")
+    update = command("update", "检查已导入技能的上游版本并暂存差异，不写入生效文件")
+    update.add_argument("ref")
+    update.add_argument("--version", required=True, type=_version, help="当前版本")
+    update.add_argument(
+        "--ref", dest="revision", help="改用指定的 GitHub 分支、标签或提交"
+    )
+    command("pending", "查看待发布更新和差异").add_argument("ref")
+    for action, help in (
+        ("apply", "发布指定更新，新版本保持停用"),
+        ("discard", "取消指定更新"),
+    ):
+        sub = command(action, help)
+        sub.add_argument("ref")
+        sub.add_argument("update_id", type=_version, help="待发布更新编号")
+        if action == "apply":
+            sub.add_argument("--version", required=True, type=_version, help="当前版本")
     return root
 
 
@@ -100,6 +125,20 @@ async def execute(
             registry = SkillRegistry(session.db, home, Path.cwd())
             return (await install_skill(registry, request, review=review)).describe()
     with open_registry(home) as registry:
+        if action == "update":
+            return await updates.stage_update(
+                registry, args.ref, version=args.version, revision=args.revision
+            )
+        if action == "pending":
+            return updates.pending_update(registry, args.ref)
+        if action == "apply":
+            item = updates.apply_update(
+                registry, args.ref, args.update_id, version=args.version
+            )
+            return f"已更新 {item.ref} v{item.version}（未启用）"
+        if action == "discard":
+            updates.discard_update(registry, args.ref, args.update_id)
+            return f"已取消 {args.ref} 更新 #{args.update_id}"
         if action == "list":
             return (
                 "\n".join(

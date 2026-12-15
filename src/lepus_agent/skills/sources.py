@@ -1,5 +1,6 @@
 """Read a single text skill without extracting archives or running package code."""
 
+import json
 import os
 import stat
 import unicodedata
@@ -7,6 +8,7 @@ import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +18,7 @@ from lepus_agent.workspace import open_workspace_file
 
 from . import github
 from .loader import MAX_SKILL_BYTES, read_source
+from .models import text_hash
 
 MAX_ENTRIES = 2048
 MAX_FILE_BYTES = 8 * 1024 * 1024
@@ -98,7 +101,10 @@ class InstallRequest:
                 try:
                     with ZipFile(path) as archive:
                         return _read_archive(
-                            archive, self.subdir, github_root=self.kind == "github"
+                            archive,
+                            self.subdir,
+                            github_root=self.kind == "github",
+                            archive_hash=sha256(data).hexdigest(),
                         )
                 except (
                     BadZipFile,
@@ -143,6 +149,21 @@ class TextPackage:
     source: str
     subdir: str | None
     files: tuple[PackageFile, ...]
+    archive_hash: str | None = None
+
+    @property
+    def manifest(self) -> str:
+        return json.dumps(sorted((f.path, f.size, f.executable) for f in self.files))
+
+    @property
+    def digest(self) -> str:
+        # Bind static checks to all inputs, including executable flags and sidecars.
+        return text_hash(
+            json.dumps([text_hash(self.source), self.manifest, self.archive_hash])
+        )
+
+    def with_source(self, source: str) -> TextPackage:
+        return TextPackage(source, self.subdir, self.files, self.archive_hash)
 
 
 class _Inventory:
@@ -209,7 +230,7 @@ def _inventory_directory(root: Path, home: Path, inventory: _Inventory) -> None:
 
 
 def _read_archive(
-    archive: ZipFile, subdir: str | None, *, github_root: bool
+    archive: ZipFile, subdir: str | None, *, github_root: bool, archive_hash: str
 ) -> TextPackage:
     inventory = _Inventory()
     candidates = []
@@ -249,4 +270,4 @@ def _read_archive(
         if item.path.startswith(prefix)
     )
     with archive.open(entry) as file:
-        return TextPackage(read_source(file), folder or None, files)
+        return TextPackage(read_source(file), folder or None, files, archive_hash)

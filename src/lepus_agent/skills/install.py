@@ -1,16 +1,17 @@
 """Install one checked, disabled text skill without replacing existing material."""
 
 import asyncio
-from contextlib import ExitStack
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
 
-from lepus_agent.memory.store import write_transaction
-
 from .models import SkillDocument
-from .preview import ReviewInstall, inspect_package
-from .sources import InstallRequest, staging_directory
+from .preview import ReviewInstall, SkillPreview, inspect_package
+from .publication import publication
+from .sources import InstallRequest, TextPackage
 from .store import SkillInfo, SkillRegistry
 
 
@@ -34,46 +35,51 @@ class InstallResult:
         )
 
 
-def _publish(
-    registry: SkillRegistry, scope: str, doc: SkillDocument, rollback: ExitStack
-) -> tuple[SkillInfo, bool]:
-    ref = f"{scope}/{doc.name}"
-    if existing := registry.matching_import(ref, doc.content_hash):
-        return existing, False
+@dataclass(frozen=True)
+class CheckedPackage:
+    attempt: int
+    package: TextPackage
+    doc: SkillDocument
+    preview: SkillPreview
 
-    parent = registry.project_dir if scope == "project" else registry.global_dir
-    if parent.resolve() != parent:
-        raise ValueError("安装目录不能使用符号链接")
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    folder = parent / doc.name
-    with staging_directory(registry.home) as tmp:
-        pending = tmp / "SKILL.md"
-        pending.write_bytes(doc.source.encode("utf-8"))
-        try:
-            folder.mkdir(mode=0o700)
-        except FileExistsError as exc:
-            raise ValueError("安装目录已有同名内容，不能覆盖") from exc
-        rollback.callback(folder.rmdir)
-        target = folder / "SKILL.md"
-        pending.rename(target)
-        rollback.callback(target.unlink, missing_ok=True)
-    item = registry.register(ref, origin="imported")
-    if item.content_hash != doc.content_hash:
-        raise ValueError("安装期间文件发生变化")
-    return item, True
+    def save(self, db: sqlite3.Connection) -> None:
+        db.execute(
+            """INSERT INTO skill_packages(source_id,source,content_hash,manifest,archive_hash,package_hash)
+               VALUES(?,?,?,?,?,?)""",
+            (
+                self.attempt,
+                self.doc.source,
+                self.doc.content_hash,
+                self.package.manifest,
+                self.package.archive_hash,
+                self.package.digest,
+            ),
+        )
 
 
-async def install_skill(
-    registry: SkillRegistry,
-    request: InstallRequest,
-    *,
-    turn_id: str | None = None,
-    review: ReviewInstall | None = None,
-) -> InstallResult:
-    """Keep network I/O outside the write lock. Publish the file and provenance together."""
+def finish(
+    db: sqlite3.Connection, attempt: int, item: SkillInfo, *, created: bool
+) -> None:
+    db.execute(
+        """UPDATE skill_sources SET status=?,skill_id=?,version=?,finished_at=? WHERE id=?""",
+        (
+            "installed" if created else "unchanged",
+            item.id,
+            item.version,
+            time(),
+            attempt,
+        ),
+    )
+
+
+@asynccontextmanager
+async def checked_source(
+    registry: SkillRegistry, request: InstallRequest, *, turn_id: str | None = None
+) -> AsyncIterator[CheckedPackage]:
+    """Keep network I/O and any review outside the write transaction."""
     db = registry.db
     if db.in_transaction:
-        raise ValueError("请在事务外安装技能")
+        raise ValueError("请在事务外安装或更新技能")
     with db:
         attempt = db.execute(
             """INSERT INTO skill_sources(workspace,turn_id,scope,kind,location,revision,subdir,started_at)
@@ -98,34 +104,14 @@ async def install_skill(
                 (time(), sha, attempt),
             )
         package = request.read(data, workspace, registry.home)
-        doc, preview = inspect_package(request, package, sha)
-        del data, package
+        del data
+        doc, preview = inspect_package(request, package, sha, db=db)
         with db:
             db.execute(
                 "UPDATE skill_sources SET checked_at=?,subdir=? WHERE id=?",
                 (time(), preview.subdir, attempt),
             )
-        # The approval covers these exact bytes. Never reopen a mutable source after review.
-        approved = review is None or await review(preview)
-        if preview.script_dependent:
-            raise ValueError("技能依赖脚本，当前仅支持纯文本，未安装")
-        if approved is not True:
-            raise InstallDeclined("已取消技能安装")
-        with ExitStack() as rollback:
-            with write_transaction(db):
-                item, created = _publish(registry, request.scope, doc, rollback)
-                db.execute(
-                    """UPDATE skill_sources SET status=?,skill_id=?,version=?,finished_at=? WHERE id=?""",
-                    (
-                        "installed" if created else "unchanged",
-                        item.id,
-                        item.version,
-                        time(),
-                        attempt,
-                    ),
-                )
-            rollback.pop_all()
-        return InstallResult(item, created, sha)
+        yield CheckedPackage(attempt, package, doc, preview)
     except (Exception, asyncio.CancelledError) as exc:
         status = (
             "cancelled"
@@ -134,7 +120,33 @@ async def install_skill(
         )
         with db:
             db.execute(
-                "UPDATE skill_sources SET status=?,finished_at=? WHERE id=?",
+                "UPDATE skill_sources SET status=?,finished_at=? WHERE id=? AND status='pending'",
                 (status, time(), attempt),
             )
         raise
+
+
+async def install_skill(
+    registry: SkillRegistry,
+    request: InstallRequest,
+    *,
+    turn_id: str | None = None,
+    review: ReviewInstall | None = None,
+) -> InstallResult:
+    async with checked_source(registry, request, turn_id=turn_id) as checked:
+        preview = checked.preview
+        approved = review is None or await review(preview)
+        if preview.script_dependent:
+            raise ValueError("技能依赖脚本，当前仅支持纯文本，未安装")
+        if approved is not True:
+            raise InstallDeclined("已取消技能安装")
+        with publication(
+            registry, request.scope, checked.doc, installation=checked.attempt
+        ) as existing:
+            item = existing or registry.register(
+                f"{request.scope}/{checked.doc.name}", origin="imported"
+            )
+            if existing is None:
+                checked.save(registry.db)
+            finish(registry.db, checked.attempt, item, created=existing is None)
+        return InstallResult(item, existing is None, preview.commit_sha)

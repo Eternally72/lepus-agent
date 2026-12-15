@@ -81,3 +81,43 @@ SKILL_SCHEMA = (
        WHEN new.enabled=0 OR new.version!=old.version
        BEGIN DELETE FROM skill_fts WHERE rowid=old.id; END""",
 )
+
+SKILL_UPDATES = (
+    # The upstream text can differ from the published version after a local edit.
+    """CREATE TABLE skill_packages (
+        source_id INTEGER PRIMARY KEY REFERENCES skill_sources,
+        source TEXT NOT NULL, content_hash TEXT NOT NULL, manifest TEXT, archive_hash TEXT, package_hash TEXT
+    )""",
+    """INSERT INTO skill_packages(source_id,source,content_hash)
+       SELECT s.id,v.source,v.content_hash FROM skill_sources s JOIN skill_versions v
+         ON v.skill_id=s.skill_id AND v.version=s.version WHERE s.status='installed'""",
+    # Full local snapshots already live in skill_versions. Bind each to the upstream
+    # in effect at that version, even if a newer package is installed later.
+    """CREATE VIEW skill_overrides AS
+       SELECT v.skill_id,v.version,p.source_id,v.source,v.content_hash
+       FROM skill_versions v JOIN skill_packages p ON p.source_id=(
+           SELECT s.id FROM skill_sources s WHERE s.skill_id=v.skill_id
+             AND s.version<=v.version AND s.status='installed'
+           ORDER BY s.version DESC LIMIT 1)
+       WHERE v.content_hash!=p.content_hash""",
+    """CREATE TABLE skill_pending (
+        source_id INTEGER PRIMARY KEY REFERENCES skill_packages,
+        skill_id INTEGER NOT NULL UNIQUE, base_version INTEGER NOT NULL,
+        candidate TEXT, candidate_hash TEXT, checker TEXT NOT NULL, policy TEXT NOT NULL,
+        CHECK((candidate IS NULL)=(candidate_hash IS NULL)),
+        FOREIGN KEY(skill_id,base_version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    """CREATE TABLE skill_checks (
+        package_hash TEXT NOT NULL, checker TEXT NOT NULL, policy TEXT NOT NULL,
+        script_dependent INTEGER NOT NULL CHECK(script_dependent IN (0,1)),
+        PRIMARY KEY(package_hash,checker,policy)
+    )""",
+    # Committed before a filesystem write, removed atomically with the new version.
+    """CREATE TABLE skill_publications (
+        workspace TEXT NOT NULL, name TEXT NOT NULL, token TEXT NOT NULL,
+        skill_id INTEGER, version INTEGER, new_hash TEXT NOT NULL,
+        installation INTEGER REFERENCES skill_sources,
+        PRIMARY KEY(workspace,name),
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+)

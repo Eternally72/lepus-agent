@@ -1,14 +1,21 @@
 """Local, bounded inspection of text-only skill packages. Never a model message."""
 
 import re
+import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+from lepus_agent.memory.store import write_transaction
 
 from .loader import parse_skill
 from .models import SkillDocument
 from .policy import required_tools
 from .sources import InstallRequest, PackageFile, TextPackage
+
+# Bump independently when detection or the text-only acceptance rules change.
+CHECKER_VERSION = "1"
+POLICY_VERSION = "1"
 
 _SCRIPT_SUFFIXES = {
     ".py",
@@ -117,20 +124,50 @@ class SkillPreview:
 type ReviewInstall = Callable[[SkillPreview], Awaitable[bool]]
 
 
-def inspect_package(
-    request: InstallRequest, package: TextPackage, sha: str | None
-) -> tuple[SkillDocument, SkillPreview]:
-    doc = parse_skill(package.source)
+def _depends_on_scripts(doc: SkillDocument, scripts: tuple[str, ...]) -> bool:
     metadata = doc.frontmatter.get("metadata", {}).get("lepus", {})
-    declared = isinstance(metadata, dict) and metadata.get("required-scripts")
-    scripts = tuple(sorted(file.path for file in package.files if _script(file)))
+    if isinstance(metadata, dict) and metadata.get("required-scripts"):
+        return True
     script_paths = {path.casefold() for path in scripts}
     commands = (
         match[1].casefold().rstrip(".") for match in _SCRIPT_COMMAND.finditer(doc.body)
     )
-    invokes_script = any(
-        path.startswith("scripts/") or path in script_paths for path in commands
-    )
+    return any(path.startswith("scripts/") or path in script_paths for path in commands)
+
+
+def _check_scripts(
+    db: sqlite3.Connection | None,
+    package: TextPackage,
+    doc: SkillDocument,
+    scripts: tuple[str, ...],
+) -> bool:
+    if db is None:
+        return _depends_on_scripts(doc, scripts)
+    key = (package.digest, CHECKER_VERSION, POLICY_VERSION)
+    row = db.execute(
+        "SELECT script_dependent FROM skill_checks WHERE package_hash=? AND checker=? AND policy=?",
+        key,
+    ).fetchone()
+    if row:
+        return bool(row[0])
+    decision = _depends_on_scripts(doc, scripts)
+    with write_transaction(db):
+        db.execute(
+            "INSERT OR IGNORE INTO skill_checks VALUES(?,?,?,?)", (*key, decision)
+        )
+    return decision
+
+
+def inspect_package(
+    request: InstallRequest,
+    package: TextPackage,
+    sha: str | None,
+    *,
+    db: sqlite3.Connection | None = None,
+) -> tuple[SkillDocument, SkillPreview]:
+    # Neither path safety, document parsing, nor user approval may be cached.
+    doc = parse_skill(package.source)
+    scripts = tuple(sorted(file.path for file in package.files if _script(file)))
     preview = SkillPreview(
         request=request,
         commit_sha=sha,
@@ -144,7 +181,7 @@ def inspect_package(
         scripts=scripts,
         required_tools=required_tools(doc),
         allowed_tools=doc.frontmatter.get("allowed-tools", ""),
-        script_dependent=bool(declared or invokes_script),
+        script_dependent=_check_scripts(db, package, doc, scripts),
     )
     return doc, preview
 

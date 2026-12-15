@@ -342,11 +342,37 @@ uv run lepus-skill rollback project/project-guide 1 --version 2
 
 `diff` 省略第二个版本时与当前版比较。最后一条命令将 v1 恢复为**停用的 v3**，保留 v1、v2、原始来源和本地别名。重新核对后可用 `uv run lepus-skill enable project/project-guide 3` 启用。当前版本不符、文件存在未登记改动或快照校验失败时，回滚会拒绝覆盖。
 
+## 更新外部技能与中断恢复
+
+`update` 从已导入技能的安装来源重新取包，检查后暂存差异。**只有 `apply` 才会替换托管文件**。待发布期间，原文件、已启用版本和检索索引保持原状。此流程无需模型凭据，GitHub 来源需要联网。
+
+假设 `project/project-guide` 当前是 v1，且上游已经修改了原文。可先查看再决定是否发布。
+
+```bash
+uv run lepus-skill update project/project-guide --version 1
+uv run lepus-skill pending project/project-guide
+```
+
+第一条命令使用最近一次发布的上游来源。GitHub 来源可以追加 `--ref 分支或标签或提交`，实际下载仍锁定到完整提交 SHA。来自本地路径的全局技能需回到原导入项目更新。内容未变化时不生成待发布记录。
+
+如果显示更新编号 `#2`，从以下两条命令中选择一条。编号和当前版本以实际输出为准。发布只使用已检查的快照，源文件后续变化不会影响本次结果。
+
+```bash
+uv run lepus-skill apply project/project-guide 2 --version 1
+uv run lepus-skill discard project/project-guide 2
+```
+
+- 发布会创建默认停用的新版本。通过 `show` 查看原文、来源和本地覆盖，确认后再 `enable`。取消只丢弃对应的待发布内容。一个技能同时只保留一份待处理更新。
+- CLI 和 TUI 都可以输入 `/skill update project/project-guide --version 1`、`/skill pending project/project-guide` 等同名命令。TUI 在发布或取消前还会显示差异并请求确认。模型无法调用更新或发布操作。
+- 手动修改托管文件后先运行 `scan`。更新会比较上游原文、本地快照和上游新版。可明确定位且互不重叠的改动会合并。冲突时 `pending` 展示本地与上游的差异，禁止直接发布。先核对差异，取消本次更新，再手动整理托管副本并扫描。
+- 仅保存所选技能的上游 `SKILL.md`、文件清单和来源，ZIP 额外记录归档哈希。随附脚本不会被安装或执行。更新期间若修改了本地文件、基础版本或检查策略，请重新核对后再操作。
+- 发布期间进程被中断，下一次打开技能库时会按发布记录和文件哈希检查。若文件仍是未提交的写入，恢复上一版。若又被手动修改，保留现场并提示检查。已提交的更新仍用 `rollback` 恢复历史版本。
+
 ## 查看和停用技能
 
 在 CLI 或 TUI 输入 `/skills`，或运行 `./start_cli.sh '/skills'` 查看已启用的技能。文件已变化或所需工具不可用时会标出原因。用 `/skills list [关键词]` 查看全部登记项。用 `/skill project/project-guide` 查看快照，`/skill history project/project-guide` 查看历史，`/skill diff project/project-guide 1` 对比 v1 与当前版。
 
-CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例如 `/skills enable project/project-guide 1`。管道输入只能执行只读操作。TUI 在输入框中支持预览包、安装和只读查询，启停与回滚通过面板确认，扫描使用独立命令。
+CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例如 `/skills enable project/project-guide 1`。管道输入只能执行只读操作。TUI 在输入框中支持预览包、安装、更新和只读查询，启停与回滚通过面板确认，扫描使用独立命令。
 
 | TUI 操作 | 快捷键 |
 | --- | --- |

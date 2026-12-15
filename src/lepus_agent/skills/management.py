@@ -36,11 +36,11 @@ def label(item: SkillInfo, problem: str = "") -> str:
     return f"${item.ref}  v{item.version}  ·  {state} · {item.origin} · {summary[:120]}"
 
 
-def _source(registry: SkillRegistry, item: SkillInfo) -> str:
+def _source(registry: SkillRegistry, item: SkillInfo, version: int) -> str:
     row = registry.db.execute(
         """SELECT workspace,kind,location,revision,commit_sha,subdir,version FROM skill_sources
-           WHERE skill_id=? AND status='installed' ORDER BY id LIMIT 1""",
-        (item.id,),
+           WHERE skill_id=? AND status='installed' AND version<=? ORDER BY version DESC LIMIT 1""",
+        (item.id, version),
     ).fetchone()
     if not row:
         return item.origin
@@ -59,10 +59,22 @@ def show(registry: SkillRegistry, ref: str, version: int | None = None) -> str:
     state = "已启用" if item.enabled else "未启用"
     lines = [
         f"{item.ref} v{snap.version}  ·  当前 v{item.version}（{state} · {item.status}）",
-        f"来源   {_source(registry, item)}",
+        f"来源   {_source(registry, item, snap.version)}",
         f"维护者   {item.owner}  ·  本版 {snap.author} · {snap.reason}",
         f"SKILL.md SHA-256   {snap.document.content_hash}",
     ]
+    if registry.db.execute(
+        "SELECT 1 FROM skill_overrides WHERE skill_id=? AND version=?",
+        (item.id, snap.version),
+    ).fetchone():
+        lines.append("本版包含本地覆盖")
+    pending = registry.db.execute(
+        """SELECT u.source_id FROM skill_pending u JOIN skill_sources s ON s.id=u.source_id
+           WHERE u.skill_id=? AND (s.workspace=? OR s.kind='github')""",
+        (item.id, registry.workspace),
+    ).fetchone()
+    if pending and snap.version == item.version:
+        lines.append(f"待发布更新 #{pending[0]} · /skill pending {item.ref}")
     if item.local_aliases:
         lines.append("本地别名   " + "、".join(item.local_aliases))
     return plain("\n".join(lines) + "\n\n" + snap.document.source.replace("\r\n", "\n"))
@@ -91,11 +103,20 @@ def diff(
     item = registry.get(ref)
     old = registry.snapshot(item.id, version=before)
     new = registry.snapshot(item.id, version=item.version if after is None else after)
+    return source_diff(
+        old.document.source,
+        new.document.source,
+        f"{item.ref} v{old.version}",
+        f"{item.ref} v{new.version}",
+    )
+
+
+def source_diff(before: str, after: str, old_label: str, new_label: str) -> str:
     changes = unified_diff(
-        StringIO(old.document.source, newline="").readlines(),
-        StringIO(new.document.source, newline="").readlines(),
-        fromfile=f"{item.ref} v{old.version}",
-        tofile=f"{item.ref} v{new.version}",
+        StringIO(before, newline="").readlines(),
+        StringIO(after, newline="").readlines(),
+        fromfile=old_label,
+        tofile=new_label,
     )
     # A missing final newline must not join two diff lines or hide a change.
     lines = [

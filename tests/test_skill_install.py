@@ -145,7 +145,7 @@ class InstallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.attempts(), [("directory", "failed", 1, 1)])
         self.assertFalse(self.target.parent.exists())
         self.assertEqual(self.registry.list(include_disabled=True), [])
-        self.assertEqual(list((self.home / "skills/staging").iterdir()), [])
+        self.assertEqual(list((self.home / "skills/staging").glob("*")), [])
         self.db.execute("DROP TRIGGER fail")
         self.assertTrue((await self.install()).created)
 

@@ -18,7 +18,7 @@ from lepus_agent.lepus_tui.dialogs import (
 from lepus_agent.lepus_tui.main import main as tui_main
 from lepus_agent.memory.history import list_sessions, open_session, read_history
 from lepus_agent.provider.base import AssistantMessage, TextMessage
-from lepus_agent.skills import SkillRegistry, load_skill
+from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill, load_skill
 from lepus_agent.skills.evaluation import evaluate
 from lepus_agent.terminal import Conversation
 from lepus_agent.tools import ToolCall, ToolResult
@@ -217,6 +217,62 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.registry.get(GUIDE.name).version, 2)
             self.assertEqual(app.chat.history, [])
             self.assertEqual(list_sessions(self.home), [])
+        self.connect.assert_not_called()
+
+    def test_cli_updates_are_explicit_local_and_not_executable_by_pipe(self):
+        os.environ.clear()
+        path = Path("SKILL.md")
+        path.write_text(GUIDE.source)
+        ref = "project/project-guide"
+        self.cli("/skills install SKILL.md")
+        self.cli(f"/skill enable {ref} 1")
+        path.write_text(GUIDE.source + "\n新增例子")
+        stage = f"/skill update {ref} --version 1"
+        self.cli(stdin=f"{stage}\n/exit\n")
+        self.assertFalse(
+            self.registry.db.execute("SELECT * FROM skill_pending").fetchall()
+        )
+        result = self.cli(stage)
+        self.assertIn("+新增例子", result)
+        self.assertIn("更新 #2", result)
+        self.assertEqual(result, self.cli(f"/skill pending {ref}"))
+        self.cli(
+            stdin=f"/skill apply {ref} 2 --version 1\n/skill discard {ref} 2\n/exit\n"
+        )
+        self.assertEqual(self.registry.resolve(ref).version, 1)
+        self.assertIn("已取消", self.cli(f"/skill discard {ref} 2"))
+        self.cli(stage)
+        self.cli(f"/skill apply {ref} 2 --version 1", code=1)
+        self.assertIn("未启用", self.cli(f"/skill apply {ref} 3 --version 1"))
+        self.assertEqual(self.registry.snapshot(ref).document.source, path.read_text())
+        self.assertFalse(list_sessions(self.home))
+        self.connect.assert_not_called()
+
+    async def test_offline_tui_update_and_confirm_do_not_send_snapshots(self):
+        os.environ.clear()
+        path = Path("SKILL.md")
+        path.write_text(GUIDE.source)
+        ref = "project/project-guide"
+        await install_skill(self.registry, InstallRequest("SKILL.md"))
+        path.write_text(GUIDE.source + "\n新版本")
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test(size=(50, 18)) as pilot:
+            app.editor.load_text(f"/skill update {ref} --version 1")
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, SkillDetails)
+            self.assertIn("+新版本", app.screen.text)
+            await pilot.press("escape")
+            await pilot.pause()
+            for choice, expected in (("n", 1), ("y", 2)):
+                app.editor.load_text(f"/skill apply {ref} 2 --version 1")
+                await pilot.press("enter")
+                self.assertIn("发布", app.screen.question)
+                await pilot.press(choice)
+                await pilot.pause()
+                self.assertEqual(self.registry.get(ref).version, expected)
+            self.assertFalse(self.registry.get(ref).enabled)
+            self.assertEqual(app.chat.history, [])
+            self.assertFalse(list_sessions(self.home))
         self.connect.assert_not_called()
 
     def test_cli_install_accepts_quoted_paths_but_not_piped_mutations(self):

@@ -47,6 +47,10 @@ HELP = """ /new [名称]      开始新会话
  /skill history 名称    查看版本历史
  /skill diff 名称 旧版 [新版]    比较快照
  /skill rollback 范围/名称 旧版 --version 当前版本    恢复为停用的新版本
+ /skill update 范围/名称 --version 当前版本 [--ref 上游版本]   检查并暂存更新
+ /skill pending 范围/名称    查看待发布差异
+ /skill apply 范围/名称 更新编号 --version 当前版本   发布为停用的新版本
+ /skill discard 范围/名称 更新编号   取消更新
  /skills scan    登记托管目录的手动改动
  /skills preview 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills install 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]

@@ -1,6 +1,6 @@
 # Lepus Skills 模块开发方案
 
-**状态 · V2.1 S11～S13 已实现，下一项 S14 更新恢复　｜　2026-12-15　｜　开发基线 `main@8ac3d28`**
+**状态 · V2.1 S11～S14 已实现，下一项 V2.2 S21 创建　｜　2026-12-15　｜　开发基线 `main@8ac3d28`**
 
 目标是让用户通过自然语言教会 Lepus 一套工作方法，能在相似任务中复用、核对来源、纠正错误和恢复旧版本。长期使用时，Lepus 可以在授权范围内学习，尽量减少打断。
 
@@ -149,6 +149,8 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 | V2.0 | `skill_fts` | 可重建的名称、别名、描述、条件和正文索引，排除未发布内容 |
 | V2.0 | `skill_usage` | 轮次、版本、触发方式、选择理由、执行状态、可用反馈。重复事件幂等，允许结果未知 |
 | V2.1 | `skill_sources`、`skill_enable_events` | 每次安装的来源、固定提交、获取与检查时间、安装结果及关联版本，已登记技能的启停变化 |
+| V2.1 | `skill_packages`、`skill_overrides`、`skill_pending` | 上游原文与清单、按发布历史关联本地覆盖的视图、待发布快照与冲突 |
+| V2.1 | `skill_checks`、`skill_publications` | 静态检查缓存、文件发布和恢复记录 |
 | V2.2～V2.3 | `skill_candidates` | 证据轮次和关联记忆版本、候选补丁、基础版本、审核状态 |
 | V2.4 | `skill_evaluations` | 样例集版本、模型设置、基线与候选结果、退化项、成本和发布决定 |
 
@@ -258,9 +260,10 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
   - [17 个安装测试](../tests/test_skill_install.py)及[终端回归](../tests/test_skill_terminals.py)覆盖同包重试、并发安装、版本冲突、下载失败、取消、审批、损坏归档、事务回滚和 v9 升 v10。全量 251 个测试通过。解包后的 wheel 重跑 13 个终端测试。另用 GitHub 公开示例仓库验证提交解析和下载，安装内容使用自建夹具。
 - [x] **S12 检查与预览。** 已在 `feat/skills@35d705b` 实现[包检查和临时目录隔离](../src/lepus_agent/skills/sources.py)、[本地预览](../src/lepus_agent/skills/preview.py)及[终端审核](../README.md#预览技能包)。模型安装请求分别确认获取来源和写入文本。
   - [12 个专项测试](../tests/test_skill_preview.py)覆盖文件清单、归档路径冲突、限额、控制字符、脚本依赖、审核期间换源、取消及拒绝后的模型访问。全量 266 个测试通过，解包后的 wheel 重跑 16 个终端测试。GitHub 下载使用模拟响应。
-- [x] **S13 管理入口。** 已在 `feat/skills` 实现[独立命令](../src/lepus_agent/lepus_cli/skills.py)、[共享命令解析与调度](../src/lepus_agent/skills/commands.py)、[本地快照与差异](../src/lepus_agent/skills/management.py)、[版本回滚](../src/lepus_agent/skills/store.py)和 [TUI 面板](../src/lepus_agent/lepus_tui/dialogs.py)。参见[管理技能版本](../README.md#管理技能版本)。
+- [x] **S13 管理入口。** 已在 `feat/skills@5159720` 实现[独立命令](../src/lepus_agent/lepus_cli/skills.py)、[共享命令解析与调度](../src/lepus_agent/skills/commands.py)、[本地快照与差异](../src/lepus_agent/skills/management.py)、[版本回滚](../src/lepus_agent/skills/store.py)和 [TUI 面板](../src/lepus_agent/lepus_tui/dialogs.py)。参见[管理技能版本](../README.md#管理技能版本)。
   - [8 个专项测试](../tests/test_skill_management.py)与[终端测试](../tests/test_skill_terminals.py)覆盖版本校验、来源、范围隔离、控制字符、索引、文件变化、写入与提交失败、离线命令和小屏交互。全量 277 个测试通过，解包后的 wheel 重跑 19 个终端测试。另用临时资料库验证单次命令、启动脚本及回滚前后的原文字节。
-- [ ] **S14 更新恢复。** 原始包、本地覆盖和待发布变更分开记录。按内容哈希、检查器版本和策略版本缓存检查结果。更新中断时上一可用版本仍能恢复。
+- [x] **S14 更新恢复。** 已在 `feat/skills` 实现[分层记录](../src/lepus_agent/skills/schema.py)、[上游更新与合并](../src/lepus_agent/skills/updates.py)、[静态检查缓存](../src/lepus_agent/skills/preview.py)及[发布与恢复](../src/lepus_agent/skills/publication.py)。参见[更新外部技能与中断恢复](../README.md#更新外部技能与中断恢复)。
+  - [16 个专项测试](../tests/test_skill_updates.py)覆盖 v10 升 v11、来源隔离、覆盖重放、冲突、缓存失效、审批过期和子进程强制退出。全量 295 个测试通过，解包后的 wheel 重跑 21 个终端测试。本地命令使用独立临时资料库实测，GitHub 下载使用模拟响应。
 
 **验收**　同一包经不同入口安装结果相同。重复安装幂等。拒绝、无权限、恶意压缩包、离线下载失败和更新冲突不会激活新内容。安装含脚本的包时明确显示文本兼容范围，依赖脚本才能完成的流程不得伪装成可用。
 
@@ -284,7 +287,16 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 - `uv run lepus-skill`、CLI 的 `/skills` 和 `/skill` 共用子命令。裸 `/skills` 保持已启用项视图。独立命令的 `list`、`/skills list` 和 TUI 的 `Ctrl+K` 包含未启用项。搜索只读本地元数据。显式 `scan` 才登记托管目录中的新文件和变更。
 - `show`、`history`、`diff` 按当前工作区和全局范围读取已登记快照。包来源取首次安装记录，其他项目的本地来源路径不展示。终端以纯文本显示本地内容。模型没有管理工具，已有的 `skill_install` 仍只能按审批流程导入。
 - 启停、回滚绑定完整名称与已核对的版本。TUI 不跨确认等待持有数据库事务。回滚前检查快照、磁盘哈希、文件类型与来源。写入同目录临时文件并原子替换，事务失败时仅在替换内容仍匹配的情况下恢复旧文件。随附技能禁止回滚。
-- 回滚只改托管副本，沿用 SQLite v10，追加 `parent_version=当前版本`、`author=user`、`reason=rollback:v目标版本` 的停用快照，保留原始来源和本地别名。版本指针、启停事件与索引在同一事务中更新。文件系统和 SQLite 之间的进程异常中断恢复留给 S14。
+- 回滚只改托管副本，沿用 SQLite v10，追加 `parent_version=当前版本`、`author=user`、`reason=rollback:v目标版本` 的停用快照，保留原始来源和本地别名。版本指针、启停事件与索引在同一事务中更新。文件系统和 SQLite 之间的进程异常中断恢复见 S14。
+
+#### S14 更新恢复约定
+
+- SQLite v11 将已安装的上游文本和清单放入 `skill_packages`，与 `skill_sources` 按来源编号关联。只保存该版本支持的原始文本包，ZIP 与 GitHub 归档额外保存 SHA-256，不复制脚本内容。迁移只从已有成功安装记录对应的版本回填原文和哈希，不推测历史清单和归档哈希。
+- `skill_versions` 保留完整的实际发布内容。`skill_overrides` 视图把每个版本关联到当时的上游包，识别手工修改、回滚及重放后与上游不同的版本。`skill_pending` 单独保存待发布内容，绑定来源编号、技能、基础版本、候选哈希与检查版本。冲突保留上游包，候选为空。待发布内容不会进入索引或模型消息。
+- `stage_update()` 只接受明确范围内有来源记录的外部技能。复用安装时的获取、清单和文档检查。上游、本地和新包按行比较，无法唯一定位或重叠的改动交给用户处理。合并结果再次检查。显式 `apply_update()` 绑定更新编号和当前版本，只发布已暂存的原文。检查器或策略变化时需要重新准备。`discard_update()` 取消后仍保留来源尝试记录。
+- `skill_checks` 按原文字节哈希、规范化清单和可用的归档哈希生成包指纹，再结合检查器与策略版本缓存脚本依赖判断。目录来源只检查随附文件路径、大小和可执行标志。缓存不保存授权。路径、链接、归档限额和文档格式仍逐次检查。单独的只读预览不打开数据库。
+- 首次安装、更新和回滚在文件写入前提交 `skill_publications` 记录，持有资料库发布锁，使用同目录临时文件并原子替换。发布版本、来源、启停、索引、待发布状态与清除发布记录在同一 SQLite 事务内完成。网络请求和人工审核在事务和发布锁之外。
+- 事务失败立即恢复。打开技能库和扫描前检查当前工作区与全局的未完成发布。只撤销匹配预期哈希的文件，保留其他改动，拒绝通过链接写入。未提交的更新保留待发布记录和旧版授权。已成功提交的更新默认停用。此机制针对进程中断，未验证断电或存储介质故障。
 
 ### V2.2 用户主动学习
 

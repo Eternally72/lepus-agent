@@ -2,7 +2,6 @@
 
 import json
 import sqlite3
-from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import time
@@ -15,6 +14,7 @@ from .discovery import directories
 from .frontmatter import validate_name
 from .loader import parse_skill
 from .models import SkillDocument, text_hash
+from .publication import publication, recover
 from .versions import RuleRevision, SkillVersion, revisions
 
 type Origin = Literal["user", "bundled", "imported", "learned"]
@@ -86,6 +86,7 @@ class SkillRegistry:
         self._dirs = directories(home, self.workspace)
         self.project_dir = self._dirs["project"].path
         self.global_dir = self._dirs["global"].path
+        recover(self)
 
     def _entries(self, where: str, *args) -> list[SkillInfo]:
         rows = self.db.execute(_INFO + where, (self.workspace, *args))
@@ -275,29 +276,15 @@ class SkillRegistry:
         """Restore a past snapshot as a new, disabled local version."""
         if self.db.in_transaction:
             raise ValueError("请在事务外回滚技能")
-        scope, name = _qualified(ref)
-        directory = self._dirs[scope]
-        with ExitStack() as undo:
-            with write_transaction(self.db):
-                item = self._editable(ref, version)
-                if item.origin == "bundled":
-                    raise ValueError("随附技能只读，不能回滚")
-                self._check_file(item)
-                if type(target) is not int or not 1 <= target < version:
-                    raise ValueError("无效的技能版本")
-                prior = self.snapshot(item.id, version=target).document
-                if prior.content_hash == item.content_hash:
-                    raise ValueError("请选择与当前内容不同的历史版本")
-                current = self.snapshot(item.id).document
-                result = self._save(scope, prior, None, rollback_from=target)
-                directory.replace(name, prior.source, expected=current.content_hash)
-                # If COMMIT fails, restore only our own write, never a newer edit.
-                undo.callback(
-                    directory.replace, name, current.source, expected=prior.content_hash
-                )
-                self._check_file(result)
-            undo.pop_all()
-        return result
+        scope, _ = _qualified(ref)
+        item = self._editable(ref, version)
+        if type(target) is not int or not 1 <= target < version:
+            raise ValueError("无效的技能版本")
+        prior = self.snapshot(item.id, version=target).document
+        if prior.content_hash == item.content_hash:
+            raise ValueError("请选择与当前内容不同的历史版本")
+        with publication(self, scope, prior, current=item):
+            return self._save(scope, prior, None, rollback_from=target)
 
     def _save(
         self,
@@ -306,13 +293,14 @@ class SkillRegistry:
         origin: Origin | None,
         *,
         rollback_from: int | None = None,
+        upstream: bool = False,
     ) -> SkillInfo:
         workspace = self.workspace if scope == "project" else ""
         existing = self._entries(" AND s.workspace=? AND s.name=?", workspace, doc.name)
         old = existing[0] if existing else None
         if old and origin and old.origin != origin:
             raise ValueError("不能更换已登记技能的来源")
-        if old and old.content_hash == doc.content_hash:
+        if old and not upstream and old.content_hash == doc.content_hash:
             if old.status != "ready":
                 self.db.execute(
                     "UPDATE skills SET status='ready' WHERE id=?", (old.id,)
@@ -338,6 +326,8 @@ class SkillRegistry:
         rules = revisions(doc, previous)
         author = _OWNERS[origin] if origin else "local"
         reason = "file_changed" if old else "registered"
+        if upstream:
+            author, reason = "external", "upstream_update"
         if rollback_from is not None:
             author, reason = "user", f"rollback:v{rollback_from}"
         self.db.execute(
@@ -375,6 +365,7 @@ class SkillRegistry:
 
     def scan(self) -> tuple[ScanIssue, ...]:
         """Reconcile this project and global files without locking out other session writers."""
+        recover(self)
         issues: list[ScanIssue] = []
         prior = self.list(include_disabled=True)
         existing = {s.ref: s for s in prior}

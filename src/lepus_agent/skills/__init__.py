@@ -7,6 +7,7 @@ from .models import SkillDocument, SkillRule, SkillSection
 from .preview import ReviewInstall, SkillPreview, preview_skill
 from .sources import InstallRequest
 from .store import ScanIssue, SkillInfo, SkillRegistry
+from .updates import apply_update, discard_update, pending_update, stage_update
 from .usage import SkillUsage, SkillUsageStore
 from .versions import RuleRevision, SkillVersion
 
@@ -27,8 +28,12 @@ __all__ = [
     "SkillUsage",
     "SkillUsageStore",
     "SkillVersion",
+    "apply_update",
+    "discard_update",
     "install_skill",
     "load_skill",
     "parse_skill",
+    "pending_update",
     "preview_skill",
+    "stage_update",
 ]
