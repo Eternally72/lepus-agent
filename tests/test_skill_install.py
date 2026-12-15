@@ -363,7 +363,7 @@ class InstallTests(unittest.IsolatedAsyncioTestCase):
             Mock(complete=complete),
             home=self.home,
             workspace=self.root,
-            policy=ToolPolicy(overrides or {}, confirm),
+            policy=ToolPolicy(overrides or {}, confirm, AsyncMock(return_value=True)),
             skill_policy=SkillPolicy("auto"),
         )
         first, second = complete.await_args_list
@@ -414,16 +414,21 @@ class InstallTests(unittest.IsolatedAsyncioTestCase):
     async def test_installer_not_offered_without_intent_permissions_or_approval_ui(
         self,
     ):
+        interactive = ToolPolicy(confirm=AsyncMock(), review_install=AsyncMock())
         for prompt, mode, policy in (
-            ("早上好", "auto", ToolPolicy(confirm=AsyncMock())),
-            ("如何安装技能", "explicit", ToolPolicy(confirm=AsyncMock())),
-            ("不要下载 Skills", "auto", ToolPolicy(confirm=AsyncMock())),
-            ("Install this skill", "off", ToolPolicy(confirm=AsyncMock())),
+            ("早上好", "auto", interactive),
+            ("如何安装技能", "explicit", interactive),
+            ("不要下载 Skills", "auto", interactive),
+            ("Install this skill", "off", interactive),
             (
                 "Install this skill",
                 "explicit",
-                ToolPolicy({"skill_install": Permission.DENY}, AsyncMock()),
+                ToolPolicy(
+                    {"skill_install": Permission.DENY}, AsyncMock(), AsyncMock()
+                ),
             ),
+            ("请安装技能", "explicit", ToolPolicy(confirm=AsyncMock())),
+            ("请安装技能", "explicit", ToolPolicy(review_install=AsyncMock())),
             ("请安装技能", "explicit", ToolPolicy()),
         ):
             with self.subTest(prompt=prompt, mode=mode):

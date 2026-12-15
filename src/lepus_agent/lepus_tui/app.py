@@ -10,6 +10,7 @@ from textual.widgets import Button, Footer, Static, TextArea
 from textual.worker import Worker, WorkerState
 
 from lepus_agent.events import RunEvent
+from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.engine import split_selector
 from lepus_agent.terminal import (
     TURN_ERRORS,
@@ -19,7 +20,14 @@ from lepus_agent.terminal import (
 )
 from lepus_agent.tools import ToolCall
 
-from .dialogs import Approval, MemoryPanel, Sessions, SkillPanel, ToolDetails
+from .dialogs import (
+    Approval,
+    MemoryPanel,
+    Sessions,
+    SkillPanel,
+    SkillReview,
+    ToolDetails,
+)
 
 LOGO = r"""
  (\_/)    █    █▀▀  █▀█  █ █  █▀▀
@@ -139,34 +147,50 @@ class LepusApp(App[None]):
         if not prompt or self.turn is not None:
             return
         parts = prompt.split(maxsplit=2)
-        installing = parts[:2] == ["/skills", "install"]
-        if parts[0] == "/skills" and not installing:
+        inspecting = (
+            parts[0] == "/skills"
+            and len(parts) > 1
+            and parts[1] in {"install", "preview"}
+        )
+        if parts[0] == "/skills" and not inspecting:
             if prompt == "/skills":
                 self.editor.load_text("")
                 self.action_skills()
             else:
-                self.status.update("按 Ctrl+K 查看技能，或输入 /skills install 来源")
+                self.status.update("按 Ctrl+K 查看技能，或输入 /skills preview 来源")
             return
         self.editor.load_text("")
         self.send_button.label = "中断"
-        if installing:
-            self.status.update("正在导入文本技能…")
-            task = self._install(prompt, parts[2] if len(parts) == 3 else "")
+        if inspecting:
+            self.status.update("正在检查技能包…")
+            task = self._inspect_skill(
+                prompt, parts[1], parts[2] if len(parts) == 3 else ""
+            )
         else:
             self.status.update("正在准备对话…")
             task = self._respond(prompt)
-        self.turn = self.run_worker(task, name="install" if installing else "agent")
+        self.turn = self.run_worker(task, name="skills" if inspecting else "agent")
         self.refresh_bindings()
 
-    async def _install(self, prompt: str, arguments: str) -> None:
-        await self.transcript.query("#welcome").remove()
+    async def _review_install(self, preview: SkillPreview) -> bool:
+        return bool(await self.push_screen_wait(SkillReview(preview, installing=True)))
+
+    async def _inspect_skill(self, prompt: str, action: str, arguments: str) -> None:
         try:
-            result = await self.chat.install(arguments)
+            if action == "preview":
+                await self.push_screen_wait(
+                    SkillReview(await self.chat.preview(arguments))
+                )
+                return
+            result = await self.chat.install(arguments, review=self._review_install)
+        except InstallDeclined:
+            return
         except TURN_ERRORS as exc:
             await self._append("error", str(exc))
             if not self.editor.text:
                 self.editor.load_text(prompt)
             return
+        await self.transcript.query("#welcome").remove()
         await self._append("notice", result)
 
     async def _confirm(self, call: ToolCall) -> bool:
@@ -185,7 +209,9 @@ class LepusApp(App[None]):
         await self.transcript.query("#welcome").remove()
         await self._append("user", prompt)
         try:
-            answer = await self.chat.send(prompt, self._confirm, self._on_event)
+            answer = await self.chat.send(
+                prompt, self._confirm, self._on_event, self._review_install
+            )
         except TURN_ERRORS as exc:
             await self._append("error", str(exc))
             if not self.editor.text:

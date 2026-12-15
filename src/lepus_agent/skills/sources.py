@@ -2,10 +2,14 @@
 
 import os
 import stat
+import unicodedata
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from lepus_agent.workspace import open_workspace_file
@@ -14,6 +18,7 @@ from . import github
 from .loader import MAX_SKILL_BYTES, read_source
 
 MAX_ENTRIES = 2048
+MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_UNPACKED = 32 * 1024 * 1024
 
 
@@ -23,7 +28,7 @@ def _relative(name: str) -> str:
         or len(name) > 1024
         or not name.isprintable()
         or any(char in name for char in "\\:")
-        or any(part in ("", ".", "..") for part in name.split("/"))
+        or any(not part or part.endswith((" ", ".")) for part in name.split("/"))
     ):
         raise ValueError("请使用安全的相对路径，不能含绝对路径、反斜线或越界路径")
     return name
@@ -84,42 +89,138 @@ class InstallRequest:
             raise ValueError("安装来源超过大小限制")
         return data, None
 
-    def read(self, data: bytes) -> tuple[str, str | None]:
-        if self.kind not in ("zip", "github"):
-            return read_source(BytesIO(data)), self.subdir
-        try:
-            with ZipFile(BytesIO(data)) as archive:
-                return _read_archive(
-                    archive, self.subdir, github_root=self.kind == "github"
+    def read(self, data: bytes, workspace: Path, home: Path) -> TextPackage:
+        if self.kind in ("zip", "github"):
+            with staging_directory(home) as tmp:
+                # Only the trusted, fixed archive name is written. Never extract members.
+                path = tmp / "source.zip"
+                path.write_bytes(data)
+                try:
+                    with ZipFile(path) as archive:
+                        return _read_archive(
+                            archive, self.subdir, github_root=self.kind == "github"
+                        )
+                except (
+                    BadZipFile,
+                    OSError,
+                    EOFError,
+                    NotImplementedError,
+                    zlib.error,
+                    UnicodeError,
+                ) as exc:
+                    raise ValueError("无效或损坏的 ZIP 归档") from exc
+        source = read_source(BytesIO(data))
+        inventory = _Inventory()
+        if self.kind == "directory":
+            root = workspace / self.source / (self.subdir or "")
+            _inventory_directory(root, home, inventory)
+            if "SKILL.md" not in inventory.files:
+                raise ValueError("检查期间技能目录已变化")
+        else:
+            inventory.add("SKILL.md", len(data), 0, directory=False)
+        return TextPackage(source, self.subdir, tuple(inventory.files.values()))
+
+
+@contextmanager
+def staging_directory(home: Path) -> Iterator[Path]:
+    staging = home / "skills" / "staging"
+    if staging.resolve() != staging:
+        raise ValueError("安装目录不能使用符号链接")
+    staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with TemporaryDirectory(dir=staging) as tmp:
+        yield Path(tmp)
+
+
+@dataclass(frozen=True)
+class PackageFile:
+    path: str
+    size: int
+    executable: bool
+
+
+@dataclass(frozen=True)
+class TextPackage:
+    source: str
+    subdir: str | None
+    files: tuple[PackageFile, ...]
+
+
+class _Inventory:
+    """Validate all declared paths and sizes, including ignored sidecars."""
+
+    def __init__(self):
+        self.files: dict[str, PackageFile] = {}
+        self.total = 0
+        self._targets: dict[str, bool] = {}
+        self._parents: set[str] = set()
+
+    def add(self, path: str, size: int, mode: int, *, directory: bool) -> None:
+        key = unicodedata.normalize("NFC", _relative(path)).casefold()
+        if len(self._targets) >= MAX_ENTRIES or self.total + size > MAX_UNPACKED:
+            raise ValueError("技能包条目数或总大小超过限制")
+        if size > MAX_FILE_BYTES:
+            raise ValueError("技能包中的单个文件超过大小限制")
+        if stat.S_IFMT(mode) not in (0, stat.S_IFDIR if directory else stat.S_IFREG):
+            raise ValueError("技能包不允许链接、特殊文件或类型冲突")
+        if key in self._targets or (not directory and key in self._parents):
+            raise ValueError("技能包存在重复目标或目录冲突")
+        # A file must not also serve as an implicit parent, in either input order.
+        for index, char in enumerate(key):
+            if char == "/":
+                parent = key[:index]
+                if self._targets.get(parent) is False:
+                    raise ValueError("技能包存在文件与目录冲突")
+                self._parents.add(parent)
+                if len(self._parents) > MAX_ENTRIES:
+                    raise ValueError("技能包目录数超过限制")
+        self._targets[key] = directory
+        self.total += size
+        if not directory:
+            self.files[path] = PackageFile(path, size, bool(mode & 0o111))
+
+
+def _inventory_directory(root: Path, home: Path, inventory: _Inventory) -> None:
+    pending = [root]
+    while pending:
+        folder = pending.pop()
+        if folder.resolve(strict=True) != folder:
+            raise ValueError("技能目录不能使用链接")
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if (
+                    path == home
+                    or entry.name in {".git", ".lepus", ".env", ".venv"}
+                    or entry.name.startswith(".env.")
+                ):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                directory = stat.S_ISDIR(info.st_mode)
+                if not directory and info.st_nlink != 1:
+                    raise ValueError("技能包不允许硬链接")
+                inventory.add(
+                    path.relative_to(root).as_posix(),
+                    0 if directory else info.st_size,
+                    info.st_mode,
+                    directory=directory,
                 )
-        except (
-            BadZipFile,
-            OSError,
-            EOFError,
-            NotImplementedError,
-            zlib.error,
-            UnicodeError,
-        ) as exc:
-            raise ValueError("无效或损坏的 ZIP 归档") from exc
+                if directory:
+                    pending.append(path)
 
 
 def _read_archive(
     archive: ZipFile, subdir: str | None, *, github_root: bool
-) -> tuple[str, str | None]:
-    entries = archive.infolist()
-    if len(entries) > MAX_ENTRIES or sum(e.file_size for e in entries) > MAX_UNPACKED:
-        raise ValueError("ZIP 条目数或解压大小超过限制")
-    seen = set()
+) -> TextPackage:
+    inventory = _Inventory()
     candidates = []
     root = None
-    for entry in entries:
-        path = _relative(entry.orig_filename.removesuffix("/"))
-        mode = stat.S_IFMT(entry.external_attr >> 16)
-        if mode not in (0, stat.S_IFREG, stat.S_IFDIR) or entry.flag_bits & 1:
-            raise ValueError("ZIP 不允许链接、特殊文件或加密条目")
-        if path.casefold() in seen:
-            raise ValueError("ZIP 存在重复目标")
-        seen.add(path.casefold())
+    for entry in archive.infolist():
+        path = entry.orig_filename.removesuffix("/")
+        if entry.flag_bits & 1:
+            raise ValueError("ZIP 不允许加密条目")
+        inventory.add(
+            path, entry.file_size, entry.external_attr >> 16, directory=entry.is_dir()
+        )
         if github_root:
             wrapper, _, path = path.partition("/")
             if root is None:
@@ -141,5 +242,11 @@ def _read_archive(
         ZIP_DEFLATED,
     ):
         raise ValueError("SKILL.md 过大或压缩方式不受支持")
+    prefix = entry.filename.removesuffix("SKILL.md")
+    files = tuple(
+        PackageFile(item.path.removeprefix(prefix), item.size, item.executable)
+        for item in inventory.files.values()
+        if item.path.startswith(prefix)
+    )
     with archive.open(entry) as file:
-        return read_source(file), folder or None
+        return TextPackage(read_source(file), folder or None, files)

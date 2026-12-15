@@ -10,7 +10,7 @@ An open-source personal AI agent powered by a custom-built agent harness, design
 | CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
 | TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
 
-两个界面均可在未配置模型时浏览本地会话、[导入文本技能](#导入文本技能)、[查看和停用技能](#查看和停用技能)。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
+两个界面均可在未配置模型时浏览本地会话、[预览技能包](#预览技能包)、[导入文本技能](#导入文本技能)、[查看和停用技能](#查看和停用技能)。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
 
 ### CLI
 
@@ -272,6 +272,23 @@ with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as ses
 
 项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。全局启停始终需要写全 `global/<name>`。目前通过 Python 接口启用技能。
 
+## 预览技能包
+
+在 CLI 或 TUI 输入 `/skills preview tests/fixtures/skills/project-guide` 即可试用。预览和安装接受相同的来源及参数。预览只在本地显示，不调用模型，不注册技能，也不写入对话或安装记录。预览 GitHub 来源仍需联网下载。
+
+```bash
+./start_cli.sh '/skills preview tests/fixtures/skills/project-guide'
+./start_cli.sh '/skills preview "downloads/demo skills.zip" --subdir skills/demo'
+./start_cli.sh '/skills preview https://github.com/OWNER/REPO --ref v1.0 --subdir skills/demo'
+```
+
+预览会列出目标范围、来源、实际提交 SHA（GitHub）、所选子目录、文档 SHA-256、文件统计、工具声明、脚本清单、简介和正文摘录。TUI 可用方向键滚动，按 `Esc` 返回。仅预览时按 `Y` 不会安装。
+
+- 传入目录时会检查目录里的附带文件。直接指定 `SKILL.md` 时只检查该文件。ZIP 会检查整个归档的路径、类型和声明大小，预览只列所选技能目录的内容。
+- 每个包最多 2,048 个条目，总大小最多 32 MiB，单个文件最多 8 MiB，选中的 `SKILL.md` 最多 256 KiB。ZIP 下载或读取上限为 8 MiB。拒绝越界路径、链接、特殊文件和重复目标。附带文件不会解压到工作区。
+- `metadata.lepus.required-tools` 列出执行所需工具。`allowed-tools` 只作展示。运行时仍会检查工具是否可用以及用户授权。
+- 检查依据文件名、可执行标志、必需脚本声明和常见调用写法。发现必需脚本或调用随附脚本的步骤时会阻止导入。仅带有脚本的包仍可导入文本。这些规则可能漏识别或误判，无法判断全部指令是否可信，启用前请阅读完整原文。
+
 ## 导入文本技能
 
 在 CLI 或 TUI 输入框使用 `/skills install`。也可在 shell 直接运行下面的命令。第一条会将项目自带的测试示例安装到当前项目的技能库，第二条演示以单文件重复导入。其余示例请替换为实际路径、仓库与版本。
@@ -283,14 +300,16 @@ with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as ses
 ./start_cli.sh '/skills install https://github.com/OWNER/REPO --ref v1.0 --subdir skills/demo'
 ```
 
-**新安装的技能默认停用。** 安装后不会自动进入 `/skills` 列表、检索索引或模型提示。确认原文和所需工具后，按[本地注册示例](#skills-本地注册)在实际资料库中用 `registry.set_enabled("project/project-guide", True, version=1)` 启用，范围、名称和版本以安装回执为准。
+**新安装的技能默认停用。** 交互式 CLI 和 TUI 会先展示本次检查结果。按 `Y` 安装所见版本，按 `N` 取消，CLI 直接回车或 TUI 按 `Esc` 也会取消。非交互环境下，直接通过命令行参数指定的单次安装仍可导入停用的文本，管道输入不能修改技能库。
+
+安装后不会自动进入 `/skills` 列表、检索索引或模型提示。确认原文和所需工具后，按[本地注册示例](#skills-本地注册)在实际资料库中用 `registry.set_enabled("project/project-guide", True, version=1)` 启用，范围、名称和版本以安装回执为准。
 
 - 本地来源使用当前工作区内的相对路径。支持目录、名为 `SKILL.md` 的单份文件和 ZIP。路径有空格时用双引号。ZIP 中有多份技能时，用 `--subdir` 指向所需文件的父目录。
 - GitHub 仅支持公开仓库。可传入分支、标签或完整提交 SHA，省略 `--ref` 时取 `HEAD`。Lepus 记录实际下载的提交 SHA，`--subdir` 从仓库根目录算起。需要复现时请使用回执中的 SHA。
-- 安装只保留 `SKILL.md` 原文，不安装或执行脚本和其他资源。依赖这些文件的步骤可能无法使用。归档最多 8 MiB、2,048 个条目，声明的解压总量最多 32 MiB。单份文档最多 256 KiB。
+- 安装只保留 `SKILL.md` 原文，附带的脚本和其他资源不会安装或执行。单独的预览命令与后续安装会分别取件，需要固定远程版本时请用预览中的完整 SHA。
 - 默认范围为 `project`。显式加 `--scope global` 才会安装到全局库。相同范围内重复导入同名同内容的外部技能会保留启用状态和版本。内容不同、文件漂移或与用户手写技能同名时拒绝覆盖。
 
-也可以在交互终端告诉 Agent “请安装 `tests/fixtures/skills/project-guide` 里的技能”。常见中英文安装请求会临时提供 `skill_install` 工具，模型决定是否调用。请在审批窗口核对来源、版本、目录和范围。每次调用均需确认，设置 `skill_install=allow` 也不会跳过审批。拒绝、缺少审批入口、`--skills off` 或 `skill_install=deny` 都会阻止模型安装。直接输入斜杠命令无需模型，管道输入不能修改技能库。
+也可以在交互终端告诉 Agent “请安装 `tests/fixtures/skills/project-guide` 里的技能”。识别为安装请求后，模型本轮仅可调用 `skill_install`。先确认是否允许读取或下载，再看本地预览决定是否写入技能库。模型只收到操作结果，预览内容不会随工具回执发送。即使配置 `skill_install=allow` 也需确认。拒绝、缺少审批入口、`--skills off` 或 `skill_install=deny` 都会阻止模型安装。
 
 ## 查看和停用技能
 

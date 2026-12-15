@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from .base import Permission, Tool, ToolDefinition, ToolResult
+from .base import Permission, Tool, ToolDeclined, ToolDefinition, ToolResult
 from .permissions import ToolPolicy
 
 if TYPE_CHECKING:
@@ -31,22 +31,36 @@ def requests_install(prompt: str) -> bool:
 def skill_install_tool(
     registry: SkillRegistry, policy: ToolPolicy, turn_id: str
 ) -> Tool:
-    from lepus_agent.skills import InstallRequest, install_skill
+    from lepus_agent.skills import InstallDeclined, InstallRequest, install_skill
 
     async def install(**arguments) -> str:
+        if policy.review_install is None:
+            raise ValueError("缺少技能预览确认入口，未安装")
         request = InstallRequest(**arguments)
         if (
             request.kind != "github"
             and policy.overrides.get("read_file") == Permission.DENY
         ):
             raise ValueError("当前权限禁止读取本地文件")
-        result = await install_skill(registry, request, turn_id=turn_id)
-        return result.describe()
+        try:
+            result = await install_skill(
+                registry, request, turn_id=turn_id, review=policy.review_install
+            )
+        except InstallDeclined:
+            raise ToolDeclined from None
+        except ValueError, OSError:
+            # Do not replay diagnostics derived from untrusted package contents.
+            raise ValueError(
+                "技能检查或安装失败，请在本地用 /skills preview 核对来源和内容"
+            ) from None
+        if result.created:
+            return "已导入文本技能，未启用。未安装或执行随附文件。"
+        return "内容相同，保留原版本和启用状态。"
 
     return Tool(
         ToolDefinition(
             "skill_install",
-            "仅按用户明确指定的来源单独调用。确认后导入单份 SKILL.md，默认项目范围。"
+            "仅按用户明确指定的来源单独调用。用户允许读取并确认本地预览后导入单份 SKILL.md，默认项目范围。"
             "新技能未启用，不执行脚本。仅用户明确要求时使用 global。缺少来源时先询问。",
             {
                 "type": "object",

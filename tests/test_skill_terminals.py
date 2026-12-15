@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from lepus_agent.cli import main
 from lepus_agent.lepus_tui.app import LepusApp
-from lepus_agent.lepus_tui.dialogs import Approval, SkillPanel
+from lepus_agent.lepus_tui.dialogs import Approval, SkillPanel, SkillReview
 from lepus_agent.lepus_tui.main import main as tui_main
 from lepus_agent.memory.history import list_sessions, open_session, read_history
 from lepus_agent.provider.base import AssistantMessage, TextMessage
@@ -107,6 +107,68 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list_sessions(self.home), [])
         self.connect.assert_not_called()
 
+    def test_cli_read_only_preview_works_without_model_or_install_record(self):
+        os.environ.clear()
+        Path("SKILL.md").write_text(GUIDE.source)
+        output = self.cli("/skills preview SKILL.md --scope global")
+        self.assertIn("global/project-guide", output)
+        self.assertIn(GUIDE.description, output)
+        self.assertIn(GUIDE.content_hash, output)
+        self.assertIn(
+            GUIDE.description, self.cli(stdin="/skills preview SKILL.md\n/exit\n")
+        )
+        self.assertFalse(
+            self.registry.db.execute("SELECT * FROM skill_sources").fetchall()
+        )
+        self.assertFalse(self.registry.list(include_disabled=True))
+        self.connect.assert_not_called()
+
+    def test_cli_interactive_install_declines_by_default(self):
+        Path("SKILL.md").write_text(GUIDE.source)
+        for answer, code in (("\n", 1), ("y\n", 0)):
+            with (
+                patch("sys.argv", ["lepus", "/skills install SKILL.md"]),
+                patch("sys.stdin", io.StringIO(answer)) as stdin,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as err,
+                patch.object(stdin, "isatty", return_value=True),
+                patch.object(err, "isatty", return_value=True),
+            ):
+                self.assertEqual(main(), code)
+                self.assertIn(GUIDE.content_hash, err.getvalue())
+                self.assertIn("[y/N]", err.getvalue())
+            if code:
+                self.assertFalse(self.registry.list(include_disabled=True))
+        self.assertFalse(self.registry.get(GUIDE.name).enabled)
+        self.connect.assert_not_called()
+
+    async def test_tui_preview_and_cancel_keep_content_out_of_chat(self):
+        os.environ.clear()
+        Path("SKILL.md").write_text(GUIDE.source)
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test(size=(50, 18)) as pilot:
+            app.editor.load_text("/skills preview SKILL.md")
+            await pilot.press("enter", "down", "y")
+            self.assertIsInstance(app.screen, SkillReview)
+            self.assertFalse(app.screen.can_install)
+            self.assertEqual(app.screen.preview.content_hash, GUIDE.content_hash)
+            await pilot.press("escape")
+            await pilot.pause()
+            app.editor.load_text("/skills install SKILL.md")
+            await pilot.press("enter")
+            self.assertTrue(app.screen.can_install)
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertIsNone(app.turn)
+            self.assertTrue(app.editor.has_focus)
+            self.assertFalse(self.registry.list(include_disabled=True))
+            self.assertEqual(app.chat.history, [])
+            self.assertEqual(
+                self.registry.db.execute("SELECT status FROM skill_sources").fetchall(),
+                [("cancelled",)],
+            )
+        self.connect.assert_not_called()
+
     async def test_tui_install_failure_restores_draft_and_retry_stays_local(self):
         os.environ.clear()
         app = LepusApp(Conversation(None, {}))
@@ -118,6 +180,10 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.editor.text, command)
             Path("SKILL.md").write_text(GUIDE.source)
             await pilot.press("enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, SkillReview)
+            self.assertEqual(self.registry.list(include_disabled=True), [])
+            await pilot.press("y")
             await pilot.pause()
             self.assertEqual(app.editor.text, "")
             self.assertFalse(self.registry.get(GUIDE.name).enabled)
@@ -141,6 +207,12 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             self.assertIsInstance(app.screen, Approval)
             self.assertEqual(self.registry.list(include_disabled=True), [])
+            await pilot.press("y")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, SkillReview)
+            self.assertEqual(self.registry.list(include_disabled=True), [])
+            self.assertEqual(app.screen.preview.description, GUIDE.description)
+            self.complete.assert_awaited_once()
             await pilot.press("y")
             await pilot.pause()
             self.assertFalse(self.registry.get(GUIDE.name).enabled)

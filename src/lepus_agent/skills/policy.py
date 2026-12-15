@@ -20,18 +20,23 @@ class SkillPolicy:
 DEFAULT_SKILL_POLICY = SkillPolicy()
 
 
-def check_requirements(
-    document: SkillDocument, tools: Sequence[Tool], policy: ToolPolicy
-) -> None:
-    """An optional Lepus declaration can rule out a skill, never grant access."""
+def required_tools(document: SkillDocument) -> tuple[str, ...]:
     metadata = document.frontmatter.get("metadata", {}).get("lepus", {})
     if not isinstance(metadata, dict) or "required-tools" not in metadata:
-        return
+        return ()
     required = metadata["required-tools"]
     if not isinstance(required, list) or not all(
         isinstance(name, str) and name.strip() for name in required
     ):
         raise ValueError("metadata.lepus.required-tools 须为工具名称列表")
+    return tuple(required)
+
+
+def check_requirements(
+    document: SkillDocument, tools: Sequence[Tool], policy: ToolPolicy
+) -> None:
+    """An optional Lepus declaration can rule out a skill, never grant access."""
+    required = required_tools(document)
     by_name = {tool.definition.name: tool for tool in tools}
     for name in required:
         tool = by_name.get(name)

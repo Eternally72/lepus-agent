@@ -17,7 +17,7 @@ from lepus_agent.provider.base import Message, ModelProvider
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
-from lepus_agent.tools import Permission, ToolPolicy, build_tools
+from lepus_agent.tools import Permission, ToolPolicy, ToolRegistry, build_tools
 from lepus_agent.tools.skills import requests_install, skill_install_tool
 
 logger = logging.getLogger(__name__)
@@ -69,8 +69,15 @@ async def run_agent(
             ):
                 registry = SkillRegistry(session.db, home, workspace)
                 installer = skill_install_tool(registry, tool_policy, events.turn_id)
-                if tool_policy.can_request(installer):
-                    tools = (*tools, installer)
+                # A second model step must not bypass review by reading the local source.
+                tool_policy.validate(ToolRegistry(tools))
+                tools = (
+                    (installer,)
+                    if tool_policy.can_request(installer) and tool_policy.review_install
+                    else ()
+                )
+                # The installer retains the full policy for its source and review checks.
+                tool_policy = ToolPolicy(confirm=tool_policy.confirm)
             elif ref or skill_policy.activation == "auto":
                 registry = SkillRegistry(session.db, home, workspace)
                 if ref:

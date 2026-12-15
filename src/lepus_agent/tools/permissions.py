@@ -1,16 +1,21 @@
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 from lepus_agent.memory.policy import MemoryPolicy
 
 from .base import Permission, Tool, ToolCall
 from .registry import ToolRegistry
 
+if TYPE_CHECKING:
+    from lepus_agent.skills import ReviewInstall
+
 
 @dataclass(frozen=True)
 class ToolPolicy:
     overrides: Mapping[str, Permission] = field(default_factory=dict)
     confirm: Callable[[ToolCall], Awaitable[bool]] | None = None
+    review_install: ReviewInstall | None = None
 
     def permission_for(self, tool: Tool) -> Permission:
         name = tool.definition.name
@@ -39,7 +44,7 @@ class ToolPolicy:
             and overrides.get("memory_search") == Permission.ALLOW
         ):
             overrides["memory_search"] = Permission.ASK
-        return ToolPolicy(overrides, self.confirm)
+        return replace(self, overrides=overrides)
 
     def validate(self, registry: ToolRegistry) -> None:
         for name, mode in self.overrides.items():

@@ -33,7 +33,15 @@ from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
-from lepus_agent.skills import InstallRequest, SkillInfo, SkillRegistry, install_skill
+from lepus_agent.skills import (
+    InstallRequest,
+    ReviewInstall,
+    SkillInfo,
+    SkillPreview,
+    SkillRegistry,
+    install_skill,
+    preview_skill,
+)
 from lepus_agent.skills.engine import activate
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 
@@ -233,7 +241,8 @@ class Conversation:
             item = registry.set_enabled(ref, False, version=version)
         return f"已停用 {item.ref} v{item.version}"
 
-    async def install(self, arguments: str) -> str:
+    @staticmethod
+    def _install_request(arguments: str) -> InstallRequest:
         parser = argparse.ArgumentParser(
             prog="/skills install",
             add_help=False,
@@ -248,12 +257,22 @@ class Conversation:
             args = parser.parse_args(shlex.split(arguments))
         except (argparse.ArgumentError, ValueError) as exc:
             raise ValueError(
-                "用法 /skills install 来源 [--ref 版本] [--subdir 目录] [--scope project|global]"
+                "用法 /skills preview|install 来源 [--ref 版本] [--subdir 目录] [--scope project|global]"
             ) from exc
-        request = InstallRequest(**vars(args))
+        return InstallRequest(**vars(args))
+
+    async def preview(self, arguments: str) -> SkillPreview:
+        return await preview_skill(
+            self._install_request(arguments), workspace=Path.cwd(), home=self.home
+        )
+
+    async def install(
+        self, arguments: str, *, review: ReviewInstall | None = None
+    ) -> str:
+        request = self._install_request(arguments)
         with open_session(self.home, "__local_install__") as session:
             registry = SkillRegistry(session.db, self.home, Path.cwd())
-            return (await install_skill(registry, request)).describe()
+            return (await install_skill(registry, request, review=review)).describe()
 
     @contextmanager
     def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
@@ -362,6 +381,7 @@ class Conversation:
         prompt: str,
         confirm: Callable[[ToolCall], Awaitable[bool]],
         on_event: Callable[[RunEvent], None],
+        review_install: ReviewInstall | None = None,
     ) -> str:
         if self.settings is None:
             self._load_settings()
@@ -377,7 +397,7 @@ class Conversation:
             prompt,
             self.settings,
             session_id=self.session_id,
-            policy=ToolPolicy(self.overrides, confirm),
+            policy=ToolPolicy(self.overrides, confirm, review_install),
             on_event=receive,
         )
         self.history.extend([("user", prompt), ("assistant", answer)])

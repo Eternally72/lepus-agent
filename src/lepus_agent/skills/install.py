@@ -4,15 +4,18 @@ import asyncio
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import time
 
 from lepus_agent.memory.store import write_transaction
 
-from .loader import parse_skill
 from .models import SkillDocument
-from .sources import InstallRequest
+from .preview import ReviewInstall, inspect_package
+from .sources import InstallRequest, staging_directory
 from .store import SkillInfo, SkillRegistry
+
+
+class InstallDeclined(ValueError):
+    """The user declined the checked snapshot before publication."""
 
 
 @dataclass(frozen=True)
@@ -39,14 +42,12 @@ def _publish(
         return existing, False
 
     parent = registry.project_dir if scope == "project" else registry.global_dir
-    staging = registry.home / "skills" / "staging"
-    for root in (parent, staging):
-        if root.resolve() != root:
-            raise ValueError("安装目录不能使用符号链接")
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if parent.resolve() != parent:
+        raise ValueError("安装目录不能使用符号链接")
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     folder = parent / doc.name
-    with TemporaryDirectory(dir=staging) as tmp:
-        pending = Path(tmp) / "SKILL.md"
+    with staging_directory(registry.home) as tmp:
+        pending = tmp / "SKILL.md"
         pending.write_bytes(doc.source.encode("utf-8"))
         try:
             folder.mkdir(mode=0o700)
@@ -63,7 +64,11 @@ def _publish(
 
 
 async def install_skill(
-    registry: SkillRegistry, request: InstallRequest, *, turn_id: str | None = None
+    registry: SkillRegistry,
+    request: InstallRequest,
+    *,
+    turn_id: str | None = None,
+    review: ReviewInstall | None = None,
 ) -> InstallResult:
     """Keep network I/O outside the write lock. Publish the file and provenance together."""
     db = registry.db
@@ -85,19 +90,27 @@ async def install_skill(
             ),
         ).lastrowid
     try:
-        data, sha = await request.fetch(Path(registry.workspace), registry.home)
+        workspace = Path(registry.workspace)
+        data, sha = await request.fetch(workspace, registry.home)
         with db:
             db.execute(
                 "UPDATE skill_sources SET fetched_at=?,commit_sha=? WHERE id=?",
                 (time(), sha, attempt),
             )
-        source, subdir = request.read(data)
-        doc = parse_skill(source)
+        package = request.read(data, workspace, registry.home)
+        doc, preview = inspect_package(request, package, sha)
+        del data, package
         with db:
             db.execute(
                 "UPDATE skill_sources SET checked_at=?,subdir=? WHERE id=?",
-                (time(), subdir, attempt),
+                (time(), preview.subdir, attempt),
             )
+        # The approval covers these exact bytes. Never reopen a mutable source after review.
+        approved = review is None or await review(preview)
+        if preview.script_dependent:
+            raise ValueError("技能依赖脚本，当前仅支持纯文本，未安装")
+        if approved is not True:
+            raise InstallDeclined("已取消技能安装")
         with ExitStack() as rollback:
             with write_transaction(db):
                 item, created = _publish(registry, request.scope, doc, rollback)
@@ -114,7 +127,11 @@ async def install_skill(
             rollback.pop_all()
         return InstallResult(item, created, sha)
     except (Exception, asyncio.CancelledError) as exc:
-        status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+        status = (
+            "cancelled"
+            if isinstance(exc, (asyncio.CancelledError, InstallDeclined))
+            else "failed"
+        )
         with db:
             db.execute(
                 "UPDATE skill_sources SET status=?,finished_at=? WHERE id=?",

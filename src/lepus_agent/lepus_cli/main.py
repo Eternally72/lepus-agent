@@ -12,6 +12,7 @@ from lepus_agent.cli import ask
 from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.profiles import describe_profiles
+from lepus_agent.skills import SkillPreview
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -40,6 +41,7 @@ HELP = """ /new [名称]      开始新会话
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
  /skills         查看已启用技能，输入 $名称 任务 点名使用
+ /skills preview 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills install 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills disable 范围/名称 版本号   停用指定版本，全局技能影响所有项目
  /help           显示命令
@@ -49,12 +51,25 @@ HELP = """ /new [名称]      开始新会话
 async def _confirm(call: ToolCall) -> bool:
     if not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
+    question = (
+        "允许读取或下载技能以供预览？"
+        if call.name == "skill_install"
+        else f"允许执行 {call.name}？"
+    )
     print(
-        f"允许执行 {call.name}？\n{tool_arguments(call)}\n仅本次允许 [y/N] ",
+        f"{question}\n{tool_arguments(call)}\n仅本次允许 [y/N] ",
         file=sys.stderr,
         end="",
         flush=True,
     )
+    return sys.stdin.readline().strip().casefold() in {"y", "yes", "是"}
+
+
+async def _review_install(preview: SkillPreview) -> bool:
+    print(preview.describe(), file=sys.stderr)
+    if preview.script_dependent or not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return False
+    print("安装以上文本并保持新技能停用？ [y/N] ", file=sys.stderr, end="", flush=True)
     return sys.stdin.readline().strip().casefold() in {"y", "yes", "是"}
 
 
@@ -74,8 +89,16 @@ def _progress(event: RunEvent) -> None:
 
 def _skills(chat: Conversation, arguments: str) -> None:
     match arguments.split():
+        case ["preview", *_]:
+            source = arguments.removeprefix("preview").strip()
+            preview = asyncio.run(chat.preview(source))
+            print(preview.describe())
         case ["install", *_]:
-            print(asyncio.run(chat.install(arguments.removeprefix("install").strip())))
+            # A one-shot command is also usable by scripts. Piped mutations are
+            # rejected in _command, and the installer never enables a new skill.
+            review = _review_install if sys.stdin.isatty() else None
+            source = arguments.removeprefix("install").strip()
+            print(asyncio.run(chat.install(source, review=review)))
         case []:
             mode = chat.skill_mode
             print(f"技能模式 · {mode}")
@@ -94,7 +117,7 @@ def _skills(chat: Conversation, arguments: str) -> None:
             print(chat.disable_skill(ref, int(version.removeprefix("v"))))
         case _:
             raise ValueError(
-                "请使用 /skills、/skills install 来源 或 /skills disable project/名称 1"
+                "请使用 /skills、/skills preview 来源、/skills install 来源 或 /skills disable project/名称 1"
             )
 
 
@@ -126,7 +149,7 @@ def _command(chat: Conversation, line: str) -> None:
     elif command == "/tools":
         print(chat.tool_details())
     elif command == "/skills":
-        if name and not sys.stdin.isatty():
+        if name and name.split(maxsplit=1)[0] != "preview" and not sys.stdin.isatty():
             raise ValueError(
                 "安装或停用技能请在交互终端输入，或用 lepus '/skills ...' 单次执行"
             )
@@ -189,7 +212,9 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 _command(chat, line)
                 continue
             answer = asyncio.run(
-                chat.send(line, _confirm, _trace if trace else _progress)
+                chat.send(
+                    line, _confirm, _trace if trace else _progress, _review_install
+                )
             )
             if tty and console.is_terminal:
                 console.print("Lepus", style="bold #7fd9cd")
@@ -231,7 +256,7 @@ def main() -> int:
                 args.prompt,
                 settings,
                 session_id=session_id,
-                policy=ToolPolicy(overrides, _confirm),
+                policy=ToolPolicy(overrides, _confirm, _review_install),
                 on_event=_trace
                 if args.trace
                 else (_progress if settings.memory.write == "review" else None),

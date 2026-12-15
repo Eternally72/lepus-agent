@@ -1,6 +1,6 @@
 # Lepus Skills 模块开发方案
 
-**状态 · V2.1 S11 已实现，下一项 S12 检查与预览　｜　2026-12-15　｜　开发基线 `main@8ac3d28`**
+**状态 · V2.1 S11～S12 已实现，下一项 S13 管理入口　｜　2026-12-15　｜　开发基线 `main@8ac3d28`**
 
 目标是让用户通过自然语言教会 Lepus 一套工作方法，能在相似任务中复用、核对来源、纠正错误和恢复旧版本。长期使用时，Lepus 可以在授权范围内学习，尽量减少打断。
 
@@ -254,9 +254,10 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 ### V2.1 安装与管理
 
-- [x] **S11 统一安装。** 已在 `feat/skills` 实现[本地和归档来源](../src/lepus_agent/skills/sources.py)、[GitHub 提交锁定](../src/lepus_agent/skills/github.py)与[统一安装](../src/lepus_agent/skills/install.py)。[终端命令](../README.md#导入文本技能)和[模型工具](../src/lepus_agent/tools/skills.py)共用安装服务。
+- [x] **S11 统一安装。** 已在 `feat/skills@bfdce3c` 实现[本地和归档来源](../src/lepus_agent/skills/sources.py)、[GitHub 提交锁定](../src/lepus_agent/skills/github.py)与[统一安装](../src/lepus_agent/skills/install.py)。[终端命令](../README.md#导入文本技能)和[模型工具](../src/lepus_agent/tools/skills.py)共用安装服务。
   - [17 个安装测试](../tests/test_skill_install.py)及[终端回归](../tests/test_skill_terminals.py)覆盖同包重试、并发安装、版本冲突、下载失败、取消、审批、损坏归档、事务回滚和 v9 升 v10。全量 251 个测试通过。解包后的 wheel 重跑 13 个终端测试。另用 GitHub 公开示例仓库验证提交解析和下载，安装内容使用自建夹具。
-- [ ] **S12 检查与预览。** 临时目录隔离下载内容，限制文件数、单文件与解压总大小。拒绝绝对路径、目录穿越、链接越界和重复目标。显示来源、固定提交、内容摘要、随附脚本和工具需求。未经批准的内容不对模型可见。
+- [x] **S12 检查与预览。** 已在 `feat/skills` 实现[包检查和临时目录隔离](../src/lepus_agent/skills/sources.py)、[本地预览](../src/lepus_agent/skills/preview.py)及[终端审核](../README.md#预览技能包)。模型安装请求分别确认获取来源和写入文本。
+  - [12 个专项测试](../tests/test_skill_preview.py)覆盖文件清单、归档路径冲突、限额、控制字符、脚本依赖、审核期间换源、取消及拒绝后的模型访问。全量 266 个测试通过，解包后的 wheel 重跑 16 个终端测试。GitHub 下载使用模拟响应。
 - [ ] **S13 管理入口。** 拟以 `uv run lepus-skill list` 列出技能，再提供 `show`、`install`、`enable`、`disable`、`history`、`diff`、`rollback` 等子命令。扩展 S06 的 `/skills`，增加 `/skill`。在 TUI 的 `Ctrl+K` 面板补充搜索、来源、预览、差异和回滚。管理本地文件无需模型凭据。
 - [ ] **S14 更新恢复。** 原始包、本地覆盖和待发布变更分开记录。按内容哈希、检查器版本和策略版本缓存检查结果。更新中断时上一可用版本仍能恢复。
 
@@ -265,9 +266,17 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 #### S11 安装约定
 
 - `await install_skill(registry, InstallRequest(source, scope="project", ref=None, subdir=None))` 接受工作区内相对路径或公开 GitHub 仓库地址。手动执行 `/skills install` 无需模型。只有带安装意图的自然语言请求才可能提供 `skill_install`，工具每次单独审批。授权只覆盖本次导入。
-- GitHub 分支和标签先解析为完整 SHA，再按 SHA 请求 ZIP。只允许 GitHub API 返回的 HTTPS 下载主机 `codeload.github.com`。只在内存中读取选中的文档，不将归档解压到工作区。通过基础检查后的原文在 `skills/staging` 临时写入，再移入新建的目标目录。
+- GitHub 分支和标签先解析为完整 SHA，再按 SHA 请求 ZIP。只允许 GitHub API 返回的 HTTPS 下载主机 `codeload.github.com`。通过检查并获准安装的原文在 `skills/staging` 临时写入，再移入新建的目标目录。
 - 版本默认停用。重复安装仅在来源类型为 `imported`、范围和名称一致、文档哈希及磁盘文件仍匹配时复用。冲突不覆盖既有文件。登记失败会回滚本次写入。进程突然退出后的残留文件恢复归 S14。
 - SQLite v10 在 `skill_sources` 中按尝试记录来源、请求版本、实际提交、子目录和轮次 ID。通过 `fetched_at`、`checked_at`、`finished_at` 与 `status` 区分获取、基础检查和发布。工具被拒绝时只记录原有工具事件。启停变化记入 `skill_enable_events`，每轮实际加载仍用 S05 的 `skill_usage`。不为旧库推断历史来源或启停时间。
+
+#### S12 检查与预览约定
+
+- `await preview_skill(request, workspace=..., home=...)` 返回 `SkillPreview`。只读预览和安装共用检查逻辑。ZIP 以固定文件名隔离在资料目录的 `skills/staging` 临时子目录中，仅解码选中的 `SKILL.md`。退出检查时清理临时目录。目录输入只查看随附文件的路径、大小与类型，跳过 Git 内部数据、环境配置、虚拟环境及资料目录。
+- 按包检查条目数、单文件大小和总大小。拒绝链接、特殊文件、越界路径、Unicode 规范化或大小写折叠后的重复目标、文件与父目录冲突。仅显式传入单份文件时不检查同级文件。
+- 预览展示来源、范围、固定版本、文档哈希、简介、正文摘录、随附脚本及工具声明。移除控制字符，按纯文本渲染。脚本识别依据路径、扩展名和可执行标志。非空的 `metadata.lepus.required-scripts` 声明或可识别的随附脚本执行命令会阻止安装。静态规则无法覆盖所有语言和调用方式。
+- `install_skill(..., review=...)` 在写事务外等待异步审核，写入已经检查的原文。交互终端拒绝后记录 `cancelled`，不保留预览。非交互式单次命令和直接调用安装 API 沿用 S11 的显式导入语义，新技能仍停用。
+- 模型发起的安装需要 `ToolPolicy.confirm` 与 `review_install` 两个回调。安装轮次不提供 `read_file` 等其他工具，避免绕过审核。预览、文件清单和包内错误详情不会写入模型消息或会话历史。拒绝写入时记录 `tool.denied`。
 
 ### V2.2 用户主动学习
 

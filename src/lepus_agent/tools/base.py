@@ -9,6 +9,10 @@ class Permission(StrEnum):
     DENY = "deny"
 
 
+class ToolDeclined(Exception):
+    """A user rejected a proposed change after the tool's initial inspection."""
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     name: str

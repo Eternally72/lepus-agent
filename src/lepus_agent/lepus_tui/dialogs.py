@@ -6,6 +6,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static
 
 from lepus_agent.memory.history import SessionSummary
+from lepus_agent.skills import SkillPreview
 from lepus_agent.terminal import TURN_ERRORS, Conversation, SkillEntry, tool_arguments
 from lepus_agent.tools import ToolCall
 
@@ -101,6 +102,45 @@ class SkillPanel(ModalScreen[str | None]):
         self.dismiss()
 
 
+class SkillReview(ModalScreen[bool]):
+    BINDINGS: ClassVar = [
+        ("escape,n", "dismiss(False)", "返回"),
+        ("y", "accept", "安装"),
+    ]
+
+    def __init__(self, preview: SkillPreview, *, installing: bool = False):
+        super().__init__()
+        self.preview = preview
+        self.can_install = installing and not preview.script_dependent
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="panel"):
+            title = (
+                "确认安装 · 新技能保持停用"
+                if self.can_install
+                else "技能预览 · 仅本地显示"
+            )
+            yield Static(title, classes="title")
+            with VerticalScroll():
+                yield Static(self.preview.describe(), markup=False)
+            if self.can_install:
+                with Horizontal(id="decisions"):
+                    yield Button("取消 (N)", id="deny")
+                    yield Button("安装 (Y)", id="allow", variant="primary")
+            else:
+                yield Static("↑ ↓ 滚动    Esc 返回", classes="hint")
+
+    def on_mount(self) -> None:
+        self.query_one(VerticalScroll).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(self.can_install and event.button.id == "allow")
+
+    def action_accept(self) -> None:
+        if self.can_install:
+            self.dismiss(True)
+
+
 class ToolDetails(ModalScreen):
     BINDINGS: ClassVar = [("escape", "dismiss", "关闭")]
 
@@ -125,7 +165,12 @@ class Approval(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
-            yield Static(f"允许执行 {self.call.name}？", markup=False, classes="title")
+            title = (
+                "允许读取或下载技能以供预览？"
+                if self.call.name == "skill_install"
+                else f"允许执行 {self.call.name}？"
+            )
+            yield Static(title, markup=False, classes="title")
             with VerticalScroll():
                 yield Static(tool_arguments(self.call), markup=False)
             with Horizontal(id="decisions"):
