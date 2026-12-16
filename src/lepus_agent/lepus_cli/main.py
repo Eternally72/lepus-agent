@@ -13,6 +13,7 @@ from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
 from lepus_agent.lepus_cli import skills
 from lepus_agent.memory.profiles import describe_profiles
+from lepus_agent.skills import learn_commands
 from lepus_agent.skills.commands import parse_slash
 from lepus_agent.terminal import (
     TURN_ERRORS,
@@ -41,6 +42,7 @@ HELP = """ /new [名称]      开始新会话
  /approve ID     批准候选
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
+ /learn          查看如何从描述、文件或选定会话轮次创建技能草稿
  /skills         查看已启用技能，输入 $名称 任务 点名使用
  /skills list [关键词]  搜索全部已登记技能，含未启用项
  /skill 名称 [--version 版本号]   查看快照和来源
@@ -90,6 +92,17 @@ def _progress(event: RunEvent) -> None:
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 
 
+def _learn(chat: Conversation, line: str, *, interactive: bool = False) -> None:
+    args = learn_commands.parse_learn(line)
+    if (
+        interactive
+        and not sys.stdin.isatty()
+        and args.operation not in learn_commands.READ_ONLY
+    ):
+        raise ValueError("请在交互终端输入，或通过 lepus '/learn ...' 单次执行")
+    print(asyncio.run(chat.learn(args)))
+
+
 def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None:
     if line.strip() != "/skills":
         skills.run(parse_slash(line), chat.home, interactive=interactive)
@@ -135,6 +148,8 @@ def _command(chat: Conversation, line: str) -> None:
             print("本会话暂无已完成的对话")
     elif command == "/tools":
         print(chat.tool_details())
+    elif command == "/learn":
+        _learn(chat, line, interactive=True)
     elif command in {"/skill", "/skills"}:
         _skills(chat, line, interactive=True)
     elif command == "/summary":
@@ -227,13 +242,17 @@ def main() -> int:
         if args.prompt is None or args.prompt.split(maxsplit=1)[0] in {
             "/skill",
             "/skills",
+            "/learn",
         }:
             chat = Conversation(
                 args.session, overrides, memory_options(args), args.skills
             )
             if args.prompt is None:
                 return _interactive(chat, args.trace)
-            _skills(chat, args.prompt)
+            if args.prompt.split(maxsplit=1)[0] == "/learn":
+                _learn(chat, args.prompt)
+            else:
+                _skills(chat, args.prompt)
             return 0
         settings = Settings.load(
             memory_options=memory_options(args), skill_activation=args.skills

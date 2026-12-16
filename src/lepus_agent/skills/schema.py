@@ -121,3 +121,15 @@ SKILL_UPDATES = (
         FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
     )""",
 )
+
+SKILL_CANDIDATES = (
+    # Drafts have no registration, grant, file path or FTS entry. IDs aren't reused
+    # after discard, so a stale UI cannot remove a subsequent draft.
+    """CREATE TABLE skill_candidates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL,
+        name TEXT NOT NULL, source TEXT NOT NULL, content_hash TEXT NOT NULL,
+        input_hash TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('description','file','turns')),
+        evidence TEXT NOT NULL, method TEXT NOT NULL CHECK(method IN ('local','model')),
+        created_at REAL NOT NULL, UNIQUE(workspace,input_hash), UNIQUE(workspace,name)
+    )""",
+)

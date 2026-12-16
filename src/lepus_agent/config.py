@@ -36,7 +36,10 @@ def profile_home(env_file: Path | None = None) -> Path:
 
 
 def skill_policy(values: dict[str, str | None], override: str | None) -> SkillPolicy:
-    return SkillPolicy(override or values.get("LEPUS_SKILL_ACTIVATION") or "explicit")
+    return SkillPolicy(
+        override or values.get("LEPUS_SKILL_ACTIVATION") or "explicit",
+        values.get("LEPUS_SKILL_LEARNING") or "explicit",
+    )
 
 
 @dataclass(frozen=True)

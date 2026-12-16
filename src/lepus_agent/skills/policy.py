@@ -11,8 +11,11 @@ from .models import SkillDocument
 @dataclass(frozen=True)
 class SkillPolicy:
     activation: str = "explicit"
+    learning: str = "explicit"
 
     def __post_init__(self) -> None:
+        if self.learning not in ("off", "explicit"):
+            raise ValueError("LEPUS_SKILL_LEARNING 应为 off 或 explicit")
         if self.activation not in ("off", "explicit", "auto"):
             raise ValueError("LEPUS_SKILL_ACTIVATION 应为 off、explicit 或 auto")
 

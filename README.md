@@ -10,7 +10,7 @@ An open-source personal AI agent powered by a custom-built agent harness, design
 | CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
 | TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
 
-两个界面均可在未配置模型时浏览本地会话、[预览技能包](#预览技能包)、[导入文本技能](#导入文本技能)、[管理技能版本](#管理技能版本)。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
+两个界面均可在未配置模型时浏览本地会话、[预览技能包](#预览技能包)、[导入文本技能](#导入文本技能)、[管理技能版本](#管理技能版本)和[创建技能草稿](#创建技能草稿)。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
 
 ### CLI
 
@@ -384,6 +384,32 @@ CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例�
 
 本次启动关闭全部技能可用 `./start_cli.sh --skills off` 或 `./start_tui.sh --skills off`。也可指定 `explicit` 或 `auto`，仅覆盖本进程的 `LEPUS_SKILL_ACTIVATION`。停用保留原文件、快照和使用记录。
 
+## 创建技能草稿
+
+在 CLI 或 TUI 输入 `/learn` 查看帮助。默认在本地整理材料，生成的草稿仅保存在当前项目的资料库中。你可以先检查内容，再决定是否保留。草稿不会出现在 `/skills` 中，也不会参与问答或修改现有技能。
+
+```text
+/learn --name project-guide 阅读项目文档时，先说明用途，再列启动步骤，最后引用文件行号。
+/learn list
+/learn show 1
+```
+
+编号以实际输出为准。每次创建选择一种材料，选项放在描述前。
+
+| 材料 | 用法 |
+| --- | --- |
+| 一段描述 | 直接在 `/learn` 后写流程。可用 `--name` 指定名称。多行文本可分为适用条件、步骤、约束、验收四节 |
+| 本地文本 | `/learn --file "notes/release steps.md"` 读取当前项目内的 UTF-8 文本。支持完整的 `SKILL.md`。拒绝链接、凭据路径和资料目录，禁用 `read_file` 后不可用 |
+| 当前会话 | `/learn turns` 列出最近 20 轮的编号。`/learn --turns 1,3-4` 选择最多 8 轮，`/learn --turns last` 选择最后一轮。每轮只取用户问题和最终回答，排除中间工具消息和推理字段 |
+
+单次命令要用 `--session` 定位已有会话，例如 `./start_cli.sh --session design '/learn --turns last'`。命令本身不增加对话轮次。删除草稿用 `/learn discard 1`，CLI 直接删除，TUI 会先展示原文并请求确认。通过管道输入交互式 CLI 时只允许查询。
+
+创建前会查找已有技能和草稿。命中同名技能或明确匹配时会建议复用，并给出查看原文的命令。如果只有关键词相似且确实需要独立技能，可用不同的 `--name` 区分。同名草稿或同一份材料再次提交会返回已有草稿。需要重新生成时，先核对并删除旧草稿。
+
+**仅在明确加上 `--model` 时才将所选材料发送给配置的模型**，例如 `/learn --model --turns last`。模型没有工具权限。材料上限为 16 KiB，包含会话整理时添加的文字。系统会拦截部分常见的凭据格式，仍请事先移除隐私信息，尤其是回答中可能引用的文件内容。超时、取消或返回格式错误时不保存草稿。
+
+学习默认使用 `LEPUS_SKILL_LEARNING=explicit`。在 `.env` 中设为 `off` 或启动时传入 `--skills off` 可关闭创建，已有草稿仍可查看和删除。
+
 ## 在对话中点名使用技能
 
 默认 `LEPUS_SKILL_ACTIVATION=explicit`。在当前项目或全局库中登记并启用技能后，可以在 CLI 或 TUI 输入框键入 `$project-guide 请阅读 README.md`。单次命令使用单引号，避免 shell 展开 `$`。上面的临时库示例退出后不会留下可用技能。
@@ -505,7 +531,7 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 - `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
-- `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。
+- `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成。
 - `src/lepus_agent/provider/base.py` 定义 `ModelProvider.complete(messages, *, tools=())` 和消息类型。它返回一条 `AssistantMessage`，包含文本和模型请求的工具调用。
 - `src/lepus_agent/provider/openai.py` 负责 OpenAI 协议转换和 SDK 客户端的生命周期。更换兼容服务只需调整配置。
 

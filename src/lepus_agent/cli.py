@@ -7,6 +7,8 @@ from lepus_agent.config import Settings
 from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvent
 from lepus_agent.provider.openai import openai_provider
+from lepus_agent.skills.drafting import Material, model_draft
+from lepus_agent.skills.models import SkillDocument
 from lepus_agent.tools import ToolPolicy
 
 
@@ -31,6 +33,13 @@ async def ask(
             skill_policy=settings.skills,
             on_event=on_event,
         )
+
+
+async def draft_from_model(
+    material: Material, name: str | None, settings: Settings
+) -> SkillDocument:
+    async with openai_provider(settings) as provider:
+        return await model_draft(material, name, provider, settings.budget)
 
 
 def main() -> int:

@@ -4,6 +4,7 @@ import sqlite3
 
 from lepus_agent.skills.schema import (
     SKILL_ALIASES,
+    SKILL_CANDIDATES,
     SKILL_INSTALLS,
     SKILL_SCHEMA,
     SKILL_UPDATES,
@@ -126,6 +127,7 @@ _MIGRATIONS = (
     SKILL_USAGE,
     SKILL_INSTALLS,
     SKILL_UPDATES,
+    SKILL_CANDIDATES,
 )
 
 

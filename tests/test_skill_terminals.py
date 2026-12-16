@@ -74,6 +74,131 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(main(), code, err.getvalue())
         return out.getvalue()
 
+    def test_offline_learn_strict_input_selection_and_management(self):
+        os.environ.clear()
+        self.assertIn("--turns", self.cli("/learn"))
+        self.assertIn("暂无", self.cli("/learn list"))
+        note = Path("my steps.md")
+        note.write_text(
+            "适用条件：准备周报\n步骤：核对事项\n约束：保留原文\n验收：数量一致"
+        )
+        prompt = '/learn --name weekly --file "my steps.md"'
+        self.cli(stdin=prompt + "\n/exit\n")
+        self.assertIn("暂无", self.cli("/learn list"))
+        self.cli("--tool-permission", "read_file=deny", prompt, code=1)
+        result = self.cli(prompt)
+        self.assertIn("草稿 #1", result)
+        self.assertIn("## 约束\n- 保留原文", result)
+        self.assertIn("## 验收\n- 数量一致", result)
+        self.assertIn("weekly", self.cli("/learn list"))
+        self.assertEqual(result, self.cli("/learn show 1"))
+        self.assertIn("本次未新建", self.cli(prompt))
+        self.assertIn("暂无", self.cli("/skills list"))
+        self.cli(stdin="/learn discard 1\n/exit\n")
+        self.assertEqual(result, self.cli("/learn show 1"))
+        self.assertIn("已删除", self.cli("/learn discard 1"))
+        for raw in (
+            "/learn show 1",
+            "/learn discard 0",
+            "/learn --name missing",
+            "/learn --file x --turns 1",
+            "/learn --file .env",
+            "/learn --name Wrong test",
+            "/learn --model 需要凭据",
+            "/learn --unknown",
+        ):
+            self.cli(raw, code=1)
+        self.assertIn("暂无", self.cli("/learn list"))
+        self.assertFalse(list_sessions(self.home))
+        self.connect.assert_not_called()
+
+    def test_learn_preserves_multiline_quotes_and_literal_flags(self):
+        os.environ.clear()
+        result = self.cli(
+            """/learn --name examples 步骤：保留 "hello"\n2. Don't expand --model\n验收：核对原文"""
+        )
+        self.assertIn('1. 保留 "hello"', result)
+        self.assertIn("2. Don't expand --model", result)
+        self.assertIn("## 验收\n- 核对原文", result)
+        self.connect.assert_not_called()
+
+    def test_model_learn_uses_only_selected_turn_preserves_session_and_deduplicates(
+        self,
+    ):
+        with open_session(self.home, "work", self.root) as session:
+            session.append_turn(
+                [TextMessage("user", "HIDDEN"), AssistantMessage("HIDDEN")]
+            )
+            session.append_turn(
+                [
+                    TextMessage("user", "准备会议记录"),
+                    AssistantMessage("提取参会人员名单"),
+                ]
+            )
+        self.complete.return_value = AssistantMessage(
+            '```json\n{"name":"meeting","description":"整理会议笔记","when":"需要整理","steps":["核对名单"],"constraints":["按原文"],"checks":["人数一致"]}\n```'
+        )
+        prompt = "/learn --model --turns last"
+        self.cli(prompt, code=1)
+        self.assertIn("2  准备会议记录", self.cli("--session", "work", "/learn turns"))
+        result = self.cli("--session", "work", prompt)
+        self.assertIn("草稿 #1", result)
+        self.assertIn("核对名单", result)
+        self.assertIn("本次未新建", self.cli("--session", "work", prompt))
+        self.complete.assert_awaited_once()
+        request = self.complete.await_args
+        self.assertEqual(request.kwargs["tools"], ())
+        self.assertIn("提取参会人员名单", str(request.args))
+        self.assertNotIn("HIDDEN", str(request.args))
+        self.assertEqual(len(read_history(self.home, "work", self.root)), 4)
+        self.assertEqual(self.registry.list(include_disabled=True), [])
+
+    def test_disabled_learning_and_piped_inputs_do_not_reach_the_model(self):
+        self.cli("--skills", "off", "/learn --model example", code=1)
+        self.cli(stdin="/learn --model example\n/exit\n")
+        for mode in ("off", "auto", "review", "invalid"):
+            os.environ["LEPUS_SKILL_LEARNING"] = mode
+            self.cli("/learn --model example", code=1)
+        self.assertIn("暂无", self.cli("/learn list"))
+        os.environ["LEPUS_SKILL_LEARNING"] = "explicit"
+        self.install(enabled=False)
+        self.assertIn("复用", self.cli("/learn --model --name project-guide 编写指南"))
+        self.connect.assert_not_called()
+
+    async def test_tui_learn_shows_local_draft_and_confirms_discard(self):
+        os.environ.clear()
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test(size=(50, 18)) as pilot:
+            app.editor.load_text(
+                "/learn --name invoice 处理发票，先核对金额，再检查日期"
+            )
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, SkillDetails)
+            self.assertIn("草稿 #1", app.screen.text)
+            self.assertIn("检查日期", app.screen.text)
+            await pilot.press("escape")
+            await pilot.pause()
+            for choice in ("n", "y"):
+                app.editor.load_text("/learn discard 1")
+                await pilot.press("enter")
+                self.assertIn("删除草稿", app.screen.question)
+                await pilot.press(choice)
+                await pilot.pause()
+                if choice == "y":
+                    self.assertIn("已删除", app.screen.text)
+                    await pilot.press("escape")
+                    await pilot.pause()
+            failing = "/learn --file missing.txt"
+            app.editor.load_text(failing)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertEqual(app.editor.text, failing)
+            self.assertFalse(app.chat.history)
+            self.assertFalse(
+                self.registry.db.execute("SELECT * FROM skill_candidates").fetchall()
+            )
+        self.connect.assert_not_called()
+
     def test_offline_list_and_versioned_disable_do_not_create_turns(self):
         os.environ.clear()
         self.assertIn("暂无", self.cli("/skills"))

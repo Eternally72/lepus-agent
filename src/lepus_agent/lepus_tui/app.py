@@ -14,6 +14,8 @@ from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import READ_ONLY, execute, open_registry, parse_slash
 from lepus_agent.skills.engine import split_selector
+from lepus_agent.skills.learn_commands import parse_learn
+from lepus_agent.skills.learning import show_draft
 from lepus_agent.skills.updates import pending_update
 from lepus_agent.terminal import (
     TURN_ERRORS,
@@ -150,10 +152,13 @@ class LepusApp(App[None]):
         prompt = self.editor.text.strip()
         if not prompt or self.turn is not None:
             return
-        inspecting = prompt.split(maxsplit=1)[0] in {"/skill", "/skills"}
+        command = prompt.split(maxsplit=1)[0]
+        inspecting = command in {"/skill", "/skills", "/learn"}
         if inspecting:
             try:
-                args = parse_slash(prompt)
+                args = (
+                    parse_learn(prompt) if command == "/learn" else parse_slash(prompt)
+                )
             except ValueError as exc:
                 self.status.update(str(exc))
                 return
@@ -161,12 +166,20 @@ class LepusApp(App[None]):
                 self.editor.load_text("")
                 self.action_skills(args.query, include_disabled=prompt != "/skills")
                 return
-            if args.action not in READ_ONLY | {"install", "update", "apply", "discard"}:
+            if args.action not in READ_ONLY | {
+                "install",
+                "update",
+                "apply",
+                "discard",
+                "learn",
+            }:
                 self.status.update(
                     "按 Ctrl+K 管理技能，扫描托管目录请运行 lepus-skill scan"
                 )
                 return
-            self.status.update("正在查看技能…")
+            self.status.update(
+                "正在整理技能草稿…" if args.action == "learn" else "正在查看技能…"
+            )
             task = self._inspect_skill(prompt, args)
         else:
             self.status.update("正在准备对话…")
@@ -181,6 +194,19 @@ class LepusApp(App[None]):
 
     async def _inspect_skill(self, prompt: str, args: argparse.Namespace) -> None:
         try:
+            if args.action == "learn":
+                if args.operation == "discard":
+                    with open_registry(self.chat.home) as registry:
+                        details = show_draft(registry, args.draft_id)
+                    if not await self.push_screen_wait(
+                        SkillDetails(
+                            "技能草稿", details, f"删除草稿 #{args.draft_id}？"
+                        )
+                    ):
+                        return
+                result = await self.chat.learn(args)
+                await self.push_screen_wait(SkillDetails("技能草稿 · 当前项目", result))
+                return
             if args.action in {"apply", "discard"}:
                 with open_registry(self.chat.home) as registry:
                     details = pending_update(
