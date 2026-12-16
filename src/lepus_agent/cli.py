@@ -8,6 +8,7 @@ from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvent
 from lepus_agent.provider.openai import openai_provider
 from lepus_agent.skills.drafting import Material, model_draft
+from lepus_agent.skills.edits import Suggestion, model_edit
 from lepus_agent.skills.models import SkillDocument
 from lepus_agent.tools import ToolPolicy
 
@@ -40,6 +41,11 @@ async def draft_from_model(
 ) -> SkillDocument:
     async with openai_provider(settings) as provider:
         return await model_draft(material, name, provider, settings.budget)
+
+
+async def edit_from_model(material: Material, settings: Settings) -> Suggestion:
+    async with openai_provider(settings) as provider:
+        return await model_edit(material, provider, settings.budget)
 
 
 def main() -> int:

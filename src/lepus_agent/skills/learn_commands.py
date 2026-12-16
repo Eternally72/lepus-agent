@@ -3,6 +3,15 @@
 import argparse
 import re
 import shlex
+from collections.abc import Callable
+from pathlib import Path
+
+from lepus_agent.memory.history import open_session
+
+from . import learning, patches
+from .commands import open_registry
+from .policy import SkillPolicy
+from .store import SkillRegistry
 
 HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能草稿
  /learn --file 路径      从项目内的 UTF-8 文本整理
@@ -11,20 +20,68 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn list            查看当前项目的技能草稿
  /learn show 编号       查看完整草稿
  /learn discard 编号    删除指定草稿
- 创建时在材料前加 --model 可将所选内容发给配置的模型整理。
- 草稿不会自动发布或启用。"""
+ /learn rules 目标       查看可定位的规则编号
+ /learn edit 目标 把第 2 步改为核对行号
+ /learn edit --model 目标 帮我优化第 2 步
+ /learn patches          查看当前项目的补丁
+ /learn patch 编号       查看原文、差异和验证条件
+ /learn revise 编号 新正文   修订新增或替换的内容
+ /learn approve 编号     只批准本次补丁，保留原文
+ /learn reject 编号      拒绝本次补丁
+ 目标用 project/名称、global/名称 或 draft/草稿编号。
+ 仅显式加 --model 才会发送所选材料或目标规则和修改要求。
+ 草稿和补丁不会自动发布或启用。"""
 
-READ_ONLY = {"help", "list", "show", "turns"}
+READ_ONLY = {"help", "list", "show", "turns", "rules", "patches", "patch"}
+
+
+def _number(value: str) -> int:
+    if not value.isdecimal() or not 0 < int(value) < 2**63:
+        raise ValueError("请提供有效的补丁编号")
+    return int(value)
 
 
 def parse_learn(line: str) -> argparse.Namespace:
     parts = line.strip().split(maxsplit=1)
     raw = parts[1].strip() if len(parts) > 1 else ""
-    if raw in {"", "help", "--help", "-h", "list", "turns"}:
+    if raw in {"", "help", "--help", "-h", "list", "turns", "patches"}:
         return argparse.Namespace(
-            action="learn", operation=raw if raw in {"list", "turns"} else "help"
+            action="learn", operation=raw if raw in READ_ONLY else "help"
         )
     first, *rest = raw.split(maxsplit=1)
+    value = rest[0] if rest else ""
+    if first == "rules":
+        if not value or len(value.split()) != 1:
+            raise ValueError(
+                "用法 /learn rules project/名称、global/名称 或 draft/编号"
+            )
+        return argparse.Namespace(action="learn", operation=first, ref=value)
+    if first == "edit":
+        parts = value.split(maxsplit=1)
+        model = parts[:1] == ["--model"]
+        if model and len(parts) == 2:
+            parts = parts[1].split(maxsplit=1)
+        if len(parts) != 2 or parts[0].startswith("-"):
+            raise ValueError("用法 /learn edit [--model] 目标 把第 2 步改为核对行号")
+        return argparse.Namespace(
+            action="learn",
+            operation=first,
+            ref=parts[0],
+            instruction=parts[1],
+            model=model,
+        )
+    if first in {"patch", "approve", "reject", "revise"}:
+        text = ""
+        if first == "revise":
+            parts = value.split(maxsplit=1)
+            if len(parts) != 2:
+                raise ValueError("用法 /learn revise 补丁编号 新正文")
+            value, text = parts
+        return argparse.Namespace(
+            action="learn", operation=first, patch_id=_number(value), text=text
+        )
+    if first == "patches":
+        raise ValueError("用法 /learn patches")
     if first in {"show", "discard"}:
         if not rest or not rest[0].isdecimal() or not 0 < int(rest[0]) < 2**63:
             raise ValueError(f"用法 /learn {first} 草稿编号")
@@ -56,3 +113,72 @@ def parse_learn(line: str) -> argparse.Namespace:
     args.action = "learn"
     args.operation = "create"
     return args
+
+
+async def execute(
+    home: Path,
+    session_id: str,
+    args: argparse.Namespace,
+    *,
+    load_policy: Callable[[], SkillPolicy],
+    allow_file: bool,
+    draft: learning.Generator,
+    rewrite: patches.Generator,
+) -> str:
+    """CLI and TUI share the same authority checks and storage paths."""
+    operation = args.operation
+    if operation not in {"edit", "create"}:
+        with open_registry(home) as registry:
+            match operation:
+                case "turns":
+                    return learning.turn_list(registry, session_id)
+                case "list":
+                    return learning.draft_list(registry)
+                case "show":
+                    return learning.show_draft(registry, args.draft_id)
+                case "discard":
+                    return learning.discard_draft(registry, args.draft_id)
+                case "rules":
+                    return patches.rule_list(registry, args.ref)
+                case "patches":
+                    return patches.patch_list(registry)
+                case "patch":
+                    return patches.show_patch(registry, args.patch_id)
+                case "approve" | "reject" | "revise":
+                    return patches.review_patch(
+                        registry,
+                        args.patch_id,
+                        operation,
+                        text=args.text,
+                        policy=load_policy(),
+                    )
+                case _:
+                    raise ValueError("未知的学习命令")
+
+    policy = load_policy()
+    policy.require_learning()
+    with open_session(home, "__local_learning__") as session:
+        registry = SkillRegistry(session.db, home, Path.cwd())
+        if operation == "edit":
+            return await patches.propose_edit(
+                registry,
+                args.ref,
+                args.instruction,
+                generate=rewrite if args.model else None,
+                policy=policy,
+            )
+        if args.file is not None:
+            if not allow_file:
+                raise ValueError("当前权限不允许读取学习文件")
+            material = learning.from_file(registry, args.file)
+        elif args.turns is not None:
+            material = learning.from_turns(registry, session_id, args.turns)
+        else:
+            material = learning.Material(args.description)
+        return await learning.create_draft(
+            registry,
+            material,
+            name=args.name,
+            generate=draft if args.model else None,
+            policy=policy,
+        )

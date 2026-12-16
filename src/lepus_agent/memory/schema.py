@@ -6,6 +6,7 @@ from lepus_agent.skills.schema import (
     SKILL_ALIASES,
     SKILL_CANDIDATES,
     SKILL_INSTALLS,
+    SKILL_PATCHES,
     SKILL_SCHEMA,
     SKILL_UPDATES,
     SKILL_USAGE,
@@ -128,6 +129,7 @@ _MIGRATIONS = (
     SKILL_INSTALLS,
     SKILL_UPDATES,
     SKILL_CANDIDATES,
+    SKILL_PATCHES,
 )
 
 

@@ -42,7 +42,8 @@ HELP = """ /new [名称]      开始新会话
  /approve ID     批准候选
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
- /learn          查看如何从描述、文件或选定会话轮次创建技能草稿
+ /learn          创建技能草稿、编辑规则和审核补丁
+ /learn edit [--model] 目标 修改要求    仅生成指定规则的补丁
  /skills         查看已启用技能，输入 $名称 任务 点名使用
  /skills list [关键词]  搜索全部已登记技能，含未启用项
  /skill 名称 [--version 版本号]   查看快照和来源

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from rich.markdown import Markdown
 
-from lepus_agent.cli import ask, draft_from_model
+from lepus_agent.cli import ask, draft_from_model, edit_from_model
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
@@ -35,7 +35,6 @@ from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessa
 from lepus_agent.skills import (
     ReviewInstall,
     SkillInfo,
-    SkillRegistry,
     learn_commands,
     learning,
 )
@@ -206,46 +205,29 @@ class Conversation:
     async def learn(self, args: argparse.Namespace) -> str:
         if args.operation == "help":
             return learn_commands.HELP
-        if args.operation != "create":
-            with open_registry(self.home) as registry:
-                if args.operation == "turns":
-                    return learning.turn_list(registry, self.session_id)
-                if args.operation == "list":
-                    return learning.draft_list(registry)
-                if args.operation == "show":
-                    return learning.show_draft(registry, args.draft_id)
-                if args.operation == "discard":
-                    return learning.discard_draft(registry, args.draft_id)
-                raise ValueError("未知的草稿命令")
 
-        policy = skill_policy(environment(), self.skill_activation)
-        if policy.learning == "off" or policy.activation == "off":
-            raise ValueError("本次已关闭技能学习")
-
-        async def generate(material: learning.Material, name: str | None):
+        def configured() -> Settings:
             if self.settings is None:
                 self._load_settings()
             if self.settings is None:
                 raise ValueError(self.configuration_error)
-            return await draft_from_model(material, name, self.settings)
+            return self.settings
 
-        with open_session(self.home, "__local_learning__") as session:
-            registry = SkillRegistry(session.db, self.home, Path.cwd())
-            if args.file is not None:
-                if self.overrides.get("read_file") == Permission.DENY:
-                    raise ValueError("当前权限不允许读取学习文件")
-                material = learning.from_file(registry, args.file)
-            elif args.turns is not None:
-                material = learning.from_turns(registry, self.session_id, args.turns)
-            else:
-                material = learning.Material(args.description)
-            return await learning.create_draft(
-                registry,
-                material,
-                name=args.name,
-                generate=generate if args.model else None,
-                policy=policy,
-            )
+        async def generate(material: learning.Material, name: str | None):
+            return await draft_from_model(material, name, configured())
+
+        async def rewrite(material: learning.Material):
+            return await edit_from_model(material, configured())
+
+        return await learn_commands.execute(
+            self.home,
+            self.session_id,
+            args,
+            load_policy=lambda: skill_policy(environment(), self.skill_activation),
+            allow_file=self.overrides.get("read_file") != Permission.DENY,
+            draft=generate,
+            rewrite=rewrite,
+        )
 
     def skill_entries(
         self,

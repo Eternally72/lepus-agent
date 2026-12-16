@@ -402,13 +402,43 @@ CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例�
 | 本地文本 | `/learn --file "notes/release steps.md"` 读取当前项目内的 UTF-8 文本。支持完整的 `SKILL.md`。拒绝链接、凭据路径和资料目录，禁用 `read_file` 后不可用 |
 | 当前会话 | `/learn turns` 列出最近 20 轮的编号。`/learn --turns 1,3-4` 选择最多 8 轮，`/learn --turns last` 选择最后一轮。每轮只取用户问题和最终回答，排除中间工具消息和推理字段 |
 
-单次命令要用 `--session` 定位已有会话，例如 `./start_cli.sh --session design '/learn --turns last'`。命令本身不增加对话轮次。删除草稿用 `/learn discard 1`，CLI 直接删除，TUI 会先展示原文并请求确认。通过管道输入交互式 CLI 时只允许查询。
+单次命令要用 `--session` 定位已有会话，例如 `./start_cli.sh --session design '/learn --turns last'`。命令本身不增加对话轮次。删除草稿用 `/learn discard 1`，会同时删除该草稿的所有补丁。CLI 直接删除，TUI 会先展示原文并请求确认。通过管道输入交互式 CLI 时只允许查询。
 
 创建前会查找已有技能和草稿。命中同名技能或明确匹配时会建议复用，并给出查看原文的命令。如果只有关键词相似且确实需要独立技能，可用不同的 `--name` 区分。同名草稿或同一份材料再次提交会返回已有草稿。需要重新生成时，先核对并删除旧草稿。
 
 **仅在明确加上 `--model` 时才将所选材料发送给配置的模型**，例如 `/learn --model --turns last`。模型没有工具权限。材料上限为 16 KiB，包含会话整理时添加的文字。系统会拦截部分常见的凭据格式，仍请事先移除隐私信息，尤其是回答中可能引用的文件内容。超时、取消或返回格式错误时不保存草稿。
 
 学习默认使用 `LEPUS_SKILL_LEARNING=explicit`。在 `.env` 中设为 `off` 或启动时传入 `--skills off` 可关闭创建，已有草稿仍可查看和删除。
+
+## 编辑技能规则
+
+在 CLI 或 TUI 中用 `/learn rules` 查看规则编号，再用 `/learn edit` 提交一条修改要求。目标可以是当前项目的草稿 `draft/1`、已登记的项目技能 `project/project-guide` 或全局技能 `global/project-guide`。请写全范围，编号以实际输出为准。
+
+下面接着编辑上例创建的草稿。假设第一次提案分配到补丁 1，手动修订后会得到新编号 2。
+
+```text
+/learn rules draft/1
+/learn edit draft/1 把第 2 步改为分别列出必需依赖和可选依赖，再列启动步骤。
+/learn patch 1
+/learn revise 1 先区分必需和可选依赖，再按文档顺序列出启动步骤。
+/learn approve 2
+/learn patches
+```
+
+| 目的 | 在 `/learn edit project/project-guide` 后填写 |
+| --- | --- |
+| 替换一条规则 | `把第 1 条约束改为找不到启动命令时明确标记缺失。` |
+| 在一条规则后新增 | `在第 1 步后添加核对文档版本。` |
+| 移动到指定位置 | `把第 2 步移到第 1 步` |
+| 删除一条规则 | `删除第 2 步` |
+
+本地命令按规则类型分别从 1 编号，支持步骤、约束、验收、适用条件、避坑经验和替代方案。替换时只写一行正文，保留原有列表标记。增删和移动限于同一章节的连续单行列表。多行、嵌套条目及代码块请手动编辑。不能删除某节最后剩下的一条规则。
+
+需要模型帮忙措辞时，输入 `/learn edit --model draft/1 帮我优化这个技能的第 2 步，明确区分必需和可选依赖。`。模型只收到修改要求和该规则正文，无法选择其他规则或调用工具。请在发送前移除隐私信息。
+
+预览会显示原文、差异、理由、验证条件和影响范围。验证条件供你核对。用 `/learn revise 编号 新正文` 修订待审核的替换或新增内容，旧编号随即失效。用 `/learn reject 编号` 拒绝，或用 `/learn approve 编号` 批准。TUI 会再次显示差异，按 `Y` 确认，`N` 取消。文件、版本、维护权或目标规则发生变化时需重新提案。关闭学习后仍可查看和拒绝。
+
+**批准只记录针对该补丁的决定。** 当前阶段保留原草稿、原文件、启用状态和索引，发布在 S23 实现。对同一目标提出的多份补丁都各自基于原文。
 
 ## 在对话中点名使用技能
 
@@ -531,7 +561,7 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 - `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
-- `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成。
+- `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁。
 - `src/lepus_agent/provider/base.py` 定义 `ModelProvider.complete(messages, *, tools=())` 和消息类型。它返回一条 `AssistantMessage`，包含文本和模型请求的工具调用。
 - `src/lepus_agent/provider/openai.py` 负责 OpenAI 协议转换和 SDK 客户端的生命周期。更换兼容服务只需调整配置。
 

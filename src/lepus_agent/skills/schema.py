@@ -133,3 +133,25 @@ SKILL_CANDIDATES = (
         created_at REAL NOT NULL, UNIQUE(workspace,input_hash), UNIQUE(workspace,name)
     )""",
 )
+
+# An edit can refer to an immutable published version or an unpublished draft.
+# Revisions get new IDs so an old confirmation can never approve new wording.
+SKILL_PATCHES = (
+    """CREATE TABLE skill_patches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL,
+        ref TEXT NOT NULL, skill_id INTEGER, base_version INTEGER, draft_id INTEGER,
+        binding TEXT NOT NULL, instruction TEXT NOT NULL, method TEXT NOT NULL,
+        edit TEXT NOT NULL, reason TEXT NOT NULL, verification TEXT NOT NULL,
+        candidate_hash TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK(status IN ('pending','approved','rejected','superseded')),
+        previous_id INTEGER REFERENCES skill_patches(id),
+        created_at REAL NOT NULL, reviewed_at REAL,
+        CHECK((skill_id IS NOT NULL AND base_version IS NOT NULL AND draft_id IS NULL)
+           OR (skill_id IS NULL AND base_version IS NULL AND draft_id IS NOT NULL)),
+        FOREIGN KEY(skill_id,base_version) REFERENCES skill_versions(skill_id,version),
+        FOREIGN KEY(draft_id) REFERENCES skill_candidates(id) ON DELETE CASCADE
+    )""",
+    """CREATE UNIQUE INDEX skill_active_patch ON skill_patches(workspace, fingerprint)
+       WHERE status IN ('pending','approved')""",
+)

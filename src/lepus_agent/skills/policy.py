@@ -19,6 +19,10 @@ class SkillPolicy:
         if self.activation not in ("off", "explicit", "auto"):
             raise ValueError("LEPUS_SKILL_ACTIVATION 应为 off、explicit 或 auto")
 
+    def require_learning(self) -> None:
+        if self.learning == "off" or self.activation == "off":
+            raise ValueError("本次已关闭技能学习")
+
 
 DEFAULT_SKILL_POLICY = SkillPolicy()
 

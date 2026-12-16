@@ -20,6 +20,7 @@ from lepus_agent.memory.history import list_sessions, open_session, read_history
 from lepus_agent.provider.base import AssistantMessage, TextMessage
 from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill, load_skill
 from lepus_agent.skills.evaluation import evaluate
+from lepus_agent.skills.patches import patch_list, propose_edit
 from lepus_agent.terminal import Conversation
 from lepus_agent.tools import ToolCall, ToolResult
 
@@ -197,6 +198,115 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(
                 self.registry.db.execute("SELECT * FROM skill_candidates").fetchall()
             )
+        self.connect.assert_not_called()
+
+    def test_patch_commands_are_local_and_revisions_require_a_fresh_approval(self):
+        os.environ.clear()
+        path = self.install()
+        self.assertIn("步骤 #2", self.cli("/learn rules project/project-guide"))
+        request = "/learn edit project/project-guide 第 2 步改为核对每一条命令。"
+        self.cli(stdin=request + "\n/exit\n")
+        self.assertIn("暂无", self.cli("/learn patches"))
+        preview = self.cli(request)
+        self.assertIn("补丁 #1", preview)
+        self.assertEqual(preview, self.cli("/learn patch 1"))
+        self.assertIn("补丁 #2", self.cli('/learn revise 1 保留 "README.md" 行号。'))
+        self.cli("/learn approve 1", code=1)
+        self.cli(stdin="/learn approve 2\n/exit\n")
+        self.assertIn("待审核", self.cli("/learn patches"))
+        self.assertIn("已批准", self.cli("/learn approve 2"))
+        self.assertIn(
+            "待审核",
+            self.cli("/learn edit project/project-guide 第 1 步改为阅读原文。"),
+        )
+        self.assertIn("已拒绝", self.cli("--skills", "off", "/learn reject 3"))
+        self.assertEqual(path.read_text(), GUIDE.source)
+        self.assertEqual(self.registry.resolve("project/project-guide").version, 1)
+        self.assertFalse(list_sessions(self.home))
+        self.connect.assert_not_called()
+
+    def test_patch_cli_invalid_or_unauthorized_requests_do_not_fall_through(self):
+        self.install()
+        for raw in (
+            "/learn rules",
+            "/learn edit",
+            "/learn edit --model",
+            "/learn edit --model project-guide 第2步",
+            "/learn edit project/project-guide 帮我优化第 2 步",
+            "/learn edit --model project/project-guide 优化第1步和第2步",
+            "/learn patch 0",
+            "/learn approve 1 extra",
+            "/learn patches extra",
+            "/learn revise 1",
+            "/learn reject 1",
+        ):
+            with self.subTest(raw=raw):
+                self.cli(raw, code=1)
+        request = "/learn edit --model project/project-guide 帮我优化第 2 步"
+        self.cli("--skills", "off", request, code=1)
+        self.cli(stdin=request + "\n/exit\n")
+        self.assertIn("暂无", self.cli("/learn patches"))
+        self.assertIn("暂无", self.cli("/learn list"))
+        self.assertFalse(list_sessions(self.home))
+        self.connect.assert_not_called()
+
+    def test_model_edit_of_draft_is_explicit_and_does_not_publish(self):
+        original = self.cli("/learn --name first 记录时，先列出姓名，再核对人数")
+        self.complete.return_value = AssistantMessage(
+            '{"text":"检查重复姓名并核对总人数。","reason":"防止重复计算","verification":"总人数等于去重后的人数"}'
+        )
+        request = "/learn edit --model draft/1 帮我优化这个技能的第 2 步"
+        result = self.cli(request)
+        self.assertIn("检查重复姓名", result)
+        self.assertEqual(self.cli(request), result)
+        self.complete.assert_awaited_once()
+        self.assertNotIn("先列出姓名", str(self.complete.await_args.args))
+        self.assertIn("已批准", self.cli("/learn approve 1"))
+        self.assertEqual(original, self.cli("/learn show 1"))
+        self.assertFalse(self.registry.list(include_disabled=True))
+        self.assertFalse(list_sessions(self.home))
+
+    async def test_tui_patch_preview_cancel_confirm_and_file_change(self):
+        path = self.install()
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test(size=(52, 19)) as pilot:
+            app.editor.load_text(
+                "/learn edit project/project-guide 第2步改为标记行号。"
+            )
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, SkillDetails)
+            self.assertIn("+2. 标记行号。", app.screen.text)
+            await pilot.press("escape")
+            await pilot.pause()
+            for choice in ("n", "y"):
+                app.editor.load_text("/learn approve 1")
+                await pilot.press("enter")
+                self.assertIn("批准", app.screen.question)
+                self.assertIn("验证条件", app.screen.text)
+                await pilot.press(choice)
+                await pilot.pause()
+                if choice == "y":
+                    self.assertIn("已批准", app.screen.text)
+                    await pilot.press("escape")
+                    await pilot.pause()
+            await propose_edit(
+                self.registry, "project/project-guide", "第1步改为核对文件名。"
+            )
+            app.editor.load_text("/learn approve 2")
+            await pilot.press("enter")
+            path.write_text(GUIDE.source + "\n")
+            await pilot.press("y")
+            await pilot.pause()
+            self.assertEqual(app.editor.text, "/learn approve 2")
+            self.assertIn("待审核", patch_list(self.registry))
+            app.editor.load_text("/learn reject 2")
+            await pilot.press("enter")
+            self.assertIn("拒绝", app.screen.question)
+            await pilot.press("y")
+            await pilot.pause()
+            self.assertIn("已拒绝", app.screen.text)
+            self.assertFalse(app.chat.history)
+        self.assertEqual(path.read_text(), GUIDE.source + "\n")
         self.connect.assert_not_called()
 
     def test_offline_list_and_versioned_disable_do_not_create_turns(self):

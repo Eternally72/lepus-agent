@@ -148,18 +148,19 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
-async def model_draft(
+async def request_fields(
     material: Material,
-    name: str | None,
+    prompt: str,
+    fields: set[str],
     provider: ModelProvider,
-    budget: ContextBudget = DEFAULT_BUDGET,
-) -> SkillDocument:
+    budget: ContextBudget,
+) -> dict:
     """Make one isolated request. No history replay, memory, tools or Agent Loop."""
     payload = json.dumps(
         {"request": material.request, "text": material.text}, ensure_ascii=False
     )
     messages = budget.prepare(
-        TextMessage("system", _PROMPT), (), (TextMessage("user", payload),), ()
+        TextMessage("system", prompt), (), (TextMessage("user", payload),), ()
     )
     try:
         async with asyncio.timeout(30):
@@ -179,7 +180,6 @@ async def model_draft(
         )
     except (ValueError, RecursionError) as exc:
         raise ValueError("模型未返回合法的技能 JSON") from exc
-    fields = {"name", "description", "when", "steps", "constraints", "checks"}
     if not isinstance(data, dict) or data.keys() != fields:
         raise ValueError("模型返回的技能字段不符合要求")
     for key, value in data.items():
@@ -194,6 +194,17 @@ async def model_draft(
             for item in items
         ):
             raise ValueError("每一项技能内容应为可打印的单行文本")
+    return data
+
+
+async def model_draft(
+    material: Material,
+    name: str | None,
+    provider: ModelProvider,
+    budget: ContextBudget = DEFAULT_BUDGET,
+) -> SkillDocument:
+    fields = {"name", "description", "when", "steps", "constraints", "checks"}
+    data = await request_fields(material, _PROMPT, fields, provider, budget)
     if name:
         data["name"] = name
     return _document(**data)

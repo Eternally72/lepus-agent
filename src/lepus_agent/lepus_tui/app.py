@@ -16,6 +16,7 @@ from lepus_agent.skills.commands import READ_ONLY, execute, open_registry, parse
 from lepus_agent.skills.engine import split_selector
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.learning import show_draft
+from lepus_agent.skills.patches import show_patch
 from lepus_agent.skills.updates import pending_update
 from lepus_agent.terminal import (
     TURN_ERRORS,
@@ -178,7 +179,7 @@ class LepusApp(App[None]):
                 )
                 return
             self.status.update(
-                "正在整理技能草稿…" if args.action == "learn" else "正在查看技能…"
+                "正在处理技能学习请求…" if args.action == "learn" else "正在查看技能…"
             )
             task = self._inspect_skill(prompt, args)
         else:
@@ -200,12 +201,27 @@ class LepusApp(App[None]):
                         details = show_draft(registry, args.draft_id)
                     if not await self.push_screen_wait(
                         SkillDetails(
-                            "技能草稿", details, f"删除草稿 #{args.draft_id}？"
+                            "技能草稿",
+                            details,
+                            f"删除草稿 #{args.draft_id} 和相关补丁？",
+                        )
+                    ):
+                        return
+                elif args.operation in {"approve", "reject"}:
+                    approving = args.operation == "approve"
+                    with open_registry(self.chat.home) as registry:
+                        details = show_patch(
+                            registry, args.patch_id, review=args.operation
+                        )
+                    verb = "批准但不发布" if approving else "拒绝"
+                    if not await self.push_screen_wait(
+                        SkillDetails(
+                            "审核技能补丁", details, f"{verb}补丁 #{args.patch_id}？"
                         )
                     ):
                         return
                 result = await self.chat.learn(args)
-                await self.push_screen_wait(SkillDetails("技能草稿 · 当前项目", result))
+                await self.push_screen_wait(SkillDetails("技能学习 · 当前项目", result))
                 return
             if args.action in {"apply", "discard"}:
                 with open_registry(self.chat.home) as registry:

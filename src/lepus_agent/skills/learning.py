@@ -127,7 +127,7 @@ def draft_list(registry: SkillRegistry) -> str:
     )
 
 
-def show_draft(registry: SkillRegistry, draft_id: int) -> str:
+def read_draft(registry: SkillRegistry, draft_id: int) -> tuple[str, str, str, str]:
     row = registry.db.execute(
         """SELECT name,kind,method,source,content_hash FROM skill_candidates WHERE workspace=? AND id=?""",
         (registry.workspace, draft_id),
@@ -137,6 +137,11 @@ def show_draft(registry: SkillRegistry, draft_id: int) -> str:
     name, kind, method, source, digest = row
     if text_hash(source) != digest:
         raise ValueError("草稿校验失败")
+    return name, kind, method, source
+
+
+def show_draft(registry: SkillRegistry, draft_id: int) -> str:
+    name, kind, method, source = read_draft(registry, draft_id)
     return plain(
         f"草稿 #{draft_id} · project/{name} · {kind} · {method} · 未发布\n\n{source}"
     )
@@ -211,8 +216,7 @@ async def create_draft(
     generate: Generator | None = None,
     policy: SkillPolicy = DEFAULT_SKILL_POLICY,
 ) -> str:
-    if policy.learning == "off" or policy.activation == "off":
-        raise ValueError("本次已关闭技能学习")
+    policy.require_learning()
     if name is not None:
         validate_name(name)
     if existing := _existing(registry, material, name):
