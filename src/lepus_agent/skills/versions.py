@@ -3,9 +3,13 @@
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from .models import RuleKind, SkillDocument, SkillRule
+
+if TYPE_CHECKING:
+    from .edits import Edit
 
 
 @dataclass(frozen=True)
@@ -40,14 +44,29 @@ def _body(rule: SkillRule) -> str:
 
 
 def revisions(
-    doc: SkillDocument, previous: SkillVersion | None
+    doc: SkillDocument, previous: SkillVersion | None, *, edit: Edit | None = None
 ) -> tuple[RuleRevision, ...]:
     """Match unique content first, then one unambiguous edit within a section."""
     current = _parts(doc)
     prior = _parts(previous.document) if previous else []
     matched: dict[int, RuleRevision] = {}
     used = set()
-    if previous and previous.document.body == doc.body:
+    if previous and edit is not None:
+        # Reviewed operations identify exact positions even with duplicate text.
+        rules = previous.document.rules
+        order = list(range(len(rules)))
+        index = rules.index(edit.locate(previous.document))
+        if edit.action == "insert":
+            order.insert(index + 1, -1)
+        elif edit.action == "delete":
+            order.pop(index)
+        elif edit.action == "move":
+            dest = rules.index(edit.locate(previous.document, edit.destination))
+            order.insert(dest, order.pop(index))
+        if len(order) != len(current):
+            raise ValueError("补丁与规则数量不一致")
+        matched = {i: previous.rules[j] for i, j in enumerate(order) if j >= 0}
+    elif previous and previous.document.body == doc.body:
         # Metadata-only edits can shift source lines even for identical repeated steps.
         matched = dict(enumerate(previous.rules))
     elif previous:

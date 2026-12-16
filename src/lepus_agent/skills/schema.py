@@ -155,3 +155,18 @@ SKILL_PATCHES = (
     """CREATE UNIQUE INDEX skill_active_patch ON skill_patches(workspace, fingerprint)
        WHERE status IN ('pending','approved')""",
 )
+
+SKILL_RELEASES = (
+    # Keep the original draft and reviewed patch immutable and addressable.
+    # A retry, even after rollback, cannot consume the same approval twice.
+    """CREATE TABLE skill_releases (
+        id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, request TEXT NOT NULL,
+        draft_id INTEGER UNIQUE REFERENCES skill_candidates(id),
+        patch_id INTEGER UNIQUE REFERENCES skill_patches(id),
+        skill_id INTEGER NOT NULL, version INTEGER NOT NULL, content_hash TEXT NOT NULL,
+        confirmation TEXT NOT NULL, reviewer TEXT NOT NULL, published_at REAL NOT NULL,
+        CHECK(draft_id IS NOT NULL OR patch_id IS NOT NULL),
+        UNIQUE(workspace,request), UNIQUE(skill_id,version),
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+)

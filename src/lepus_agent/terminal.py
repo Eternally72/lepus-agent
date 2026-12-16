@@ -41,6 +41,7 @@ from lepus_agent.skills import (
 from lepus_agent.skills.commands import open_registry
 from lepus_agent.skills.engine import activate
 from lepus_agent.skills.management import label
+from lepus_agent.skills.releases import ReviewRelease
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
@@ -202,7 +203,9 @@ class Conversation:
             return self.settings.skills.activation
         return skill_policy(environment(), self.skill_activation).activation
 
-    async def learn(self, args: argparse.Namespace) -> str:
+    async def learn(
+        self, args: argparse.Namespace, *, review: ReviewRelease | None = None
+    ) -> str:
         if args.operation == "help":
             return learn_commands.HELP
 
@@ -227,6 +230,7 @@ class Conversation:
             allow_file=self.overrides.get("read_file") != Permission.DENY,
             draft=generate,
             rewrite=rewrite,
+            review=review,
         )
 
     def skill_entries(

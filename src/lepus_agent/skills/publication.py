@@ -62,7 +62,7 @@ def _recover(registry: SkillRegistry) -> None:
                 actual = None
             except ValueError:
                 actual = "conflict"
-            if installation is not None:
+            if skill_id is None:
                 # This folder was absent before publication. Never remove sidecars.
                 registered = db.execute(
                     "SELECT 1 FROM skills WHERE workspace=? AND name=?",
@@ -75,10 +75,11 @@ def _recover(registry: SkillRegistry) -> None:
                     actual = None
                 if actual is None and folder.is_dir() and not any(folder.iterdir()):
                     folder.rmdir()
-                db.execute(
-                    "UPDATE skill_sources SET status='failed',finished_at=? WHERE id=? AND status='pending'",
-                    (time(), installation),
-                )
+                if installation is not None:
+                    db.execute(
+                        "UPDATE skill_sources SET status='failed',finished_at=? WHERE id=? AND status='pending'",
+                        (time(), installation),
+                    )
                 conflict = actual is not None
             else:
                 item = registry.get(skill_id)
@@ -117,10 +118,14 @@ def publication(
     *,
     current: SkillInfo | None = None,
     installation: int | None = None,
+    create: bool = False,
 ) -> Iterator[SkillInfo | None]:
     """Journal only the filesystem boundary. No fetching or approval under lock."""
     db = registry.db
-    if db.in_transaction or (current is None) == (installation is None):
+    if (
+        db.in_transaction
+        or sum((current is not None, installation is not None, create)) != 1
+    ):
         raise ValueError("请在事务外发布指定技能")
     workspace = registry.workspace if scope == "project" else ""
     ref = f"{scope}/{doc.name}"
@@ -130,10 +135,16 @@ def publication(
     with _lock(registry.home):
         with write_transaction(db):
             if current is None:
-                existing = registry.matching_import(ref, doc.content_hash)
-                if existing:
-                    yield existing
-                    return
+                if installation is not None:
+                    existing = registry.matching_import(ref, doc.content_hash)
+                    if existing:
+                        yield existing
+                        return
+                elif db.execute(
+                    "SELECT 1 FROM skills WHERE workspace=? AND name=?",
+                    (workspace, doc.name),
+                ).fetchone():
+                    raise ValueError("同名技能已存在，不能覆盖")
                 if folder.resolve() != folder or folder.exists():
                     raise ValueError("安装目录已有同名内容或链接，不能覆盖")
             else:
@@ -153,15 +164,21 @@ def publication(
                     installation,
                 ),
             )
+        created_folder = False
         try:
             with write_transaction(db):
-                if current is None:
+                if installation is not None:
                     folder.mkdir(mode=0o700, parents=True)
+                    created_folder = True
                     directory.write(doc.name, doc.source, expected=None, token=token)
-                elif registry.get(ref) != current:
+                elif current is not None and registry.get(ref) != current:
                     raise ValueError("技能状态已变化，请刷新")
                 yield None
-                if current:
+                if create:
+                    folder.mkdir(mode=0o700, parents=True)
+                    created_folder = True
+                    directory.write(doc.name, doc.source, expected=None, token=token)
+                elif current:
                     directory.write(
                         doc.name, doc.source, expected=current.content_hash, token=token
                     )
@@ -171,5 +188,11 @@ def publication(
                 registry._check_file(result)
                 db.execute("DELETE FROM skill_publications WHERE token=?", (token,))
         except BaseException:
-            _recover(registry)
+            if current is None and not created_folder:
+                # A concurrent creator owns any new folder, even if its contents
+                # happen to match the candidate we were about to write.
+                with write_transaction(db):
+                    db.execute("DELETE FROM skill_publications WHERE token=?", (token,))
+            else:
+                _recover(registry)
             raise

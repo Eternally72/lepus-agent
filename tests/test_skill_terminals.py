@@ -309,6 +309,103 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(path.read_text(), GUIDE.source + "\n")
         self.connect.assert_not_called()
 
+    def test_release_cli_preview_confirmation_idempotence_and_outdated_inputs(self):
+        os.environ.clear()
+        self.cli("/learn --name guide 阅读文档时，先列出依赖，再核对行号")
+        preview = self.cli("/learn publish draft/1")
+        self.assertIn("完整 SKILL.md", preview)
+        self.assertIn("project/guide v1", preview)
+        command = "/learn publish draft/1 --confirm " + preview.split()[-1]
+        self.cli(stdin=command + "\n/exit\n")
+        self.cli("--skills", "off", command, code=1)
+        for bad in (
+            "/learn publish",
+            "/learn publish draft/0",
+            "/learn publish 1",
+            "/learn publish patch/1",
+            command + " extra",
+            "/learn releases 1",
+        ):
+            self.cli(bad, code=1)
+        self.assertIn("暂无", self.cli("/learn releases"))
+        self.assertFalse(self.registry.list(include_disabled=True))
+        self.assertIn("未启用", self.cli(command))
+        self.assertIn("未重复", self.cli(command))
+        self.assertIn("draft/1 → project/guide v1", self.cli("/learn releases"))
+        self.assertIn("已启用", self.cli("/skills enable project/guide 1"))
+        self.assertEqual(self.registry.resolve("project/guide").version, 1)
+        self.assertFalse(list_sessions(self.home))
+        self.connect.assert_not_called()
+
+    def test_release_in_interactive_cli_requires_explicit_confirmation(self):
+        os.environ.clear()
+        self.install()
+        self.cli("/learn edit project/project-guide 第 2 步改为按行汇总。")
+        self.cli("/learn approve 1")
+        for answer, expected in (("", "已取消"), ("y", "已发布")):
+            stdin = io.StringIO("/learn publish patch/1\n" + answer + "\n/exit\n")
+            output = io.StringIO()
+            with (
+                patch("sys.argv", ["lepus"]),
+                patch("sys.stdin", stdin),
+                patch.object(stdin, "isatty", return_value=True),
+                patch.object(output, "isatty", return_value=True),
+                redirect_stdout(output),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(), 0)
+            self.assertIn(expected, output.getvalue())
+            self.assertIn("+2. 按行汇总。", output.getvalue())
+        self.assertIn(
+            "按行汇总。",
+            self.registry.snapshot("project/project-guide").document.source,
+        )
+        self.assertFalse(self.registry.get("project/project-guide").enabled)
+        self.connect.assert_not_called()
+
+    async def test_tui_release_requires_confirmation_and_rechecks_policy(self):
+        os.environ.clear()
+        path = self.install()
+        await propose_edit(
+            self.registry, "project/project-guide", "第2步改为核对启动顺序。"
+        )
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test(size=(56, 20)) as pilot:
+            app.editor.load_text("/learn approve 1")
+            await pilot.press("enter", "y")
+            await pilot.pause()
+            await pilot.press("escape")
+            await pilot.pause()
+            command = "/learn publish patch/1"
+            for action in ("cancel", "off", "publish"):
+                app.editor.load_text(command)
+                await pilot.press("enter")
+                self.assertIsInstance(app.screen, SkillDetails)
+                self.assertIn("project/project-guide v2", app.screen.question)
+                self.assertIn("+2. 核对启动顺序。", app.screen.text)
+                if action == "off":
+                    os.environ["LEPUS_SKILL_LEARNING"] = "off"
+                await pilot.press("n" if action == "cancel" else "y")
+                await pilot.pause()
+                if action == "off":
+                    self.assertEqual(app.editor.text, command)
+                    os.environ.clear()
+                else:
+                    self.assertIn(
+                        "已取消" if action == "cancel" else "已发布", app.screen.text
+                    )
+                    await pilot.press("escape")
+                    await pilot.pause()
+                if action != "publish":
+                    self.assertEqual(path.read_text(), GUIDE.source)
+                    self.assertEqual(
+                        self.registry.resolve("project/project-guide").version, 1
+                    )
+            self.assertFalse(app.chat.history)
+            self.assertIn("核对启动顺序", path.read_text())
+            self.assertFalse(self.registry.get("project/project-guide").enabled)
+        self.connect.assert_not_called()
+
     def test_offline_list_and_versioned_disable_do_not_create_turns(self):
         os.environ.clear()
         self.assertIn("暂无", self.cli("/skills"))

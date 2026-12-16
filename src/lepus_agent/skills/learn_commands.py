@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lepus_agent.memory.history import open_session
 
-from . import learning, patches
+from . import learning, patches, releases
 from .commands import open_registry
 from .policy import SkillPolicy
 from .store import SkillRegistry
@@ -28,11 +28,13 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn revise 编号 新正文   修订新增或替换的内容
  /learn approve 编号     只批准本次补丁，保留原文
  /learn reject 编号      拒绝本次补丁
+ /learn publish draft/编号 或 patch/编号    预览并确认发布为停用版本
+ /learn releases         查看当前项目的学习发布记录
  目标用 project/名称、global/名称 或 draft/草稿编号。
  仅显式加 --model 才会发送所选材料或目标规则和修改要求。
  草稿和补丁不会自动发布或启用。"""
 
-READ_ONLY = {"help", "list", "show", "turns", "rules", "patches", "patch"}
+READ_ONLY = {"help", "list", "show", "turns", "rules", "patches", "patch", "releases"}
 
 
 def _number(value: str) -> int:
@@ -44,12 +46,24 @@ def _number(value: str) -> int:
 def parse_learn(line: str) -> argparse.Namespace:
     parts = line.strip().split(maxsplit=1)
     raw = parts[1].strip() if len(parts) > 1 else ""
-    if raw in {"", "help", "--help", "-h", "list", "turns", "patches"}:
+    if raw in {"", "help", "--help", "-h", "list", "turns", "patches", "releases"}:
         return argparse.Namespace(
             action="learn", operation=raw if raw in READ_ONLY else "help"
         )
     first, *rest = raw.split(maxsplit=1)
     value = rest[0] if rest else ""
+    if first == "publish":
+        match = re.fullmatch(
+            r"((?:draft|patch)/[1-9][0-9]{0,18})(?:\s+--confirm\s+([a-f0-9]{20}))?",
+            value,
+        )
+        if not match:
+            raise ValueError(
+                "用法 /learn publish draft/编号 或 patch/编号 [--confirm 确认码]"
+            )
+        return argparse.Namespace(
+            action="learn", operation=first, ref=match[1], confirm=match[2]
+        )
     if first == "rules":
         if not value or len(value.split()) != 1:
             raise ValueError(
@@ -80,8 +94,8 @@ def parse_learn(line: str) -> argparse.Namespace:
         return argparse.Namespace(
             action="learn", operation=first, patch_id=_number(value), text=text
         )
-    if first == "patches":
-        raise ValueError("用法 /learn patches")
+    if first in {"patches", "releases"}:
+        raise ValueError(f"用法 /learn {first}")
     if first in {"show", "discard"}:
         if not rest or not rest[0].isdecimal() or not 0 < int(rest[0]) < 2**63:
             raise ValueError(f"用法 /learn {first} 草稿编号")
@@ -124,9 +138,30 @@ async def execute(
     allow_file: bool,
     draft: learning.Generator,
     rewrite: patches.Generator,
+    review: releases.ReviewRelease | None = None,
 ) -> str:
     """CLI and TUI share the same authority checks and storage paths."""
     operation = args.operation
+    if operation == "publish":
+        with open_registry(home) as registry:
+            if review is None and args.confirm:
+                return releases.publish_release(
+                    registry, args.ref, args.confirm, policy=load_policy()
+                )
+            proposal = releases.preview_release(
+                registry, args.ref, policy=load_policy()
+            )
+        if review is None:
+            return proposal.describe()
+        if args.confirm and args.confirm != proposal.confirmation:
+            raise ValueError("发布确认码不匹配，请重新预览")
+        if not await review(proposal):
+            return "已取消发布，原文不变"
+        # A decision may take arbitrarily long. Reopen storage and reload policy.
+        with open_registry(home) as registry:
+            return releases.publish_release(
+                registry, args.ref, proposal.confirmation, policy=load_policy()
+            )
     if operation not in {"edit", "create"}:
         with open_registry(home) as registry:
             match operation:
@@ -144,6 +179,8 @@ async def execute(
                     return patches.patch_list(registry)
                 case "patch":
                     return patches.show_patch(registry, args.patch_id)
+                case "releases":
+                    return releases.release_list(registry)
                 case "approve" | "reject" | "revise":
                     return patches.review_patch(
                         registry,

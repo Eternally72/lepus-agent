@@ -15,6 +15,7 @@ from lepus_agent.lepus_cli import skills
 from lepus_agent.memory.profiles import describe_profiles
 from lepus_agent.skills import learn_commands
 from lepus_agent.skills.commands import parse_slash
+from lepus_agent.skills.releases import ReleasePreview
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -44,6 +45,7 @@ HELP = """ /new [名称]      开始新会话
  /tools          查看工具调用和结果
  /learn          创建技能草稿、编辑规则和审核补丁
  /learn edit [--model] 目标 修改要求    仅生成指定规则的补丁
+ /learn publish draft/编号 或 patch/编号    确认并发布停用版本
  /skills         查看已启用技能，输入 $名称 任务 点名使用
  /skills list [关键词]  搜索全部已登记技能，含未启用项
  /skill 名称 [--version 版本号]   查看快照和来源
@@ -93,6 +95,12 @@ def _progress(event: RunEvent) -> None:
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 
 
+async def _review_release(proposal: ReleasePreview) -> bool:
+    print(proposal.details)
+    answer = input(f"发布 {proposal.target} v{proposal.version}（未启用）？[y/N] ")
+    return answer.strip().casefold() in {"y", "yes", "是"}
+
+
 def _learn(chat: Conversation, line: str, *, interactive: bool = False) -> None:
     args = learn_commands.parse_learn(line)
     if (
@@ -101,7 +109,9 @@ def _learn(chat: Conversation, line: str, *, interactive: bool = False) -> None:
         and args.operation not in learn_commands.READ_ONLY
     ):
         raise ValueError("请在交互终端输入，或通过 lepus '/learn ...' 单次执行")
-    print(asyncio.run(chat.learn(args)))
+    print(
+        asyncio.run(chat.learn(args, review=_review_release if interactive else None))
+    )
 
 
 def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None:

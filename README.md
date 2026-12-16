@@ -402,13 +402,13 @@ CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例�
 | 本地文本 | `/learn --file "notes/release steps.md"` 读取当前项目内的 UTF-8 文本。支持完整的 `SKILL.md`。拒绝链接、凭据路径和资料目录，禁用 `read_file` 后不可用 |
 | 当前会话 | `/learn turns` 列出最近 20 轮的编号。`/learn --turns 1,3-4` 选择最多 8 轮，`/learn --turns last` 选择最后一轮。每轮只取用户问题和最终回答，排除中间工具消息和推理字段 |
 
-单次命令要用 `--session` 定位已有会话，例如 `./start_cli.sh --session design '/learn --turns last'`。命令本身不增加对话轮次。删除草稿用 `/learn discard 1`，会同时删除该草稿的所有补丁。CLI 直接删除，TUI 会先展示原文并请求确认。通过管道输入交互式 CLI 时只允许查询。
+单次命令要用 `--session` 定位已有会话，例如 `./start_cli.sh --session design '/learn --turns last'`。命令本身不增加对话轮次。删除未发布草稿用 `/learn discard 1`，会同时删除该草稿的所有补丁。CLI 直接删除，TUI 会先展示原文并请求确认。通过管道输入交互式 CLI 时只允许查询。
 
 创建前会查找已有技能和草稿。命中同名技能或明确匹配时会建议复用，并给出查看原文的命令。如果只有关键词相似且确实需要独立技能，可用不同的 `--name` 区分。同名草稿或同一份材料再次提交会返回已有草稿。需要重新生成时，先核对并删除旧草稿。
 
 **仅在明确加上 `--model` 时才将所选材料发送给配置的模型**，例如 `/learn --model --turns last`。模型没有工具权限。材料上限为 16 KiB，包含会话整理时添加的文字。系统会拦截部分常见的凭据格式，仍请事先移除隐私信息，尤其是回答中可能引用的文件内容。超时、取消或返回格式错误时不保存草稿。
 
-学习默认使用 `LEPUS_SKILL_LEARNING=explicit`。在 `.env` 中设为 `off` 或启动时传入 `--skills off` 可关闭创建，已有草稿仍可查看和删除。
+学习默认使用 `LEPUS_SKILL_LEARNING=explicit`。在 `.env` 中设为 `off` 或启动时传入 `--skills off` 可关闭创建、编辑、批准和发布。仍可查看记录、拒绝待审补丁和删除未发布草稿。
 
 ## 编辑技能规则
 
@@ -438,7 +438,34 @@ CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例�
 
 预览会显示原文、差异、理由、验证条件和影响范围。验证条件供你核对。用 `/learn revise 编号 新正文` 修订待审核的替换或新增内容，旧编号随即失效。用 `/learn reject 编号` 拒绝，或用 `/learn approve 编号` 批准。TUI 会再次显示差异，按 `Y` 确认，`N` 取消。文件、版本、维护权或目标规则发生变化时需重新提案。关闭学习后仍可查看和拒绝。
 
-**批准只记录针对该补丁的决定。** 当前阶段保留原草稿、原文件、启用状态和索引，发布在 S23 实现。对同一目标提出的多份补丁都各自基于原文。
+**批准只记录针对该补丁的决定。** 原文和启用状态在确认发布前保持不变。对同一目标提出的多份补丁各自基于原文。发布其中一份后，其余基于旧版或同一草稿的补丁会过期。
+
+## 发布技能与回滚
+
+在 CLI 或 TUI 输入 `/learn publish` 加上候选编号。核对目标范围、版本、完整正文和工具要求，涉及补丁时还会显示差异。按 `Y` 确认或 `N` 取消。发布使用本地已审核的内容，不再调用模型。
+
+| 要发布的内容 | 命令 |
+| --- | --- |
+| 尚无待审或已批准补丁的草稿 1 | `/learn publish draft/1` |
+| 上例已批准的补丁 2，包括对草稿的修改 | `/learn publish patch/2` |
+| 当前项目发起的学习发布记录 | `/learn releases` |
+
+接着上例，在交互界面执行以下命令。技能名、补丁号和版本号以实际输出为准。
+
+```text
+/learn publish patch/2
+/learn releases
+/skill project/project-guide
+/skills enable project/project-guide 1
+```
+
+单次运行 `./start_cli.sh '/learn publish patch/2'` 只显示预览。确认内容后，将预览最后一行的完整命令作为单个参数传给 `./start_cli.sh`，其中包含 `--confirm` 和本次确认码。资料库、目标版本、候选内容或授权状态发生变化时需重新核对。重复提交已成功的确认命令只返回原发布记录。
+
+**每次发布后都需要单独启用。** 新草稿发布为当前项目的 `learned` 技能，由用户维护。原草稿从 `/learn list` 移到存档，可用 `/learn show 1` 查看。已发布的补丁可用 `/learn patch 2` 查看当时的差异。以后请用完整技能名继续编辑。
+
+- 编辑已有技能会追加版本，保留原来的来源、维护权和本地别名。全局技能的新版本影响所有项目，发布前请仔细核对。
+- 外部技能只更新托管副本，保留上游原文。随附技能另存为当前项目的同名副本。有同名文件或冲突时停止发布。
+- 如果 v2 发布后需要恢复 v1，执行 `/skill rollback project/project-guide 1 --version 2`。恢复会生成停用的 v3，原历史保留。首次发布的 v1 没有更早的发布版本，可直接保持停用。
 
 ## 在对话中点名使用技能
 
@@ -561,7 +588,7 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 - `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
-- `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁。
+- `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁，`releases.py` 核对发布授权并保留发布记录。
 - `src/lepus_agent/provider/base.py` 定义 `ModelProvider.complete(messages, *, tools=())` 和消息类型。它返回一条 `AssistantMessage`，包含文本和模型请求的工具调用。
 - `src/lepus_agent/provider/openai.py` 负责 OpenAI 协议转换和 SDK 客户端的生命周期。更换兼容服务只需调整配置。
 

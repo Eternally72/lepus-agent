@@ -116,7 +116,8 @@ def from_turns(registry: SkillRegistry, session_id: str, selector: str) -> Mater
 
 def draft_list(registry: SkillRegistry) -> str:
     rows = registry.db.execute(
-        "SELECT id,name,kind,method FROM skill_candidates WHERE workspace=? ORDER BY id DESC",
+        """SELECT id,name,kind,method FROM skill_candidates c WHERE workspace=? AND
+           NOT EXISTS(SELECT 1 FROM skill_releases r WHERE r.draft_id=c.id) ORDER BY id DESC""",
         (registry.workspace,),
     )
     return (
@@ -140,15 +141,29 @@ def read_draft(registry: SkillRegistry, draft_id: int) -> tuple[str, str, str, s
     return name, kind, method, source
 
 
+def draft_version(registry: SkillRegistry, draft_id: int) -> int | None:
+    if registry.db.execute("PRAGMA user_version").fetchone()[0] < 14:
+        return None
+    row = registry.db.execute(
+        "SELECT version FROM skill_releases WHERE workspace=? AND draft_id=?",
+        (registry.workspace, draft_id),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def show_draft(registry: SkillRegistry, draft_id: int) -> str:
     name, kind, method, source = read_draft(registry, draft_id)
+    version = draft_version(registry, draft_id)
+    state = f"已发布 v{version} · 原始草稿存档" if version else "未发布"
     return plain(
-        f"草稿 #{draft_id} · project/{name} · {kind} · {method} · 未发布\n\n{source}"
+        f"草稿 #{draft_id} · project/{name} · {kind} · {method} · {state}\n\n{source}"
     )
 
 
 def discard_draft(registry: SkillRegistry, draft_id: int) -> str:
     with write_transaction(registry.db):
+        if draft_version(registry, draft_id):
+            raise ValueError("已发布草稿保留为审核记录，不能删除")
         removed = registry.db.execute(
             "DELETE FROM skill_candidates WHERE workspace=? AND id=?",
             (registry.workspace, draft_id),

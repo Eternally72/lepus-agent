@@ -13,7 +13,7 @@ from lepus_agent.memory.summary import sensitive
 
 from .drafting import Material
 from .edits import ACTIONS, LABELS, Edit, Suggestion, apply_edit, parse_edit, rule_parts
-from .learning import read_draft
+from .learning import draft_version, read_draft
 from .loader import parse_skill
 from .management import plain, source_diff
 from .models import SkillDocument, text_hash
@@ -100,6 +100,8 @@ def _base(registry: SkillRegistry, ref: str) -> _Base:
         if draft_id >= 2**63:
             raise ValueError("无效的草稿编号")
         name, _, _, source = read_draft(registry, draft_id)
+        if draft_version(registry, draft_id):
+            raise ValueError(f"草稿已发布，请改用 project/{name}")
         return _Base(
             ref,
             parse_skill(source, directory_name=name),
@@ -182,20 +184,57 @@ def _checked(
 
 def patch_list(registry: SkillRegistry) -> str:
     rows = registry.db.execute(
-        "SELECT id,ref,status,base_version FROM skill_patches WHERE workspace=? ORDER BY id DESC",
+        """SELECT p.id,p.ref,p.status,p.base_version,r.version,
+                  d.id IS NOT NULL OR s.version!=p.base_version
+           FROM skill_patches p LEFT JOIN skill_releases r ON r.patch_id=p.id
+           LEFT JOIN skill_releases d ON d.draft_id=p.draft_id
+           LEFT JOIN skills s ON s.id=p.skill_id
+           WHERE p.workspace=? ORDER BY p.id DESC""",
         (registry.workspace,),
     )
     lines = []
-    for number, ref, status, version in rows:
+    for number, ref, status, version, published, stale in rows:
         target = f"{ref} v{version}" if version else ref
-        lines.append(f"补丁 #{number} · {target} · {_STATUS[status]}")
+        state = f"已发布 v{published}" if published else _STATUS[status]
+        if stale and not published and status in {"pending", "approved"}:
+            state += " · 已过期"
+        lines.append(f"补丁 #{number} · {target} · {state}")
     return plain("\n".join(lines)) or "当前项目暂无技能补丁"
+
+
+def approved_patch(
+    registry: SkillRegistry, patch_id: int
+) -> tuple[sqlite3.Row, _Base, Edit, SkillDocument]:
+    row = _row(registry, patch_id)
+    if row["status"] != "approved" or row["reviewed_at"] is None:
+        raise ValueError("只能发布用户已批准的补丁")
+    return row, *_checked(registry, row)
 
 
 def show_patch(registry: SkillRegistry, patch_id: int, *, review: str = "") -> str:
     row = _row(registry, patch_id)
     if review and row["status"] != "pending":
         raise ValueError("补丁已处理，请查看 /learn patches")
+    if row["status"] == "approved":
+        published = registry.db.execute(
+            "SELECT skill_id,version FROM skill_releases WHERE patch_id=? AND workspace=?",
+            (patch_id, registry.workspace),
+        ).fetchone()
+        if published:
+            item = registry.get(published[0])
+            doc = registry.snapshot(item.id, version=published[1]).document
+            original = (
+                read_draft(registry, row["draft_id"])[3]
+                if row["draft_id"]
+                else registry.snapshot(
+                    row["skill_id"], version=row["base_version"]
+                ).document.source
+            )
+            title = f"{item.ref} v{published[1]}"
+            return plain(
+                f"补丁 #{patch_id} · 已发布 · {title}\n要求   {row['instruction']}\n"
+                f"理由   {row['reason']}\n验证条件   {row['verification']}\n\n"
+            ) + source_diff(original, doc.source, row["ref"], title)
     try:
         base, edit, doc = _checked(registry, row)
     except ValueError as exc:
@@ -223,6 +262,8 @@ def show_patch(registry: SkillRegistry, patch_id: int, *, review: str = "") -> s
         lines.append(f"/learn approve {patch_id}    /learn reject {patch_id}")
         if edit.action in {"insert", "replace"}:
             lines.append(f"/learn revise {patch_id} 新正文")
+    elif row["status"] == "approved":
+        lines.append(f"预览发布   /learn publish patch/{patch_id}")
     diff = source_diff(base.doc.source, doc.source, base.title, "候选")
     return plain("\n".join(lines)) + "\n\n" + diff
 
@@ -372,4 +413,7 @@ def review_patch(
             "UPDATE skill_patches SET status=?,reviewed_at=? WHERE id=?",
             (status, time(), patch_id),
         )
-        return f"补丁 #{patch_id} · {_STATUS[status]} · 未发布，原文不变"
+        result = f"补丁 #{patch_id} · {_STATUS[status]} · 未发布，原文不变"
+        if status == "approved":
+            result += f"\n预览发布   /learn publish patch/{patch_id}"
+        return result

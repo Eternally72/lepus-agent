@@ -5,7 +5,7 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import time
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from lepus_agent.memory.lexical import normalize, terms
 from lepus_agent.memory.store import write_transaction
@@ -16,6 +16,9 @@ from .loader import parse_skill
 from .models import SkillDocument, text_hash
 from .publication import publication, recover
 from .versions import RuleRevision, SkillVersion, revisions
+
+if TYPE_CHECKING:
+    from .edits import Edit
 
 type Origin = Literal["user", "bundled", "imported", "learned"]
 _OWNERS = {
@@ -294,6 +297,8 @@ class SkillRegistry:
         *,
         rollback_from: int | None = None,
         upstream: bool = False,
+        learning_author: str | None = None,
+        edit: Edit | None = None,
     ) -> SkillInfo:
         workspace = self.workspace if scope == "project" else ""
         existing = self._entries(" AND s.workspace=? AND s.name=?", workspace, doc.name)
@@ -321,15 +326,22 @@ class SkillRegistry:
             skill_id = self.db.execute(
                 """INSERT INTO skills(workspace,name,origin,owner,version,status)
                    VALUES(?,?,?,?,1,'ready')""",
-                (workspace, doc.name, origin, _OWNERS[origin]),
+                (
+                    workspace,
+                    doc.name,
+                    origin,
+                    "user" if learning_author else _OWNERS[origin],
+                ),
             ).lastrowid
-        rules = revisions(doc, previous)
+        rules = revisions(doc, previous, edit=edit)
         author = _OWNERS[origin] if origin else "local"
         reason = "file_changed" if old else "registered"
         if upstream:
             author, reason = "external", "upstream_update"
         if rollback_from is not None:
             author, reason = "user", f"rollback:v{rollback_from}"
+        if learning_author:
+            author, reason = learning_author, "learn:patch" if edit else "learn:draft"
         self.db.execute(
             """INSERT INTO skill_versions(skill_id,version,parent_version,source,content_hash,
                description,aliases,categories,rule_map,author,reason,created_at)

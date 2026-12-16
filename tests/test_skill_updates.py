@@ -17,6 +17,9 @@ from lepus_agent.skills import (
     management,
     preview,
 )
+from lepus_agent.skills.learning import Material, create_draft, draft_list
+from lepus_agent.skills.patches import propose_edit, review_patch
+from lepus_agent.skills.releases import preview_release, publish_release
 from lepus_agent.skills.updates import (
     apply_update,
     discard_update,
@@ -264,6 +267,7 @@ import asyncio, os, sys
 from pathlib import Path
 from lepus_agent.memory.history import open_session
 from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill
+from lepus_agent.skills.releases import preview_release, publish_release
 from lepus_agent.skills.updates import apply_update
 root = Path(sys.argv[1])
 home = root / ".lepus"
@@ -282,6 +286,9 @@ with open_session(home,"crash") as session:
         asyncio.run(install_skill(registry,InstallRequest("source")))
     elif sys.argv[3] == "rollback":
         registry.rollback("project/guide",1,version=2)
+    elif sys.argv[3] in ("draft/1","patch/1"):
+        plan=preview_release(registry,sys.argv[3])
+        publish_release(registry,plan.request,plan.confirmation)
 """
         proc = subprocess.run(
             [sys.executable, "-B", "-c", code, str(self.root), when, operation],
@@ -299,6 +306,28 @@ with open_session(home,"crash") as session:
                 session.db.execute("SELECT * FROM skill_publications").fetchall()
             )
             self.assertFalse(session.db.execute("PRAGMA foreign_key_check").fetchall())
+
+    async def test_hard_exit_during_learning_release_preserves_review_and_retry(self):
+        await create_draft(self.registry, Material(DOC))
+        for when in ("before", "after"):
+            self.crash("draft/1", when)
+            self.reopen()
+            self.assertFalse(self.file.parent.exists())
+            self.assertIn("草稿 #1", draft_list(self.registry))
+        draft = preview_release(self.registry, "draft/1")
+        publish_release(self.registry, draft.request, draft.confirmation)
+        self.registry.set_enabled(REF, True, version=1)
+        await propose_edit(self.registry, REF, "第1步改为inspect")
+        review_patch(self.registry, 1, "approve")
+        checked = preview_release(self.registry, "patch/1")
+        for when in ("before", "after"):
+            self.crash("patch/1", when)
+            self.reopen()
+            self.assertEqual(self.file.read_text(), DOC)
+            self.assertEqual(self.registry.resolve(REF).version, 1)
+            self.assertEqual(preview_release(self.registry, "patch/1"), checked)
+        publish_release(self.registry, checked.request, checked.confirmation)
+        self.assertEqual(self.file.read_text(), LOCAL)
 
     async def test_hard_exit_before_and_after_update_recovers_enabled_snapshot(self):
         before = await self.install()

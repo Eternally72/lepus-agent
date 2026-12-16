@@ -17,6 +17,7 @@ from lepus_agent.skills.engine import split_selector
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.learning import show_draft
 from lepus_agent.skills.patches import show_patch
+from lepus_agent.skills.releases import ReleasePreview
 from lepus_agent.skills.updates import pending_update
 from lepus_agent.terminal import (
     TURN_ERRORS,
@@ -193,6 +194,17 @@ class LepusApp(App[None]):
     async def _review_install(self, preview: SkillPreview) -> bool:
         return bool(await self.push_screen_wait(SkillReview(preview, installing=True)))
 
+    async def _review_release(self, proposal: ReleasePreview) -> bool:
+        return bool(
+            await self.push_screen_wait(
+                SkillDetails(
+                    "确认技能发布",
+                    proposal.details,
+                    f"发布 {proposal.target} v{proposal.version}（未启用）？",
+                )
+            )
+        )
+
     async def _inspect_skill(self, prompt: str, args: argparse.Namespace) -> None:
         try:
             if args.action == "learn":
@@ -220,7 +232,7 @@ class LepusApp(App[None]):
                         )
                     ):
                         return
-                result = await self.chat.learn(args)
+                result = await self.chat.learn(args, review=self._review_release)
                 await self.push_screen_wait(SkillDetails("技能学习 · 当前项目", result))
                 return
             if args.action in {"apply", "discard"}:
