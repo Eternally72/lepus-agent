@@ -280,7 +280,7 @@ def publish_release(
     )
 
 
-def release_list(registry: SkillRegistry) -> str:
+def release_list(registry: SkillRegistry, *, automatic: str = "") -> str:
     rows = registry.db.execute(
         """SELECT r.request,s.workspace,s.name,r.version,r.reviewer,r.published_at,r.content_hash,
                   EXISTS(SELECT 1 FROM skill_withdrawn_versions v WHERE v.skill_id=s.id AND v.version=r.version)
@@ -288,14 +288,12 @@ def release_list(registry: SkillRegistry) -> str:
            WHERE r.workspace=? AND s.workspace IN ('',?) ORDER BY r.id DESC""",
         (registry.workspace, registry.workspace),
     )
-    return (
-        plain(
-            "\n".join(
-                f"{datetime.fromtimestamp(ts):%Y-%m-%d %H:%M} · {ref} → "
-                f"{'project' if workspace else 'global'}/{name} v{version} · {digest[:12]} · 确认人 {reviewer}"
-                + (" · 来源失效，已暂停" if withdrawn else "")
-                for ref, workspace, name, version, reviewer, ts, digest, withdrawn in rows
-            )
+    manual = plain(
+        "\n".join(
+            f"{datetime.fromtimestamp(ts):%Y-%m-%d %H:%M} · {ref} → "
+            f"{'project' if workspace else 'global'}/{name} v{version} · {digest[:12]} · 确认人 {reviewer}"
+            + (" · 来源失效，已暂停" if withdrawn else "")
+            for ref, workspace, name, version, reviewer, ts, digest, withdrawn in rows
         )
-        or "当前项目暂无学习发布记录"
     )
+    return "\n".join(filter(None, (manual, automatic))) or "当前项目暂无学习发布记录"

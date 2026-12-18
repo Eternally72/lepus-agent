@@ -370,3 +370,108 @@ SKILL_DECISIONS = (
         UNIQUE(generation_id,fingerprint)
     )""",
 )
+
+# Rollout history is independent of S23 approvals. A rollback creates a new
+# version but never resets the clock or reopens an old decision.
+SKILL_ROLLOUTS = (
+    """CREATE TABLE skill_maintenance (
+        id INTEGER PRIMARY KEY, skill_id INTEGER NOT NULL, version INTEGER NOT NULL,
+        owner TEXT NOT NULL CHECK(owner IN ('user','agent')), changed_at REAL NOT NULL,
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    """CREATE TABLE skill_rollouts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, skill_id INTEGER NOT NULL,
+        decision_id INTEGER NOT NULL UNIQUE REFERENCES skill_release_decisions(id),
+        base_version INTEGER NOT NULL, version INTEGER NOT NULL CHECK(version=base_version+1),
+        base_hash TEXT NOT NULL, content_hash TEXT NOT NULL, edits INTEGER NOT NULL,
+        published_at REAL NOT NULL, UNIQUE(skill_id,version),
+        FOREIGN KEY(skill_id,base_version) REFERENCES skill_versions(skill_id,version),
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    """CREATE TABLE skill_rollout_actions (
+        id INTEGER PRIMARY KEY, rollout_id INTEGER NOT NULL REFERENCES skill_rollouts(id),
+        action TEXT NOT NULL CHECK(action IN ('pause','restore')),
+        actor TEXT NOT NULL CHECK(actor IN ('agent','user')), reason TEXT NOT NULL,
+        version INTEGER NOT NULL, created_at REAL NOT NULL
+    )""",
+    "CREATE INDEX rollout_actions_by_release ON skill_rollout_actions(rollout_id,id)",
+    "CREATE INDEX usage_by_skill_version ON skill_usage(skill_id,skill_version,workspace)",
+    # Store only provenance. Inherit from the exact source of an edit/restore,
+    # so a later withdrawal cannot affect an unrelated restored version.
+    """CREATE TABLE skill_rollout_inputs (
+        skill_id INTEGER NOT NULL, version INTEGER NOT NULL, turn_id TEXT NOT NULL,
+        PRIMARY KEY(skill_id,version,turn_id),
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    "CREATE INDEX rollout_inputs_by_turn ON skill_rollout_inputs(turn_id)",
+    """CREATE TABLE skill_rollout_withdrawals (
+        skill_id INTEGER NOT NULL, version INTEGER NOT NULL,
+        reason TEXT NOT NULL CHECK(reason IN ('corrected','forgotten')),
+        file_pending INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(skill_id,version,reason),
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    # Follow both S23 and S44 sources when a later draft uses a selected turn.
+    "DROP VIEW skill_draft_turns",
+    """CREATE VIEW skill_draft_turns AS
+       WITH RECURSIVE direct(draft_id,turn_id) AS (
+           SELECT c.id,json_extract(e.value,'$.turn_id')
+           FROM skill_candidates c, json_each(CASE WHEN c.kind='turns'
+               AND json_valid(c.evidence) THEN c.evidence ELSE '[]' END) e
+           WHERE e.type='object'
+       ), sources(draft_id,turn_id) AS (
+           SELECT * FROM direct
+           UNION
+           SELECT s.draft_id,d.turn_id FROM sources s JOIN skill_usage u USING(turn_id)
+           JOIN skill_releases r ON r.skill_id=u.skill_id AND r.version<=u.skill_version
+           JOIN direct d ON d.draft_id=r.draft_id WHERE u.loaded_step IS NOT NULL
+           UNION
+           SELECT s.draft_id,i.turn_id FROM sources s JOIN skill_usage u USING(turn_id)
+           JOIN skill_rollout_inputs i ON i.skill_id=u.skill_id AND i.version=u.skill_version
+           WHERE u.loaded_step IS NOT NULL
+       ) SELECT * FROM sources""",
+    "DROP VIEW skill_withdrawn_versions",
+    """CREATE VIEW skill_withdrawn_versions AS
+       SELECT r.skill_id,v.version,w.reason FROM skill_withdrawals w
+       JOIN skill_releases r ON r.draft_id=w.draft_id
+       JOIN skill_versions v ON v.skill_id=r.skill_id AND v.version>=r.version
+       UNION ALL SELECT skill_id,version,reason FROM skill_rollout_withdrawals""",
+    """CREATE TRIGGER rollout_withdraw AFTER INSERT ON skill_rollout_withdrawals
+       BEGIN
+         UPDATE skills SET enabled=0,status='invalid'
+           WHERE id=new.skill_id AND version=new.version;
+         UPDATE skill_patches SET status='superseded'
+           WHERE skill_id=new.skill_id AND base_version=new.version AND status IN ('pending','approved')
+             AND NOT EXISTS (SELECT 1 FROM skill_releases WHERE patch_id=skill_patches.id);
+       END""",
+    """CREATE TRIGGER rollout_erase AFTER INSERT ON skill_rollout_withdrawals
+       WHEN new.reason='forgotten'
+       BEGIN
+         UPDATE skill_versions SET source='',description='',aliases='[]',categories='[]',rule_map='[]'
+           WHERE skill_id=new.skill_id AND version=new.version;
+         UPDATE skill_patches SET binding='{}',instruction='',edit='{}',reason='',verification=''
+           WHERE skill_id=new.skill_id AND base_version=new.version;
+         UPDATE skills SET local_aliases='[]' WHERE id=new.skill_id AND version=new.version;
+         UPDATE skill_rollout_withdrawals SET file_pending=1
+           WHERE skill_id=new.skill_id AND version=new.version AND reason='forgotten'
+           AND EXISTS (SELECT 1 FROM skills WHERE id=new.skill_id AND version=new.version);
+       END""",
+    """CREATE TRIGGER rollout_correct_source AFTER UPDATE OF closed_by ON memory_versions
+       WHEN new.closed_by='corrected'
+       BEGIN
+         INSERT OR IGNORE INTO skill_rollout_withdrawals(skill_id,version,reason)
+           SELECT skill_id,version,'corrected' FROM skill_rollout_inputs
+           WHERE turn_id IN (SELECT turn_id FROM memory_sources WHERE version_id=new.id
+                             UNION ALL SELECT turn_id FROM skill_memory_inputs WHERE version_id=new.id);
+       END""",
+    """CREATE TRIGGER rollout_forget_source AFTER INSERT ON memory_forgotten
+       BEGIN
+         INSERT OR IGNORE INTO skill_rollout_withdrawals(skill_id,version,reason)
+           SELECT skill_id,version,'forgotten' FROM skill_rollout_inputs WHERE turn_id=new.turn_id;
+       END""",
+    """CREATE TRIGGER rollout_forget_input AFTER UPDATE OF version_id ON skill_memory_inputs
+       WHEN new.version_id IS NULL
+       BEGIN
+         INSERT OR IGNORE INTO skill_rollout_withdrawals(skill_id,version,reason)
+           SELECT skill_id,version,'forgotten' FROM skill_rollout_inputs WHERE turn_id=new.turn_id;
+       END""",
+)

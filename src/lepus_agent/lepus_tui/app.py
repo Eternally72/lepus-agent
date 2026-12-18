@@ -297,7 +297,7 @@ class LepusApp(App[None]):
             self.status.update(summary)
         if event.kind == "memory.proposed":
             self.notify(f"{summary} · Ctrl+R 审核")
-        elif event.kind == "memory.extraction_failed":
+        elif event.kind in {"memory.extraction_failed", "skill.paused"}:
             self.notify(summary, severity="warning")
 
     async def _respond(self, prompt: str) -> None:

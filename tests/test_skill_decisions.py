@@ -73,7 +73,7 @@ def suite():
     return data
 
 
-class DecisionTests(unittest.IsolatedAsyncioTestCase):
+class CandidateFixture:
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(chdir(self.root))
@@ -89,13 +89,13 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
             Configuration.freeze(self.settings),
         )
 
-    async def seed(self, origin="learned"):
+    async def seed(self, origin="learned", *, source=SOURCE):
         self.db = self.enterContext(open_session(self.home, "inspector")).db
         self.registry = SkillRegistry(self.db, self.home, self.root)
         if origin:
             self.path = self.registry.project_dir / "checklist/SKILL.md"
             self.path.parent.mkdir(parents=True)
-            self.path.write_text(SOURCE)
+            self.path.write_bytes(source.encode())
             self.registry.register(REF, origin=origin)
             self.registry.set_enabled(REF, True, version=1)
         events = []
@@ -139,6 +139,8 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
             self.registry, self.candidate.id, policy=policy or self.policy
         )
 
+
+class DecisionTests(CandidateFixture, unittest.IsolatedAsyncioTestCase):
     def check(self, *reports, candidate=None, current=None, policy=None):
         return judge(
             candidate or self.candidate,
@@ -155,8 +157,11 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
             )
         with self.assertRaisesRegex(ValueError, "APPROVAL"):
             skill_policy({"LEPUS_SKILL_APPROVAL": "yes"}, None)
+        self.assertFalse(
+            skill_policy({"LEPUS_SKILL_LEARNING": "auto"}, None).can_rollout
+        )
         with self.assertRaisesRegex(ValueError, "LEARNING"):
-            skill_policy({"LEPUS_SKILL_LEARNING": "auto"}, None)
+            skill_policy({"LEPUS_SKILL_LEARNING": "unknown"}, None)
 
     async def test_verified_gain_is_idempotent_and_does_not_publish_or_copy_private_text(
         self,

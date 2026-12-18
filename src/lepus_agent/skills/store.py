@@ -116,8 +116,9 @@ class SkillRegistry:
             return False
         return (
             self.db.execute(
-                """SELECT 1 FROM skill_withdrawals w LEFT JOIN skill_releases r USING(draft_id)
-               WHERE w.draft_id=? OR r.skill_id=? LIMIT 1""",
+                """SELECT 1 FROM skill_withdrawals WHERE draft_id=?
+               UNION ALL SELECT 1 FROM skill_withdrawn_versions w JOIN skills s
+                 ON s.id=w.skill_id AND s.version=w.version WHERE s.id=? LIMIT 1""",
                 (draft_id, skill_id),
             ).fetchone()
             is not None
@@ -322,6 +323,7 @@ class SkillRegistry:
         upstream: bool = False,
         learning_author: str | None = None,
         edit: Edit | None = None,
+        rollout: bool = False,
     ) -> SkillInfo:
         workspace = self.workspace if scope == "project" else ""
         existing = self._entries(" AND s.workspace=? AND s.name=?", workspace, doc.name)
@@ -358,7 +360,14 @@ class SkillRegistry:
                     "user" if learning_author else _OWNERS[origin],
                 ),
             ).lastrowid
-        rules = revisions(doc, previous, edit=edit)
+        # A direct reversal of a batch also preserves the original rule positions.
+        undo_batch = bool(
+            previous
+            and previous.reason == "learn:rollout"
+            and rollback_from is not None
+            and rollback_from == previous.parent_version
+        )
+        rules = revisions(doc, previous, edit=edit, replacements=rollout or undo_batch)
         author = _OWNERS[origin] if origin else "local"
         reason = "file_changed" if old else "registered"
         if upstream:
@@ -367,6 +376,8 @@ class SkillRegistry:
             author, reason = "user", f"rollback:v{rollback_from}"
         if learning_author:
             author, reason = learning_author, "learn:patch" if edit else "learn:draft"
+        if rollout:
+            author, reason = "agent", "learn:rollout"
         self.db.execute(
             """INSERT INTO skill_versions(skill_id,version,parent_version,source,content_hash,
                description,aliases,categories,rule_map,author,reason,created_at)
@@ -386,6 +397,18 @@ class SkillRegistry:
                 time(),
             ),
         )
+        if old and self.db.execute("PRAGMA user_version").fetchone()[0] >= 22:
+            parent = rollback_from or old.version
+            if self.db.execute(
+                "SELECT 1 FROM skill_withdrawn_versions WHERE skill_id=? AND version=?",
+                (skill_id, parent),
+            ).fetchone():
+                raise ValueError("来源已失效，不能恢复该版本")
+            self.db.execute(
+                """INSERT INTO skill_rollout_inputs(skill_id,version,turn_id)
+                   SELECT skill_id,?,turn_id FROM skill_rollout_inputs WHERE skill_id=? AND version=?""",
+                (version, skill_id, parent),
+            )
         return self.get(skill_id)
 
     def _discover(self, issues: list[ScanIssue]) -> dict[str, str]:

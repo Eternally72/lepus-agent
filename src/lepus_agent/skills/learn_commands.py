@@ -14,10 +14,12 @@ from . import (
     decisions,
     generation,
     learning,
+    monitoring,
     patches,
     proposals,
     releases,
     reviews,
+    rollouts,
 )
 from .classification import CATEGORIES
 from .commands import open_registry
@@ -46,6 +48,13 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn judge 候选编号    汇总有效报告，判定发布资格，不执行发布
  /learn decisions         列出当前项目的发布判定
  /learn decision 判定编号  复核判定、依据和原因
+ /learn maintain project/名称 版本 agent|user   交给 Agent 维护或收回项目学习技能
+ /learn rollout 判定编号   复核并代批发布一个批次，成功后启用
+ /learn rollouts         列出当前项目的代批发布记录
+ /learn rollout-info 发布编号   查看影响版本、冷却时间、反馈和撤销记录
+ /learn pause 发布编号 原因     紧急停用该代批版本
+ /learn restore 发布编号 原因   恢复发布前内容为新的停用版本
+ 撤销原因可用 regression、safety、cost、manual。
  /learn mark 轮次 verified|priority|clear   标记已核验、高价值或撤销，可用 last
  /learn feedback 轮次 helpful|unhelpful|clear   评价已加载的技能，可用 last
  /learn --turns 1,3-4   选取最多 8 轮，last 表示最近一轮
@@ -64,7 +73,7 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn releases         查看当前项目的学习发布记录
  目标用 project/名称、global/名称 或 draft/草稿编号。
  仅显式加 --model 才会发送所选材料。模型评估可发送样例问题、模拟摘录和相关技能指令。
- 普通对话的观察单独由 LEPUS_SKILL_LEARNING=review 开启。
+ 普通对话的观察由 LEPUS_SKILL_LEARNING=review 或 auto 开启。
  草稿和补丁不会自动发布或启用。"""
 
 READ_ONLY = {
@@ -86,6 +95,8 @@ READ_ONLY = {
     "evaluation",
     "decisions",
     "decision",
+    "rollouts",
+    "rollout-info",
 }
 
 
@@ -136,11 +147,43 @@ def parse_learn(line: str) -> argparse.Namespace:
             file=values[2],
             model=model,
         )
-    if first in {"candidates", "evaluations", "decisions"}:
+    if first == "maintain":
+        match = re.fullmatch(
+            r"(project/\S+)\s+v?([1-9][0-9]{0,18})\s+(agent|user)", value
+        )
+        if not match or int(match[2]) >= 2**63:
+            raise ValueError("用法 /learn maintain project/名称 版本 agent|user")
+        validate_name(match[1].split("/", 1)[1])
+        return argparse.Namespace(
+            action="learn",
+            operation=first,
+            ref=match[1],
+            version=int(match[2]),
+            owner=match[3],
+        )
+    if first in {"pause", "restore"}:
+        match = re.fullmatch(
+            r"([1-9][0-9]{0,18})\s+(regression|safety|cost|manual)", value
+        )
+        if not match or int(match[1]) >= 2**63:
+            raise ValueError(
+                f"用法 /learn {first} 发布编号 regression|safety|cost|manual"
+            )
+        return argparse.Namespace(
+            action="learn", operation=first, number=int(match[1]), reason=match[2]
+        )
+    if first in {"candidates", "evaluations", "decisions", "rollouts"}:
         if value:
             raise ValueError(f"用法 /learn {first}")
         return argparse.Namespace(action="learn", operation=first)
-    if first in {"candidate", "evaluation", "judge", "decision"}:
+    if first in {
+        "candidate",
+        "evaluation",
+        "judge",
+        "decision",
+        "rollout",
+        "rollout-info",
+    }:
         if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) >= 2**63:
             raise ValueError(f"用法 /learn {first} 编号")
         return argparse.Namespace(action="learn", operation=first, number=int(value))
@@ -351,6 +394,26 @@ async def execute(
                     return decisions.load_decision(
                         registry, args.number, policy=load_release_policy()
                     ).describe()
+                case "maintain":
+                    return rollouts.maintain(
+                        registry,
+                        args.ref,
+                        args.version,
+                        args.owner,
+                        policy=load_policy(),
+                    )
+                case "rollout":
+                    return rollouts.rollout(
+                        registry, args.number, load_policy=load_release_policy
+                    )
+                case "rollouts":
+                    return monitoring.rollout_list(registry)
+                case "rollout-info":
+                    return monitoring.describe_rollout(registry, args.number)
+                case "pause":
+                    return rollouts.pause(registry, args.number, args.reason)
+                case "restore":
+                    return rollouts.restore(registry, args.number, args.reason)
                 case "review":
                     return reviews.review_list(registry)
                 case "decide":
@@ -393,7 +456,12 @@ async def execute(
                     item = usage.set_feedback(
                         row[0], None if args.rating == "clear" else args.rating
                     )
-                    return f"技能 #{item.skill_id} v{item.skill_version} · {item.feedback or '已清除评价'}"
+                    result = f"技能 #{item.skill_id} v{item.skill_version} · {item.feedback or '已清除评价'}"
+                    if item.feedback == "unhelpful":
+                        paused = monitoring.check_feedback(registry, row[0], policy)
+                        if paused:
+                            result += f" · 两项任务收到负面反馈，已停用 · /learn rollout-info {paused}"
+                    return result
                 case "turns":
                     return learning.turn_list(registry, session_id)
                 case "list":
@@ -409,7 +477,9 @@ async def execute(
                 case "patch":
                     return patches.show_patch(registry, args.patch_id)
                 case "releases":
-                    return releases.release_list(registry)
+                    return releases.release_list(
+                        registry, automatic=monitoring.rollout_list(registry, empty="")
+                    )
                 case "approve" | "reject" | "revise":
                     return patches.review_patch(
                         registry,

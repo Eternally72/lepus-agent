@@ -41,11 +41,17 @@ def _lock(home: Path) -> Iterator[None]:
 
 def clean_forgotten(db: sqlite3.Connection) -> None:
     """Finish committed erasures, also after a crash or a v17 migration."""
-    if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] < 18:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if db.in_transaction or version < 18:
         return
     if not db.execute(
         "SELECT 1 FROM skill_withdrawals WHERE file_pending=1"
-    ).fetchone():
+    ).fetchone() and not (
+        version >= 22
+        and db.execute(
+            "SELECT 1 FROM skill_rollout_withdrawals WHERE file_pending=1"
+        ).fetchone()
+    ):
         return
     path = Path(db.execute("PRAGMA database_list").fetchone()[2])
     if path.name != "state.db":
@@ -59,6 +65,16 @@ def clean_forgotten(db: sqlite3.Connection) -> None:
                    LEFT JOIN skill_publications p ON p.skill_id=s.id
                    WHERE w.file_pending=1 AND s.workspace=r.workspace AND s.origin='learned'"""
             ).fetchall()
+            if version >= 22:
+                rows.extend(
+                    db.execute(
+                        """SELECT NULL,s.id,s.workspace,s.name,p.token,p.new_hash
+                       FROM skill_rollout_withdrawals w JOIN skills s
+                         ON s.id=w.skill_id AND s.version=w.version
+                       LEFT JOIN skill_publications p ON p.skill_id=s.id
+                       WHERE w.file_pending=1 AND s.workspace!='' AND s.origin='learned'"""
+                    )
+                )
             for draft, skill, workspace, name, token, pending in rows:
                 directory = directories(path.parent, workspace)["project"]
                 try:
@@ -76,7 +92,7 @@ def clean_forgotten(db: sqlite3.Connection) -> None:
                         if (
                             digest != pending
                             and not db.execute(
-                                "SELECT 1 FROM skill_versions WHERE skill_id=? AND content_hash=?",
+                                "SELECT 1 FROM skill_versions WHERE skill_id=? AND content_hash=? AND source=''",
                                 (skill, digest),
                             ).fetchone()
                         ):
@@ -90,10 +106,16 @@ def clean_forgotten(db: sqlite3.Connection) -> None:
                     )
                     continue
                 db.execute("DELETE FROM skill_publications WHERE token=?", (token,))
-                db.execute(
-                    "UPDATE skill_withdrawals SET file_pending=0 WHERE draft_id=?",
-                    (draft,),
-                )
+                if draft is None:
+                    db.execute(
+                        "UPDATE skill_rollout_withdrawals SET file_pending=0 WHERE skill_id=?",
+                        (skill,),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE skill_withdrawals SET file_pending=0 WHERE draft_id=?",
+                        (draft,),
+                    )
     except OSError, ValueError, sqlite3.Error:
         logger.warning("技能文件清理尚未完成，下次打开资料库时重试")
 
@@ -185,6 +207,7 @@ def publication(
     current: SkillInfo | None = None,
     installation: int | None = None,
     create: bool = False,
+    activate: bool = False,
 ) -> Iterator[SkillInfo | None]:
     """Journal only the filesystem boundary. No fetching or approval under lock."""
     db = registry.db
@@ -252,6 +275,8 @@ def publication(
                 if result.content_hash != doc.content_hash:
                     raise ValueError("发布期间文件发生变化")
                 registry._check_file(result)
+                if activate:
+                    registry.set_enabled(ref, True, version=result.version)
                 db.execute("DELETE FROM skill_publications WHERE token=?", (token,))
         except BaseException:
             if current is None and not created_folder:

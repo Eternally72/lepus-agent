@@ -116,6 +116,10 @@ def render_answer(text: str) -> Markdown:
 
 
 def describe_event(event: RunEvent) -> str:
+    if event.kind == "skill.paused":
+        return (
+            f"两项任务收到负面反馈，已停用代批版本 · /learn rollout-info {event.detail}"
+        )
     if event.kind == "skill.observing":
         return "回答已保存，正在核对纠正片段…"
     if event.kind == "skill.observation_failed":

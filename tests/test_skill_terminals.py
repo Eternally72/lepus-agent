@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
@@ -23,6 +24,7 @@ from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill, loa
 from lepus_agent.skills.evaluation import evaluate
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.patches import patch_list, propose_edit
+from lepus_agent.skills.trials import Replay
 from lepus_agent.terminal import Conversation
 from lepus_agent.tools import ToolCall, ToolResult
 
@@ -160,7 +162,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
     def test_disabled_learning_and_piped_inputs_do_not_reach_the_model(self):
         self.cli("--skills", "off", "/learn --model example", code=1)
         self.cli(stdin="/learn --model example\n/exit\n")
-        for mode in ("off", "auto", "invalid"):
+        for mode in ("off", "invalid"):
             os.environ["LEPUS_SKILL_LEARNING"] = mode
             self.cli("/learn --model example", code=1)
         self.assertIn("暂无", self.cli("/learn list"))
@@ -603,6 +605,106 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("已失效", await chat.learn(parse_learn("/learn decisions")))
             self.assertIn("assisted", await chat.learn(parse_learn("/learn judge 1")))
         self.assertEqual(len(chat.history), 2)
+        self.connect.assert_not_called()
+
+    async def prepare_rollout(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="auto",
+            LEPUS_SKILL_APPROVAL="assisted",
+            LEPUS_SKILL_OBSERVATION_CALLS="0",
+        )
+        chat = Conversation("batch", {})
+
+        async def learn(command):
+            return await chat.learn(parse_learn("/learn " + command))
+
+        await learn("--name checklist 整理清单时，先按标签分组，再核对总量")
+        preview = await learn("publish draft/1")
+        await learn("publish draft/1 --confirm " + preview.split()[-1])
+        self.registry.set_enabled("project/checklist", True, version=1)
+        self.assertEqual(self.registry.get("project/checklist").owner, "user")
+        await learn("maintain project/checklist v1 agent")
+        await chat.send(
+            "每次整理清单时，先按标签分组，再核对数量。",
+            AsyncMock(),
+            lambda event: None,
+        )
+        await learn("mark last priority")
+        code = (await learn("review")).split("审核码 ")[1].split()[0]
+        await learn("review accept " + code)
+        await learn("generate project/checklist")
+        data = json.loads(EXAMPLES)
+        cases = data["cases"]
+        cases[2].update(prompt="请说明标记分组方法", require=["按标签分组"])
+        cases.extend([item | {"prompt": "新样本 " + item["prompt"]} for item in cases])
+        Path("suite.json").write_text(json.dumps(data, ensure_ascii=False))
+        self.complete.side_effect = Replay().complete
+        await learn("evaluate 1 --file suite.json --model")
+        self.assertIn("具备代批资格", await learn("judge 1"))
+        self.connect.reset_mock()
+        return chat
+
+    def test_cli_rollout_is_local_reversible_and_requires_an_explicit_command(self):
+        import asyncio
+
+        asyncio.run(self.prepare_rollout())
+        for bad in (
+            "rollout 0",
+            "rollout 1 --confirm",
+            "rollout-info -2",
+            "rollouts now",
+            "maintain global/checklist 1 agent",
+            "maintain project/checklist 2 agent",
+            "restore 1",
+            "pause 1 negative_tasks",
+            "pause 1 user text",
+        ):
+            self.cli("/learn " + bad, code=1)
+        self.cli(stdin="/learn rollout 1\n/exit\n")
+        self.cli("--skills", "off", "/learn rollout 1", code=1)
+        self.assertIn("暂无", self.cli("/learn rollouts"))
+        self.assertEqual(self.registry.get("project/checklist").version, 1)
+        self.assertIn("已启用", self.cli("/learn rollout 1"))
+        self.assertIn("代批发布 #1", self.cli("/learn releases"))
+        self.assertIn("draft/1", self.cli("/learn releases"))
+        self.assertIn("冷却", self.cli(stdin="/learn rollout-info 1\n/exit\n"))
+        self.cli(stdin="/learn pause 1 safety\n/exit\n")
+        self.assertTrue(self.registry.get("project/checklist").enabled)
+        self.connect.assert_not_called()
+        for prompt in ["第一批清单", "第二批清单"]:
+            self.cli("--session", "rating", "$checklist " + prompt)
+            result = self.cli("--session", "rating", "/learn feedback last unhelpful")
+        self.assertIn("已停用", result)
+        self.connect.reset_mock()
+        os.environ["LEPUS_SKILL_LEARNING"] = "off"
+        self.assertIn(
+            "维护者 user", self.cli("/learn maintain project/checklist 2 user")
+        )
+        self.assertIn("恢复", self.cli("/learn restore 1 regression"))
+        self.assertIn("恢复为 v3", self.cli("/learn rollout-info 1"))
+        self.assertFalse(self.registry.get("project/checklist").enabled)
+        self.connect.assert_not_called()
+
+    async def test_tui_rollout_monitor_pause_restore_are_not_chat_turns(self):
+        chat = await self.prepare_rollout()
+        app = LepusApp(chat)
+        async with app.run_test(size=(64, 20)) as pilot:
+            for command, expected in [
+                ("rollout 1", "已启用"),
+                ("rollouts", "代批发布 #1"),
+                ("rollout-info 1", "冷却"),
+                ("pause 1 cost", "已停用"),
+                ("restore 1 manual", "未启用"),
+                ("rollout-info 1", "恢复为 v3"),
+            ]:
+                app.editor.load_text("/learn " + command)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, SkillDetails)
+                self.assertIn(expected, app.screen.text)
+                await pilot.press("escape")
+        self.assertEqual(len(chat.history), 2)
+        self.assertFalse(self.registry.get("project/checklist").enabled)
         self.connect.assert_not_called()
 
     async def test_tui_observation_is_local_and_renders_no_private_material(self):

@@ -56,11 +56,23 @@ class Proposal:
 
     def snapshot(self, registry: SkillRegistry) -> str:
         """Bind confirmation to this profile, exact evidence and target bytes."""
-        digest = registry.get(self.ref).content_hash if self.ref else None
+        target = registry.get(self.ref) if self.ref else None
+        digest = target.content_hash if target else None
         # The decision is derived from this very snapshot. Preserve v18 codes
         # for both the pending and the accepted view of the same evidence.
         fields = asdict(self)
         fields["decision"] = ""
+        if (
+            target
+            and target.origin == "learned"
+            and registry.db.execute("PRAGMA user_version").fetchone()[0] >= 22
+        ):
+            change = registry.db.execute(
+                "SELECT max(id) FROM skill_maintenance WHERE skill_id=?", (target.id,)
+            ).fetchone()[0]
+            if change:
+                # Revocation and a subsequent handoff must never revive old consent.
+                fields["maintenance"] = change
         return text_hash(
             json.dumps([str(registry.home), registry.workspace, digest, fields])
         )

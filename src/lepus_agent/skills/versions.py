@@ -44,14 +44,25 @@ def _body(rule: SkillRule) -> str:
 
 
 def revisions(
-    doc: SkillDocument, previous: SkillVersion | None, *, edit: Edit | None = None
+    doc: SkillDocument,
+    previous: SkillVersion | None,
+    *,
+    edit: Edit | None = None,
+    replacements: bool = False,
 ) -> tuple[RuleRevision, ...]:
     """Match unique content first, then one unambiguous edit within a section."""
     current = _parts(doc)
     prior = _parts(previous.document) if previous else []
     matched: dict[int, RuleRevision] = {}
     used = set()
-    if previous and edit is not None:
+    if previous and replacements:
+        # S41 verified that these are in-place replacements at base positions.
+        if [(title, r.kind) for title, r in current] != [
+            (title, r.kind) for title, r in prior
+        ]:
+            raise ValueError("代批只能原位替换已有步骤")
+        matched = dict(enumerate(previous.rules))
+    elif previous and edit is not None:
         # Reviewed operations identify exact positions even with duplicate text.
         rules = previous.document.rules
         order = list(range(len(rules)))

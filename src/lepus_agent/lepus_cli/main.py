@@ -94,7 +94,7 @@ def _progress(event: RunEvent) -> None:
     elif (
         event.tool_call_id
         or event.kind.startswith("memory.")
-        or event.kind in {"skill.observing", "skill.observation_failed"}
+        or event.kind in {"skill.observing", "skill.observation_failed", "skill.paused"}
     ):
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 

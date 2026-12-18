@@ -16,8 +16,8 @@ class SkillPolicy:
     approval: str = "manual"
 
     def __post_init__(self) -> None:
-        if self.learning not in ("off", "explicit", "review"):
-            raise ValueError("LEPUS_SKILL_LEARNING 应为 off、explicit 或 review")
+        if self.learning not in ("off", "explicit", "review", "auto"):
+            raise ValueError("LEPUS_SKILL_LEARNING 应为 off、explicit、review 或 auto")
         if type(self.observation_calls) is not int or self.observation_calls < 0:
             raise ValueError("LEPUS_SKILL_OBSERVATION_CALLS 应为非负整数")
         if self.activation not in ("off", "explicit", "auto"):
@@ -31,7 +31,15 @@ class SkillPolicy:
 
     @property
     def observing(self) -> bool:
-        return self.learning == "review" and self.activation != "off"
+        return self.learning in ("review", "auto") and self.activation != "off"
+
+    @property
+    def can_rollout(self) -> bool:
+        return (
+            self.observing
+            and self.learning == "auto"
+            and self.approval in ("assisted", "auto")
+        )
 
 
 DEFAULT_SKILL_POLICY = SkillPolicy()

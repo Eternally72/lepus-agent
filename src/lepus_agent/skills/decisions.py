@@ -36,6 +36,11 @@ class ReleaseDecision:
     def describe(self) -> str:
         config = json.loads(self.policy)
         reports = "、".join(f"#{n}" for n in self.reports) or "暂无"
+        hint = (
+            f"复核、发布并启用   /learn rollout {self.id}"
+            if self.verdict == "eligible" and config.get("learning") == "auto"
+            else ""
+        )
         return plain(
             "\n".join(
                 [
@@ -43,6 +48,7 @@ class ReleaseDecision:
                     f"审核策略 {config['approval']} · 判定规则 v{config['ruleset']} · 评估报告 {reports}",
                     *(f"- {reason}" for reason in self.reasons),
                     "本次仅判定资格，未发布、启用或改变维护权。",
+                    *([hint] if hint else []),
                 ]
             )
         )
@@ -66,8 +72,19 @@ def _compute(
     candidate, reports, proof = evaluation_evidence(registry, number)
     current = registry.get(candidate.target) if candidate.base else None
     findings = judge(candidate, current, reports, policy)
+    # Review-only receipts from v21 remain readable but cannot authorize writes.
+    authorization = {}
+    if policy.skills.learning == "auto":
+        authorization = {
+            "learning": "auto",
+            "activation_event": registry.db.execute(
+                "SELECT max(id) FROM skill_enable_events WHERE skill_id=?",
+                (current.id if current else None,),
+            ).fetchone()[0],
+        }
     snapshot = json.dumps(
         {
+            **authorization,
             "ruleset": RULESET,
             "approval": policy.skills.approval,
             "activation": policy.skills.activation,
@@ -141,7 +158,7 @@ def load_decision(
 def require_eligible(
     registry: SkillRegistry, number: int, *, policy: ReleasePolicy
 ) -> SkillCandidate:
-    """Call inside the eventual release transaction. Never trust a saved verdict alone."""
+    """Recompute under the release transaction. Never trust a saved verdict alone."""
     with write_transaction(registry.db):
         decision, candidate = _recheck(registry, number, policy)
         if decision.verdict != "eligible":

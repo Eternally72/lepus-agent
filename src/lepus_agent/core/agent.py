@@ -15,6 +15,7 @@ from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.summary import summarize_prefix
 from lepus_agent.provider.base import Message, ModelProvider
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
+from lepus_agent.skills.monitoring import monitor_turn
 from lepus_agent.skills.observations import observe_turn
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
@@ -129,6 +130,7 @@ async def run_agent(
                     skill_policy,
                     budget,
                 )
+                monitor_turn(session.db, home, workspace, events, skill_policy)
         # Only the user's statement can narrow the existing memory policy.
         if (
             route in {None, "memory"}
