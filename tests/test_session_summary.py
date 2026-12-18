@@ -4,13 +4,14 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
 
 from lepus_agent.application import migrations
+from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget, TurnContext, _message_cost
 from lepus_agent.events import RunEvent
-from lepus_agent.memory.history import REPLAY_TURNS, open_session
 from lepus_agent.memory.store import AtomicStore
-from lepus_agent.memory.summary import load_digest, summarize_prefix
 from lepus_agent.provider.base import AssistantMessage, TextMessage
+from lepus_agent.sessions.history import REPLAY_TURNS
+from lepus_agent.sessions.summary import load_digest, summarize_prefix
 from lepus_agent.tools import ToolCall, ToolResult
 from tests.legacy import schema_at
 

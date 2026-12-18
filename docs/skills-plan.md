@@ -119,7 +119,7 @@ flowchart TD
 | [core/loop.py](../src/lepus_agent/core/loop.py) | 保留模型与工具调度及步数限制。技能发现、排序、文件解析和学习逻辑放在循环外 |
 | [tools/](../src/lepus_agent/tools/) | `build_tools()` 提供本轮常规工具。技能工具集中在 `tools/skills.py`，根据候选、预算和剩余步数临时加入首步工具表，统一经过现有审批与执行器 |
 | [terminal.py](../src/lepus_agent/terminal.py)、[CLI](../src/lepus_agent/lepus_cli/) 与 [TUI](../src/lepus_agent/lepus_tui/) | 共用选择、安装、审核与版本服务。界面负责展示和收集决定 |
-| [application/migrations.py](../src/lepus_agent/application/migrations.py) 与 [memory/history.py](../src/lepus_agent/memory/history.py) | 沿用同一 SQLite 迁移序列和轮次 ID。技能定义自己的表结构，整库只维护一个 `user_version` |
+| [application/migrations.py](../src/lepus_agent/application/migrations.py) 与 [sessions/history.py](../src/lepus_agent/sessions/history.py) | 沿用同一 SQLite 迁移序列和轮次 ID。技能定义自己的表结构，整库只维护一个 `user_version` |
 
 ### 每轮如何选用技能
 

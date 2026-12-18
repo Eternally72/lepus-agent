@@ -2,12 +2,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from lepus_agent.memory.policy import MemoryPolicy
-
 from .base import Permission, Tool, ToolCall
 from .registry import ToolRegistry
 
 if TYPE_CHECKING:
+    from lepus_agent.memory.policy import MemoryPolicy
     from lepus_agent.skills import ReviewInstall
 
 

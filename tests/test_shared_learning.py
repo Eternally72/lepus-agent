@@ -7,11 +7,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.memory import candidates
-from lepus_agent.memory.history import open_session, read_history
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.provider.base import AssistantMessage
+from lepus_agent.sessions.history import read_history
 from lepus_agent.skills import SkillRegistry, admission, reviews
 from lepus_agent.skills.policy import SkillPolicy
 

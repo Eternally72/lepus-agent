@@ -9,6 +9,7 @@
 | R00 | 29 | 3 | 18 | 10 |
 | R01 | 6 | 3 | 0 | 0 |
 | R02 | 4 | 2 | 0 | 0 |
+| R03 | 1 | 1 | 0 | 0 |
 
 [依赖测试](../tests/architecture/test_import_boundaries.py)用 AST 扫描直接导入，包括相对导入和函数内导入。每次拆分后缩减允许的依赖，新增跨模块导入会报告文件和目标模块。统计不包含动态加载、传递依赖或 SQL 中的跨表关联。
 
@@ -25,7 +26,7 @@
 | 浏览已有资料 | [open_readonly(home)](../src/lepus_agent/storage/database.py) | 以只读模式连接，缺失时返回 `None`，不运行迁移 |
 | 使用已初始化的资料库 | [open_state(home)](../src/lepus_agent/application/migrations.py) | 打开连接并升级，不创建会话或执行文件恢复 |
 | 离线评测 | `open_state(None)` | 每次创建隔离的 SQLite 内存库 |
-| 执行一次对话 | [open_session(home, session_id, workspace)](../src/lepus_agent/memory/history.py) | 保留会话锁、工作区隔离和遗忘后的清理重试 |
+| 执行一次对话 | [open_session(home, session_id, workspace)](../src/lepus_agent/application/runtime.py) | 保留会话锁、工作区隔离和遗忘后的清理重试 |
 
 以上入口都用 `with` 管理连接。直接构造 `SessionHistory` 时应传入已经初始化的连接，构造函数不再负责建表和升级。
 
@@ -37,7 +38,13 @@ R02 完成时，578 个离线测试通过，包含架构约束、历史升级、
 
 用 `dcd304e` 的代码生成 V0 至 V27 共 28 个临时资料库，各写入一条测试消息。升级后，消息均可回放，外键与完整性检查通过，表、索引、视图和触发器的 146 条 SQLite 定义与基线一致。已有 V27 样本重新打开后文件内容不变。另用 8 个独立连接同时初始化同一个新库，8 次写入均提交成功。
 
-当前仍有 3 个 Skills 文件借用会话访问本地资料，`checks.py` 仍读取记忆策略并检查可用工具。Memory 的 `history.py` 和 `store.py` 仍涉及技能使用记录和遗忘清理。评测通过应用层加载完整迁移清单，数据库中的跨模块来源关联与撤回触发器继续生效。
+## R03 会话边界
+
+[sessions/](../src/lepus_agent/sessions/) 管理历史编解码、只读浏览、运行事件、会话摘要、会话锁和对应的表结构。仅有会话表时也可以读写完整轮次并对事件去重。构建摘要时，`learning.sources.summary_turns` 负责从完整资料库筛选未被遗忘的来源。原 `memory.history`、`memory.summary` 导入路径为现有脚本保留。
+
+[AgentSession](../src/lepus_agent/application/session.py) 将事件和轮次与来源引用、技能使用记录一起提交。引用写入失败时，事件与消息会一并回滚，同一事件可重试。数据库中的来源关联和撤回触发器继续生效。
+
+迁移按原顺序拼接各模块的 SQL。用 R02 的 V0 至 V27 样本复验，全部 27 步 SQL 和 146 条结构定义均相同。会话锁沿用原来的工作区与会话名称组合，解析到同一工作目录的符号链接也使用同一把锁。
 
 ## 必须保持的行为
 

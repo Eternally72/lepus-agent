@@ -78,10 +78,6 @@ SKILL_INSTALLS = (
 )
 
 SKILL_USAGE = (
-    "ALTER TABLE run_events ADD COLUMN skill_id INTEGER",
-    "ALTER TABLE run_events ADD COLUMN skill_version INTEGER",
-    "ALTER TABLE run_events ADD COLUMN skill_trigger TEXT",
-    "CREATE INDEX events_by_turn ON run_events(turn_id,kind,step,tool_call_id)",
     # A turn may end without a committed conversation (timeout or cancellation).
     """CREATE TABLE skill_usage (
         turn_id TEXT PRIMARY KEY, workspace TEXT NOT NULL, session_id TEXT NOT NULL,

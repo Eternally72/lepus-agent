@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from rich.markdown import Markdown
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.cli import ask, assess_from_model, draft_from_model, edit_from_model
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
@@ -20,19 +21,14 @@ from lepus_agent.memory.candidates import Candidate, decide, pending
 from lepus_agent.memory.display import describe_due
 from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.engine import MemoryEngine
-from lepus_agent.memory.history import (
-    SessionSummary,
-    list_sessions,
-    open_session,
-    read_history,
-)
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import Profile, declare, profiles, review_profile
 from lepus_agent.memory.store import AtomicStore
-from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.sessions.history import SessionSummary, list_sessions, read_history
+from lepus_agent.sessions.summary import load_digest
 from lepus_agent.skills import (
     ReviewInstall,
     SkillInfo,

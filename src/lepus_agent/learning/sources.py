@@ -1,8 +1,9 @@
-"""Read only the originating user statement. Never trust model-provided provenance."""
+"""Resolve eligible sources from the stored conversation and its forget records."""
 
 import json
 import re
 import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 _SENSITIVE = re.compile(
@@ -13,6 +14,22 @@ _SENSITIVE = re.compile(
 
 def sensitive(text: str) -> bool:
     return bool(_SENSITIVE.search(text))
+
+
+def summary_turns(
+    db: sqlite3.Connection, workspace: str, session_id: str, after: int, through: int
+) -> Iterator[tuple[int, str, str | None]]:
+    """Only completed, attributed turns may enter a summary after a rebuild."""
+    return db.execute(
+        """SELECT t.id, json_extract(messages,'$[0].content'),
+            json_extract(messages,'$[#-1].content') FROM turns t
+        WHERE workspace=? AND session_id=? AND id>? AND id<=?
+        AND json_extract(messages,'$[0].role')='user'
+        AND json_extract(messages,'$[#-1].role')='assistant'
+        AND NOT EXISTS (SELECT 1 FROM memory_forgotten f WHERE f.turn_id=t.turn_id)
+        ORDER BY t.id""",
+        (workspace, session_id, after, through),
+    )
 
 
 @dataclass(frozen=True)

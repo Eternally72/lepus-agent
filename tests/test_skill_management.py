@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from lepus_agent.memory.history import open_session
+from lepus_agent.application.runtime import open_session
 from lepus_agent.skills import SkillRegistry, load_skill, management
 
 GUIDE = load_skill(Path(__file__).parent / "fixtures/skills/project-guide/SKILL.md")

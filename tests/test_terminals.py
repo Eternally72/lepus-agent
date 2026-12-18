@@ -8,12 +8,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.cli import main
 from lepus_agent.lepus_tui.app import LepusApp
 from lepus_agent.lepus_tui.dialogs import Approval, MemoryPanel, Sessions, ToolDetails
-from lepus_agent.memory.history import list_sessions, open_session, read_history
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.sessions.history import list_sessions, read_history
 from lepus_agent.terminal import Conversation
 from lepus_agent.tools import ToolCall
 

@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
 from lepus_agent.application import migrations
+from lepus_agent.application.runtime import open_session
 from lepus_agent.config import skill_policy
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import (
@@ -13,8 +14,8 @@ from lepus_agent.core.context import (
     ContextBudgetExceeded,
 )
 from lepus_agent.events import RunEvents
-from lepus_agent.memory.history import open_session, read_history
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout, TextMessage
+from lepus_agent.sessions.history import read_history
 from lepus_agent.skills import SkillRegistry, SkillUsageStore
 from lepus_agent.skills.observations import (
     SkillObservationStore,

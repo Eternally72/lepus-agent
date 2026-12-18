@@ -25,7 +25,7 @@
 
 ### V1.1 实现边界
 
-- [会话摘要](../src/lepus_agent/memory/summary.py)以项目和会话为键，记录覆盖轮次，使用本地规则抽取初始目标、决策和当时待办，保留近期问答摘录。回放边界向后移动时增量更新，向前移动时按较短前缀重建。未绑定工作目录的旧轮次不进入摘要。显式遗忘的来源轮次触发摘要失效。
+- [会话摘要](../src/lepus_agent/sessions/summary.py)以项目和会话为键，记录覆盖轮次，使用本地规则抽取初始目标、决策和当时待办，保留近期问答摘录。回放边界向后移动时增量更新，向前移动时按较短前缀重建。未绑定工作目录的旧轮次不进入摘要。显式遗忘的来源轮次触发摘要失效。
 - [候选提取](../src/lepus_agent/memory/candidates.py)仅在用户选择 `review` 时运行，使用已有 ModelProvider，无工具调用。提取失败保留已提交回答。审核时检查项目和状态，在同一个事务内完成 L0 写入及队列更新。
 - [L1 主题](../src/lepus_agent/memory/topics.py)直接查询当前有效的 L0 版本和标签，要求同范围内至少两条不同的内容。按类型整理最多八条代表性摘录，输出来源和摘要指纹。这个阶段没有持久化额外的 L1 正文，避免过期及纠正后留下旧副本。下文的脏标记和后台重建机制留给将来持久化的模型摘要。
 
@@ -314,11 +314,12 @@ Neo4j 支持[本地解压运行](https://neo4j.com/docs/operations-manual/curren
 | [core/agent.py](../src/lepus_agent/core/agent.py) | 构建当前轮次的策略和范围，调用记忆引擎，提交成功轮次 |
 | [learning/](../src/lepus_agent/learning/) | 与 Skills 共用观察、原话核验、来源追踪与审核事务。记忆提取、候选字段和 L0 写入由 [memory/candidates.py](../src/lepus_agent/memory/candidates.py) 控制 |
 | [core/context.py](../src/lepus_agent/core/context.py) 与 [core/prompt.py](../src/lepus_agent/core/prompt.py) | 分开处理固定资料、历史、摘要和可选召回。保留现有预算机制 |
-| [memory/](../src/lepus_agent/memory/) | 延续 `history.py` 和 `notes.py`，按需增加引擎、存储、检索、图计算和整合模块 |
+| [sessions/](../src/lepus_agent/sessions/) | 管理对话历史、事件、摘要和会话锁 |
+| [memory/](../src/lepus_agent/memory/) | 维护跨会话笔记、记忆引擎、存储、检索、图计算和整合模块 |
 | [tools/memory.py](../src/lepus_agent/tools/memory.py) | 保留原 `memory` 工具对手写文件的操作。增加结构化搜索、读取、保存、纠正和遗忘能力，统一走工具权限 |
 | [lepus_cli/](../src/lepus_agent/lepus_cli/) 与 [lepus_tui/](../src/lepus_agent/lepus_tui/) | 展示读写模式、证据和审批内容，提供按 ID 查源、查历史和纠正的交互入口 |
 
-当前 [history.py](../src/lepus_agent/memory/history.py) 里的 `SessionSummary` 提供列表标题和轮数。`SessionDigest` 管理压缩内容。摘要只覆盖已退出近期回放的完整轮次，不能和近期历史重复计入上下文。
+当前 [history.py](../src/lepus_agent/sessions/history.py) 里的 `SessionSummary` 提供列表标题和轮数。`SessionDigest` 管理压缩内容。摘要只覆盖已退出近期回放的完整轮次，不能和近期历史重复计入上下文。
 
 SQLite v25 起，新增的记忆候选在模型提取前后核对已提交的用户原话，并将项目、会话、轮次、原话、候选 ID 和字段绑定为审核摘要。批准前再次核验，候选变化时可以拒绝。旧候选保留原审批规则。通过 [`/learn inbox`](../README.md#查看记忆和技能待审项) 可对照两类来源，批准技能提案不会写入 L0。
 

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from lepus_agent.application import migrations
-from lepus_agent.memory.history import open_session
+from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import TextMessage
 from lepus_agent.skills import SkillFormatError, SkillRegistry

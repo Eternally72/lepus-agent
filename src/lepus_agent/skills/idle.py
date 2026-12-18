@@ -5,8 +5,8 @@ from pathlib import Path
 from threading import Timer
 from time import time
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.config import environment, profile_home, skill_policy
-from lepus_agent.memory.history import open_session
 from lepus_agent.storage.database import STATE_FILE
 from lepus_agent.tools import Permission
 

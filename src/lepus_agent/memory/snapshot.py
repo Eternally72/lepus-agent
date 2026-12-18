@@ -7,6 +7,8 @@ import re
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 
+from lepus_agent.learning.sources import sensitive
+
 from .lifecycle import validate_ratings
 from .profiles import claim_digest
 from .store import (
@@ -20,7 +22,6 @@ from .store import (
     _validate,
     classify,
 )
-from .summary import sensitive
 
 MAX_BYTES = 16 * 1024 * 1024
 _FORMAT = "lepus.memory"

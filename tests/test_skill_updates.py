@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 from lepus_agent.application import migrations
-from lepus_agent.memory.history import open_session
+from lepus_agent.application.runtime import open_session
 from lepus_agent.skills import (
     InstallRequest,
     SkillRegistry,
@@ -266,7 +266,7 @@ class UpdateTests(unittest.IsolatedAsyncioTestCase):
         code = """
 import asyncio, os, sys
 from pathlib import Path
-from lepus_agent.memory.history import open_session
+from lepus_agent.application.runtime import open_session
 from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill
 from lepus_agent.skills.releases import preview_release, publish_release
 from lepus_agent.skills.updates import apply_update

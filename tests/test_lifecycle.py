@@ -7,9 +7,9 @@ from time import time
 from unittest.mock import patch
 
 from lepus_agent.application import migrations
+from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.display import describe_recall
 from lepus_agent.memory.engine import MemoryEngine
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.lifecycle import assess
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import declare

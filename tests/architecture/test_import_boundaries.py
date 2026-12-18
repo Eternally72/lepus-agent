@@ -35,21 +35,24 @@ def dependencies(source: str, target: str) -> set[tuple[str, str]]:
 class ImportBoundaries(unittest.TestCase):
     def test_skills_to_memory(self):
         allowed = {
-            ("commands.py", "history"),
-            ("idle.py", "history"),
-            ("learn_commands.py", "history"),
             ("checks.py", "engine"),
             ("checks.py", "policy"),
         }
         self.assertFalse(dependencies("skills", "memory") - allowed)
 
     def test_memory_to_skills(self):
-        allowed = {
-            ("history.py", "publication"),
-            ("history.py", "usage"),
-            ("store.py", "publication"),
-        }
+        allowed = {("store.py", "publication")}
         self.assertFalse(dependencies("memory", "skills") - allowed)
+
+    def test_sessions_are_independent(self):
+        for target in ("memory", "skills", "application"):
+            self.assertFalse(dependencies("sessions", target))
+
+    def test_legacy_session_imports_are_only_for_external_callers(self):
+        for path in PACKAGE.rglob("*.py"):
+            for name in imports(path):
+                if name.startswith("lepus_agent.memory."):
+                    self.assertNotIn(name.split(".")[2], {"history", "summary"}, path)
 
     def test_infrastructure_is_independent(self):
         for package in ("storage", "shared"):

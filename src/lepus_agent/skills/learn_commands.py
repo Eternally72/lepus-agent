@@ -6,7 +6,7 @@ import shlex
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from lepus_agent.memory.history import open_session
+from lepus_agent.application.runtime import open_session
 
 from . import (
     admission,

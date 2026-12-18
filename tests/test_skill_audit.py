@@ -7,7 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from lepus_agent.memory.history import list_sessions, open_session
+from lepus_agent.application.runtime import open_session
+from lepus_agent.sessions.history import list_sessions
 from lepus_agent.skills import SkillRegistry
 from lepus_agent.skills.commands import execute, parse_slash
 from tests.legacy import schema_at

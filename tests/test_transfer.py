@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.domains import domains
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.profiles import declare, profiles, review_profile
 from lepus_agent.memory.retrieval import recall

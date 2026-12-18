@@ -9,6 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.config import Settings, environment, profile_home
 from lepus_agent.memory.candidates import decide, pending
 from lepus_agent.memory.display import (
@@ -19,7 +20,6 @@ from lepus_agent.memory.display import (
 )
 from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.evaluation import Evaluation, evaluate
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import (
@@ -30,11 +30,11 @@ from lepus_agent.memory.profiles import (
 )
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
-from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.memory.transfer import export_file, import_file
 from lepus_agent.provider.base import ProviderError
 from lepus_agent.provider.openai import openai_provider
+from lepus_agent.sessions.summary import load_digest
 
 
 def parser() -> argparse.ArgumentParser:

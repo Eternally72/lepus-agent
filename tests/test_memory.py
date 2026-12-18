@@ -4,10 +4,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory.history import REPLAY_TURNS, open_session
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.sessions.history import REPLAY_TURNS
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
 
 

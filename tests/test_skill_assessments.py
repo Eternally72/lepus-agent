@@ -14,11 +14,11 @@ import httpx2
 from openai import AsyncOpenAI
 
 from lepus_agent.application import migrations
+from lepus_agent.application.runtime import open_session
 from lepus_agent.cli import assess_from_model
 from lepus_agent.config import Settings
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import (
     AssistantMessage,

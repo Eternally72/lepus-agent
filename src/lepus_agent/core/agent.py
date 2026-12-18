@@ -4,16 +4,16 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from uuid import uuid4
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.core.loop import run_turn
 from lepus_agent.core.prompt import build_system_prompt
 from lepus_agent.events import RunEvent, RunEvents
 from lepus_agent.learning.pipeline import after_turn
 from lepus_agent.memory.engine import MemoryEngine
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
-from lepus_agent.memory.summary import summarize_prefix
 from lepus_agent.provider.base import Message, ModelProvider
+from lepus_agent.sessions.summary import summarize_prefix
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry

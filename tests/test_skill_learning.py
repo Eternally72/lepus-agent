@@ -8,8 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.core.context import ContextBudget, ContextBudgetExceeded
-from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout, TextMessage
 from lepus_agent.skills import SkillRegistry, parse_skill
 from lepus_agent.skills.drafting import model_draft

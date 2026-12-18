@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from lepus_agent.memory.history import open_session
+from lepus_agent.application.runtime import open_session
 from lepus_agent.tools import Permission
 
 from . import audit, checks, maintenance, management, updates

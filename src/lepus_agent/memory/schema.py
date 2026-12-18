@@ -1,9 +1,6 @@
 """Memory tables and historical changes to the shared state database."""
 
 MEMORY_SCHEMA = (
-    "ALTER TABLE turns ADD COLUMN turn_id TEXT",
-    "ALTER TABLE turns ADD COLUMN workspace TEXT",
-    "CREATE UNIQUE INDEX turns_by_run ON turns(turn_id)",
     """CREATE TABLE memories (
         id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL,
         version INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0
@@ -39,21 +36,6 @@ MEMORY_SCHEMA = (
         turn_id TEXT NOT NULL, operation_id TEXT NOT NULL,
         PRIMARY KEY(turn_id,operation_id)
     )""",
-)
-
-
-SESSION_SUMMARIES = (
-    """CREATE TABLE session_summaries (
-        workspace TEXT NOT NULL, session_id TEXT NOT NULL,
-        first_id INTEGER NOT NULL, through_id INTEGER NOT NULL,
-        turn_count INTEGER NOT NULL, digest TEXT NOT NULL,
-        PRIMARY KEY(workspace, session_id)
-    )""",
-    """CREATE TRIGGER forget_session_digest AFTER INSERT ON memory_forgotten
-        BEGIN DELETE FROM session_summaries WHERE (workspace,session_id) IN (
-          SELECT workspace,session_id FROM turns WHERE turn_id=new.turn_id
-        ); END""",
-    "CREATE INDEX turns_by_workspace ON turns(session_id,workspace,id)",
 )
 
 MEMORY_CANDIDATES = (

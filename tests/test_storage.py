@@ -7,7 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lepus_agent.application.migrations import MIGRATIONS, open_state
-from lepus_agent.memory.history import list_sessions, open_session, read_history
+from lepus_agent.application.runtime import open_session
+from lepus_agent.sessions.history import list_sessions, read_history
 from lepus_agent.storage.database import open_database, open_readonly
 from lepus_agent.storage.migration import apply_migrations, schema_version
 from lepus_agent.storage.transaction import new_transaction, write_transaction

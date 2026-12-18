@@ -1,1 +1,1 @@
-"""Persistent session history and curated cross-session notes."""
+"""Curated notes and cross-session memory."""

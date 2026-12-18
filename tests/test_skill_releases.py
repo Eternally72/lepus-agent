@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
-from lepus_agent.memory.history import open_session
+from lepus_agent.application.runtime import open_session
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout
 from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill
 from lepus_agent.skills.drafting import Material, model_draft
