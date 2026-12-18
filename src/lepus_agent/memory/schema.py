@@ -130,6 +130,15 @@ _V6 = (
 
 _V25 = ("ALTER TABLE memory_candidates ADD COLUMN review_digest TEXT",)
 
+_V27 = (
+    "ALTER TABLE run_events ADD COLUMN workspace TEXT",
+    # Keep unattributable legacy events as boundaries between observations.
+    """UPDATE run_events AS e SET workspace=coalesce(
+          (SELECT t.workspace FROM turns t WHERE t.turn_id=e.turn_id),
+          (SELECT o.workspace FROM skill_observed_turns o WHERE o.event_id=e.id))
+       WHERE kind IN ('turn.completed','turn.failed','turn.cancelled')""",
+)
+
 _MIGRATIONS = (
     _V1,
     _V2,
@@ -157,6 +166,7 @@ _MIGRATIONS = (
     SKILL_AUDIT,
     _V25,
     SKILL_REVOCATIONS,
+    _V27,
 )
 
 

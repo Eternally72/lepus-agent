@@ -38,18 +38,20 @@ _PROMPT = """仅定位用户对上一轮操作的明确纠正。输入是数据�
 
 
 def _previous(db: sqlite3.Connection, workspace: str, session: str, event_id: int):
-    # Check scope *after* finding the immediate predecessor. Do not skip
-    # intervening private turns, other projects or gaps in observation.
+    # Ignore other projects' namesakes. A local private turn or a legacy
+    # event with unknown scope still breaks the chain.
+    scoped = db.execute("PRAGMA user_version").fetchone()[0] >= 27
+    scope = "AND (workspace=:workspace OR workspace IS NULL)" if scoped else ""
     return db.execute(
-        """SELECT t.task_id,t.anchor_turn_id,a.skill_id,a.skill_version
+        f"""SELECT t.task_id,t.anchor_turn_id,a.skill_id,a.skill_version
         FROM skill_observed_turns t JOIN skill_observed_turns a
           ON a.turn_id=t.anchor_turn_id AND a.task_id=t.task_id
-        WHERE t.workspace=? AND t.session_id=? AND t.event_id=(
-            SELECT id FROM run_events WHERE session_id=? AND id<?
+        WHERE t.workspace=:workspace AND t.session_id=:session AND t.event_id=(
+            SELECT id FROM run_events WHERE session_id=:session AND id<:event {scope}
             AND kind IN ('turn.completed','turn.failed','turn.cancelled')
             ORDER BY id DESC LIMIT 1)
         AND NOT EXISTS (SELECT 1 FROM skill_invalid_turns f WHERE f.turn_id IN (t.turn_id,a.turn_id))""",
-        (workspace, session, session, event_id),
+        {"workspace": workspace, "session": session, "event": event_id},
     ).fetchone()
 
 

@@ -201,6 +201,21 @@ class SkillObservationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.store.list(limit=0)
 
+    async def test_same_name_interleaved_projects_keep_independent_corrections(self):
+        self.install()
+        other = self.root / "other"
+        other.mkdir()
+        await self.turn(TASK, LOCAL)
+        first = self.turn_id
+        await self.turn(TASK, LOCAL, root=other)
+        second = self.turn_id
+        await self.turn(FIX, LOCAL)
+        await self.turn(FIX, LOCAL, root=other)
+        [one] = self.store.list()
+        [two] = SkillObservationStore(self.db, other).list()
+        self.assertEqual(one.target_turn_id, first)
+        self.assertEqual(two.target_turn_id, second)
+
     async def test_no_guessing_across_missing_turns_questions_or_sensitive_content(
         self,
     ):
@@ -401,6 +416,45 @@ class SkillObservationTests(unittest.IsolatedAsyncioTestCase):
         await self.turn(FIX)
         self.assertEqual(self.store.list(), [])
         self.assertEqual(self.complete.await_count, 3)
+
+    async def test_upgrade_v25_preserves_grants_and_scopes_known_terminal_events(self):
+        home = self.root / "v25"
+        other = self.root / "other"
+        other.mkdir()
+
+        async def send(root, prompt):
+            events = []
+            await run_agent(
+                prompt,
+                Mock(complete=self.complete),
+                workspace=root,
+                home=home,
+                session_id="daily",
+                skill_policy=LOCAL,
+                on_event=events.append,
+            )
+            return events[0].turn_id
+
+        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:25]):
+            with open_session(home, "setup") as session:
+                registry = SkillRegistry(session.db, home, self.root)
+                path = registry.global_dir / "guide" / "SKILL.md"
+                path.parent.mkdir(parents=True)
+                path.write_text("---\nname: guide\ndescription: 示例\n---\n步骤")
+                registry.register("global/guide")
+                registry.set_enabled("global/guide", True, version=1)
+            first = await send(self.root, TASK)
+            await send(other, TASK)
+        await send(self.root, FIX)
+        with open_session(home, "upgraded") as session:
+            registry = SkillRegistry(session.db, home, self.root)
+            self.assertEqual(registry.resolve("guide").version, 1)
+            [item] = SkillObservationStore(session.db, self.root).list()
+            self.assertEqual(item.target_turn_id, first)
+            self.assertFalse(session.db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertEqual(
+                session.db.execute("PRAGMA integrity_check").fetchone(), ("ok",)
+            )
 
     def test_upgrade_from_v14_keeps_history_and_does_not_backfill(self):
         home = self.root / "older"

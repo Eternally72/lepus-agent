@@ -133,6 +133,7 @@ class SessionHistory:
             "CREATE INDEX IF NOT EXISTS turns_by_session ON turns(session_id, id)"
         )
         migrate(db)
+        self._scoped_events = db.execute("PRAGMA user_version").fetchone()[0] >= 27
 
     def load(self) -> list[Message]:
         return _load(self.db, self.session_id, self.workspace)
@@ -207,6 +208,15 @@ class SessionHistory:
             )
             if not inserted.rowcount:
                 return False
+            if (
+                self._scoped_events
+                and self.workspace is not None
+                and event.kind in ("turn.completed", "turn.failed", "turn.cancelled")
+            ):
+                self.db.execute(
+                    "UPDATE run_events SET workspace=? WHERE id=?",
+                    (str(self.workspace), inserted.lastrowid),
+                )
             if completed_turn is not None:
                 self._insert_turn(completed_turn, event.turn_id)
                 if citations:
@@ -231,7 +241,9 @@ def open_session(
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     locks = home / "locks"
     locks.mkdir(mode=0o700, exist_ok=True)
-    lock = FileLock(locks / f"{uuid5(NAMESPACE_URL, session_id).hex}.lock")
+    scope = str(workspace.resolve()) if workspace is not None else None
+    key = json.dumps([scope, session_id])
+    lock = FileLock(locks / f"{uuid5(NAMESPACE_URL, key).hex}.lock")
     try:
         lock.acquire(timeout=0)
     except Timeout as exc:

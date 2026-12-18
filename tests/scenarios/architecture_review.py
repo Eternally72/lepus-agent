@@ -1,7 +1,6 @@
 """Offline diagnostics for docs/architecture-review-2026-12-18.md.
 
-Assertions guard control cases. The comparisons report live behavior, so a
-fixed regression changes the output without breaking normal test discovery.
+Assertions cover fixed regressions. Timings are diagnostic and machine dependent.
 """
 
 import asyncio
@@ -88,8 +87,7 @@ async def approval(root, reenable):
         pass
     trace = [e.kind for e in events if e.kind.startswith(("tool.", "turn."))]
     assert "tool.approval_requested" in trace
-    if not reenable:
-        assert "tool.started" not in trace
+    assert "tool.started" not in trace and "turn.failed" in trace
     return trace
 
 
@@ -120,6 +118,8 @@ async def interrupt(root):
             assert app.turn is None
             saved = read_history(chat.home, "daily", root)
             assert saved[-1].content == "已完成核对"
+            assert len(app.query(".assistant")) == 1 and len(chat.history) == 2
+            assert "学习已中止" in str(app.query_one(".notice").content)
             return {
                 "events": [e.kind for e in chat.events],
                 "notice": [str(w.content) for w in app.query(".notice")],
@@ -186,6 +186,7 @@ async def routing(root):
         )
         system = model.complete.await_args.args[0][0].content
         rows[prompt] = "找不到命令时说明缺失" in system
+    assert list(rows.values()) == [True] + [False] * 7
     return rows
 
 
@@ -285,15 +286,8 @@ async def continuity(root):
         )
         await send("继续核对")
         assert any(m["content"] == "已读" for m in payloads[-1]["messages"])
-        try:
-            with open_session(home, "daily", a):
-                await send("乙方任务", b)
-        except ValueError as exc:
-            assert "会话正在运行" in str(exc)
-            blocked = True
+        with open_session(home, "daily", a):
             await send("乙方任务", b)
-        else:
-            blocked = False
         assert len(payloads[-1]["messages"]) == 2
         assert "甲方" not in payloads[-1]["messages"][0]["content"]
         with open_session(home, "check") as admin:
@@ -304,7 +298,7 @@ async def continuity(root):
         return {
             "requests": len(payloads),
             "saved_turns": turns,
-            "other_project_blocked": blocked,
+            "other_project_completed": True,
         }
 
 
@@ -356,8 +350,7 @@ async def lineage(root, replay):
             "in_file": text in path.read_text(encoding="utf-8"),
             "searchable": bool(search_skills(registry, "checklist")),
         }
-        if not replay:
-            assert not any(state.values())
+        assert not any(state.values())
         return state
 
 
