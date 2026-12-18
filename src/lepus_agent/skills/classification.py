@@ -98,6 +98,17 @@ _STEPS = re.compile(
 )
 
 
+def procedure_steps(prompt: str) -> tuple[str, str] | None:
+    """Recover the same normalized pair used for the S32 fingerprint."""
+    text = " ".join(normalize(prompt).split()).strip(" 。.!")
+    match = _STEPS.search(text)
+    if match:
+        first, second = (s.strip(" ,;:") for s in match.groups() if s is not None)
+        if first != second and min(len(first), len(second)) >= 2:
+            return first, second
+    return None
+
+
 def classify_user(prompt: str, *, correction: bool = False) -> Classification:
     """Classify only bounded first-person material. Ambiguity stays local."""
     if len(prompt.encode()) > 2048 or sensitive(prompt):
@@ -123,13 +134,8 @@ def classify_user(prompt: str, *, correction: bool = False) -> Classification:
     if correction or _RECURRING.search(text):
         if re.search(r"不要|不应该|并非|不再|禁止|\b(?:not|never|don't)\b", text):
             return _UNKNOWN
-        match = _STEPS.search(text)
-        if match:
-            first, second = (s.strip(" ,;:") for s in match.groups() if s is not None)
-            if first != second and min(len(first), len(second)) >= 2:
-                return Classification(
-                    "skill", "procedure", text_hash(json.dumps([first, second]))
-                )
+        if steps := procedure_steps(text):
+            return Classification("skill", "procedure", text_hash(json.dumps(steps)))
     return _UNKNOWN
 
 

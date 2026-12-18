@@ -316,7 +316,7 @@ class SkillObservation:
 
 # Read S05 ratings live. Changing or clearing a rating must never leave behind
 # an independent copy, even when several attempts belong to the same task.
-_QUERY = """WITH scope AS (
+SCOPED_EVIDENCE = """WITH scope AS (
     SELECT * FROM skill_observed_turns t
     WHERE workspace=:workspace AND (:session IS NULL OR session_id=:session)
       AND NOT EXISTS(SELECT 1 FROM memory_forgotten f WHERE f.turn_id IN (t.turn_id,t.anchor_turn_id))
@@ -342,13 +342,18 @@ _QUERY = """WITH scope AS (
     UNION ALL
     SELECT turn_id,turn_id,'feedback',feedback,NULL,'local',NULL,NULL,feedback_at,NULL,'observe','result',NULL
     FROM ratings WHERE rn=1
-)
+)"""
+
+_QUERY = (
+    SCOPED_EVIDENCE
+    + """
 SELECT t.session_id,t.task_id,t.turn_id,target.turn_id,target.skill_id,target.skill_version,
        o.source,o.outcome,o.tool_name,o.analysis,o.quote_start,o.quote_end,o.category,o.reason,o.procedure_hash
 FROM evidence o JOIN scope t USING(turn_id)
 JOIN scope target ON target.turn_id=o.target_turn_id AND target.task_id=t.task_id
 WHERE :category IS NULL OR o.category=:category
 ORDER BY o.timestamp DESC,t.event_id DESC,o.id DESC LIMIT :limit"""
+)
 
 
 class SkillObservationStore:

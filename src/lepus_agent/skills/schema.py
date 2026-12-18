@@ -217,3 +217,13 @@ SKILL_CLASSIFICATIONS = (
     )""",
     "CREATE INDEX skill_procedures ON skill_classifications(procedure_hash) WHERE category='skill'",
 )
+
+# Proposals are a live projection. Only the human's additional evidence needs
+# durable storage. Never save another copy of the user's words.
+SKILL_ADMISSION = (
+    """CREATE TABLE skill_admission_marks (
+        turn_id TEXT PRIMARY KEY REFERENCES skill_observed_turns(turn_id),
+        procedure_hash TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('verified','priority'))
+    )""",
+)

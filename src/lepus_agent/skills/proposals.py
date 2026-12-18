@@ -1,0 +1,286 @@
+"""Read-only S33 proposals. Never build a draft, edit a file or grant a tool."""
+
+import re
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+
+from lepus_agent.memory.lexical import normalize
+from lepus_agent.memory.summary import sensitive
+
+from .admission import Procedure, procedures
+from .classification import classify_user, procedure_steps
+from .edits import check_text, rule_parts
+from .learning import read_draft
+from .loader import parse_skill
+from .management import plain
+from .models import SkillDocument
+from .store import SkillInfo, SkillRegistry
+from .versions import RuleRevision
+
+_ACTIONS = {
+    "reuse": "复用",
+    "replace": "局部修订",
+    "insert": "新增规则",
+    "create": "新建项目技能",
+    "hold": "暂缓",
+}
+
+
+@dataclass(frozen=True)
+class Proposal:
+    procedure: Procedure
+    action: str
+    ready: bool
+    reason: str
+    ref: str = ""
+    version: int | None = None
+    rule: RuleRevision | None = None
+    number: int | None = None
+    change: str = ""
+
+
+@dataclass(frozen=True)
+class _Document:
+    ref: str
+    item: SkillInfo | None
+    steps: tuple[str, ...]
+    revisions: tuple[RuleRevision, ...]
+
+    def covers(self, pair: tuple[str, str]) -> bool:
+        first, second = pair
+        seen = False
+        for step in self.steps:
+            if step == second and seen:
+                return True
+            if (
+                procedure_steps(step) == pair
+                and classify_user(step, correction=True).category == "skill"
+            ):
+                return True
+            seen |= step == first
+        return False
+
+
+def _step_bodies(doc: SkillDocument) -> tuple[str, ...]:
+    bodies = []
+    steps = [rule for rule in doc.rules if rule.kind == "step"]
+    if not steps and len(doc.sections) == 1 and not doc.sections[0].title:
+        # A heading-free procedure can be reused but has no editable step IDs.
+        steps = list(doc.rules)
+    for rule in steps:
+        try:
+            _, text, _ = rule_parts(rule)
+        except ValueError:
+            # Preserve position but never propose an edit to a complex rule.
+            text = ""
+        body = " ".join(normalize(text).split()).strip(" 。.!")
+        if sensitive(text):
+            body = ""
+        if not procedure_steps(body):
+            body = re.sub(r"^(?:先|再|然后|接着|最后|first\b|then\b)[ ,:]*", "", body)
+        bodies.append(body)
+    return tuple(bodies)
+
+
+def _library(registry: SkillRegistry) -> list[_Document]:
+    """Compare verified snapshots, including disabled skills and unpublished drafts."""
+    docs = []
+    for item in registry.list(include_disabled=True):
+        snap = registry.snapshot(item.id, version=item.version)
+        rules = tuple(rule for rule in snap.rules if rule.kind == "step")
+        # A damaged rule map cannot identify a safe edit, even when the
+        # immutable document still matches the procedure for reuse.
+        steps = [r for r in snap.document.rules if r.kind == "step"]
+        if len({r.id for r in snap.rules}) != len(snap.rules) or any(
+            (r.content_hash, r.start_line, r.end_line)
+            != (s.content_hash, s.start_line, s.end_line)
+            for r, s in zip(rules, steps)
+        ):
+            rules = ()
+        docs.append(_Document(item.ref, item, _step_bodies(snap.document), rules))
+    for (draft_id,) in registry.db.execute(
+        """SELECT id FROM skill_candidates c WHERE workspace=? AND NOT EXISTS
+        (SELECT 1 FROM skill_releases r WHERE r.draft_id=c.id) ORDER BY id""",
+        (registry.workspace,),
+    ):
+        name, _, _, source = read_draft(registry, draft_id)
+        doc = parse_skill(source, directory_name=name)
+        docs.append(_Document(f"draft/{draft_id}", None, _step_bodies(doc), ()))
+    return docs
+
+
+def _local_change(doc: _Document, pair: tuple[str, str]) -> tuple[str, int, str] | None:
+    """Require a unique unchanged anchor. Never replace an unrelated neighbor."""
+    first, second = pair
+    steps = doc.steps
+    if steps.count(first) + steps.count(second) != 1:
+        return None
+    if first in steps:
+        anchor = steps.index(first)
+        neighbor, desired = anchor + 1, second
+    else:
+        anchor = steps.index(second)
+        neighbor, desired = anchor - 1, first
+    if 0 <= neighbor < len(steps):
+        old = steps[neighbor]
+        if not old:
+            return None
+        if SequenceMatcher(None, old, desired, autojunk=False).ratio() >= 0.6:
+            return "replace", neighbor, desired
+    if first in steps:
+        return "insert", anchor, second
+    return None
+
+
+def _plan(registry: SkillRegistry, docs: list[_Document], group: Procedure) -> Proposal:
+    def hold(reason: str) -> Proposal:
+        return Proposal(group, "hold", False, reason)
+
+    if any(e.failed for e in group.evidence):
+        return hold("存在验证失败或负面评价，先核对冲突")
+
+    original = next((d for d in docs if d.item and d.item.id == group.skill_id), None)
+    if group.skill_id is not None and (
+        not original or original.item.version != group.version
+    ):
+        return hold("原技能版本已变化，旧证据不能用于当前版本")
+
+    matches = [d for d in docs if d.covers(group.steps)]
+    if matches:
+        # A disabled item is a reuse lead only, never an implicit activation.
+        target = min(
+            matches,
+            key=lambda d: (
+                d is not original,
+                not d.item,
+                not (d.item and d.item.enabled),
+                not (d.item and d.item.workspace),
+            ),
+        )
+        state = "已有相同步骤的项目草稿"
+        if item := target.item:
+            try:
+                registry._check_file(item)
+            except ValueError:
+                return hold("相关技能文件不可用或已变化，请先核对")
+            state = (
+                "已有技能覆盖这两个步骤"
+                if item.enabled
+                else "已有技能覆盖这两个步骤，当前未启用"
+            )
+        return Proposal(
+            group, "reuse", True, state, target.ref, item.version if item else None
+        )
+
+    related = [d for d in docs if any(step in d.steps for step in group.steps)]
+    if not original and not related:
+        ready, reason = group.decision(new=True)
+        return Proposal(group, "create", ready, reason)
+    if not original and len(related) != 1:
+        return hold("同一步骤命中多个目标，无法唯一定位")
+    doc = original or related[0]
+    item = doc.item
+    if not item:
+        return hold(f"已有部分相同的草稿，请先核对 {doc.ref}")
+    if not item.enabled:
+        return hold(f"{item.ref} 已停用，请先核对当前版本")
+    change = _local_change(doc, group.steps)
+    if not change:
+        return hold(f"{doc.ref} 缺少可唯一定位的相邻步骤")
+    action, index, text = change
+    try:
+        check_text(text)
+    except ValueError:
+        return hold("候选内容无法安全定位为一条纯文本规则")
+    try:
+        registry._check_file(item)
+    except ValueError:
+        return hold("目标技能文件不可用或已变化，请先核对")
+    if len(doc.steps) != len(doc.revisions):
+        return hold("目标规则映射不完整")
+    rule = doc.revisions[index]
+    if registry.db.execute(
+        """SELECT 1 FROM skill_pending WHERE skill_id=?
+           UNION ALL SELECT 1 FROM skill_patches p
+           WHERE p.workspace=? AND p.skill_id=? AND p.base_version=?
+             AND p.status IN ('pending','approved') AND json_extract(p.binding,'$.rule.id')=?
+             AND NOT EXISTS (SELECT 1 FROM skill_releases r WHERE r.patch_id=p.id)""",
+        (item.id, registry.workspace, item.id, item.version, rule.id),
+    ).fetchone():
+        return hold("已有待处理的上游更新或同一规则的补丁")
+    ready, reason = group.decision(new=False)
+    return Proposal(
+        group, action, ready, reason, doc.ref, item.version, rule, index + 1, text
+    )
+
+
+def proposals(
+    registry: SkillRegistry, *, include_waiting: bool = False
+) -> list[Proposal]:
+    """Derive decisions from current evidence and snapshots, without a stale queue."""
+    groups = list(procedures(registry))
+    if not groups:
+        return []
+    docs = _library(registry)
+    items = [_plan(registry, docs, group) for group in groups]
+    return [item for item in items if include_waiting or item.ready]
+
+
+def _summary(proposal: Proposal) -> str:
+    group = proposal.procedure
+    target = proposal.ref
+    if proposal.version:
+        target += f" v{proposal.version}"
+    if proposal.number:
+        target += f" · 步骤 #{proposal.number}"
+    action = _ACTIONS[proposal.action]
+    if not proposal.ready and proposal.action != "hold":
+        action = "待积累 · " + action
+    return (
+        f"{group.key} · {action} {target}".rstrip()
+        + f"\n  {len(group.evidence)} 个任务 · {group.sessions} 个会话 · {proposal.reason}"
+    )
+
+
+def proposal_list(registry: SkillRegistry, *, include_waiting: bool) -> str:
+    items = proposals(registry, include_waiting=include_waiting)
+    return "\n".join(_summary(item) for item in items) or "当前项目暂无符合条件的提案"
+
+
+def show_proposal(registry: SkillRegistry, key: str) -> str:
+    matches = [
+        item
+        for item in proposals(registry, include_waiting=True)
+        if item.procedure.key == key
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            "当前项目未找到唯一有效的提案，请重新查看 /learn proposals all"
+        )
+    item = matches[0]
+    group = item.procedure
+    lines = [_summary(item), "流程摘要（已规范化）", "  →  ".join(group.steps)]
+    if item.rule:
+        verb = "在其后新增" if item.action == "insert" else "建议改为"
+        lines.extend(
+            [
+                f"规则 {item.rule.id} · 修订 {item.rule.revision}",
+                f"{verb}  {item.change}",
+            ]
+        )
+    lines.append("来源依据")
+    for evidence in group.evidence:
+        labels = ["纠正" if evidence.correction else "陈述"]
+        if evidence.passed:
+            labels.append("用户报告通过")
+        if evidence.failed:
+            labels.append("存在反例")
+        if evidence.mark:
+            labels.append("人工核验" if evidence.mark == "verified" else "低频高价值")
+        session = evidence.session_id.replace("\n", r"\n")
+        lines.append(
+            f"  {session} · 第 {evidence.number} 轮 · 任务 {evidence.task_id[:10]} · "
+            + " · ".join(labels)
+        )
+    lines.append("仅供核对，未创建草稿、补丁或授权。")
+    return plain("\n".join(lines))

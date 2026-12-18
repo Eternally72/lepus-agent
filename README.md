@@ -571,14 +571,40 @@ LEPUS_SKILL_OBSERVATION_CALLS=0
 
 | 命令 | 典型依据 | 处理方式 |
 | --- | --- | --- |
-| `/learn observations skill` | “每次整理清单时，先按标签分组，再核对总数。” | 记录步骤指纹和来源，留待后续评估 |
+| `/learn observations skill` | “每次整理清单时，先按标签分组，再核对总数。” | 记录步骤指纹和来源，用于[经验准入](#经验准入) |
 | `/learn observations memory` | “本项目使用 uv。”或“我偏好中文。” | 沿用已有的记忆写入和审核设置 |
 | `/learn observations development` | 权限拒绝、工具参数格式错误、重试策略问题 | 提供排查建议，不更改权限、代码或重试次数 |
 | `/learn observations observe` | 偶发超时、单次执行结果、信息不足的纠正 | 保留证据，等待更多信息 |
 
-**技能候选和草稿分开管理。** 候选目前只能查询，不出现在 `/learn list`、技能检索或执行流程里。需要主动整理成草稿时，仍可以用 `/learn` 指定材料。记忆线索只表示输入类型，是否进入记忆待审取决于 `LEPUS_MEMORY_WRITE=review` 和工具权限。已识别的流程、开发问题和偶发故障不会再作为同一条用户陈述提交给记忆提取模型。
+**技能候选和草稿分开管理。** 候选可以形成提案，不出现在 `/learn list`、技能检索或执行流程里。需要主动整理成草稿时，仍可以用 `/learn` 指定材料。记忆线索只表示输入类型，是否进入记忆待审取决于 `LEPUS_MEMORY_WRITE=review` 和工具权限。已识别的流程、开发问题和偶发故障不会再作为同一条用户陈述提交给记忆提取模型。
 
 首版使用有限的中英文表达识别明确要求反复执行的步骤或对上一轮的具体纠正。普通的一次性操作指令不会仅凭“先……再……”成为候选。遇到含糊、混合或改写后的表达，分类可能遗漏或只命中其中一类。升级前的观察保留为“尚未分类”。详见[分类约定](docs/skills-plan.md#s32-分类约定)。
+
+## 经验准入
+
+在 CLI 或 TUI 输入 `/learn proposals` 查看当前项目的复用建议和已达到门槛的提案。加上 `all` 可检查尚缺多少证据，或哪条冲突阻止了提案。列表只展示标识和判断依据。用 `/learn proposal 标识` 可查看规范化后的步骤、目标版本、规则位置和来源轮次。步骤摘要可能改变大小写和标点，请对照原文核实。
+
+沿用[技能观察](#技能观察)中的本地配置，在空技能库的新会话里可以试用以下流程。最后一条命令撤销高价值标记。
+
+```text
+每次整理清单时，先按标签分组，再核对数量。
+/learn proposals all
+/learn mark last priority
+/learn proposals
+/learn mark last clear
+```
+
+| 提案路径 | 试用条件 |
+| --- | --- |
+| 复用 | 项目技能、全局技能或未发布草稿已按顺序覆盖两步。停用项保持停用 |
+| 重复流程 | 局部修订或新增规则需要 3 个独立任务，新建技能需要 5 个，均覆盖至少 2 个会话 |
+| 多次纠正 | 同一流程在至少 2 个会话中有 3 个独立任务被纠正 |
+| 人工核验 | 用 `/learn mark 2 verified` 标记第 2 轮已核验，另一会话的同一流程也有人工核验或后续用户报告验证通过 |
+| 低频高价值 | 用 `/learn mark 2 priority` 明确标记第 2 轮，可提前提案。不会跳过冲突检查 |
+
+标记时需要开启 `LEPUS_SKILL_LEARNING=review` 并允许使用技能。用 `/learn turns` 查当前会话的轮次编号，选择包含流程陈述或纠正的那一轮。`last` 表示最后一个已完成的对话轮次。每轮只保留一个标记，可用 `/learn mark 2 clear` 撤销。单次启动时用 `--session` 指定会话。
+
+准入在查询时用本地记录计算，无额外模型请求。重复纠正和重试不会增加同一任务的权重。验证失败、负面评价、版本变化或目标不明确时可暂缓提案。当前使用文本匹配，改写后的同义步骤可能无法合并。提案不会自动改写技能或生成可发布内容。主动教学仍使用 `/learn` 或 `/learn edit`。详见[准入约定](docs/skills-plan.md#s33-准入约定)。
 
 ## Skills 离线评测
 
@@ -629,6 +655,7 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
 - `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁，`releases.py` 核对发布授权并保留发布记录。
+- 隐式学习由 `observations.py` 记录轮次证据，`classification.py` 区分经验类型，`admission.py` 归并独立任务并管理人工标记，`proposals.py` 比对现有技能与草稿并给出建议。
 - `src/lepus_agent/provider/base.py` 定义 `ModelProvider.complete(messages, *, tools=())` 和消息类型。它返回一条 `AssistantMessage`，包含文本和模型请求的工具调用。
 - `src/lepus_agent/provider/openai.py` 负责 OpenAI 协议转换和 SDK 客户端的生命周期。更换兼容服务只需调整配置。
 

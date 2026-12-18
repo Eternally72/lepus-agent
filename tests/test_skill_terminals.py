@@ -230,6 +230,75 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("暂无", self.cli("/skills list"))
         self.connect.assert_not_called()
 
+    def test_proposal_commands_are_scoped_read_only_until_explicit_mark(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        session = ("--session", "demo")
+        self.cli(*session, "每次统计清单时，先按标签分组，再核对数量")
+        self.connect.reset_mock()
+        self.assertIn("暂无", self.cli("/learn proposals"))
+        waiting = self.cli("/learn proposals all")
+        self.assertIn("待积累", waiting)
+        self.assertNotIn("按标签", waiting)
+        key = waiting.split()[0]
+        self.cli("/learn mark last priority", code=1)
+        self.cli(*session, "--skills", "off", "/learn mark 1 priority", code=1)
+        self.cli(*session, stdin="/learn mark last priority\n/exit\n")
+        self.assertIn("暂无", self.cli("/learn proposals"))
+        self.assertIn("人工核验", self.cli(*session, "/learn mark last verified"))
+        self.assertIn("暂无", self.cli("/learn proposals"))
+        self.assertIn(key, self.cli(*session, "/learn mark 1 priority"))
+        self.assertIn("新建项目技能", self.cli(stdin="/learn proposals\n/exit\n"))
+        os.environ.clear()
+        details = self.cli(f"/learn proposal {key}")
+        self.assertIn("按标签分组", details)
+        self.assertIn("demo · 第 1 轮", details)
+        self.assertIn("低频高价值", details)
+        self.assertIn("已撤销", self.cli(*session, "/learn mark last clear"))
+        self.assertEqual(waiting, self.cli("/learn proposals all"))
+        for bad in (
+            "mark",
+            "mark 0 priority",
+            "mark last auto",
+            "proposal",
+            "proposal 1",
+            "proposals unknown",
+        ):
+            self.cli(*session, "/learn " + bad, code=1)
+        self.assertIn("暂无", self.cli("/learn list"))
+        self.assertIn("暂无", self.cli("/skills list"))
+        self.assertEqual(len(read_history(self.home, "demo", self.root)), 2)
+        self.connect.assert_not_called()
+
+    async def test_tui_proposals_and_manual_priority_share_the_offline_workflow(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        chat = Conversation("demo", {})
+        await chat.send("以后先核对文件名，再记录行号", AsyncMock(), lambda event: None)
+        self.connect.reset_mock()
+        app = LepusApp(chat)
+        async with app.run_test(size=(62, 19)) as pilot:
+            for command, expected in (
+                ("proposals all", "待积累"),
+                ("mark last priority", "低频高价值"),
+                ("proposals", "新建项目技能"),
+            ):
+                app.editor.load_text("/learn " + command)
+                await pilot.press("enter")
+                self.assertIsInstance(app.screen, SkillDetails)
+                self.assertIn(expected, app.screen.text)
+                key = app.screen.text.split()[0]
+                await pilot.press("escape")
+                await pilot.pause()
+            app.editor.load_text(f"/learn proposal {key}")
+            await pilot.press("enter")
+            self.assertIn("记录行号", app.screen.text)
+            self.assertIn("来源依据", app.screen.text)
+        self.assertEqual(len(chat.history), 2)
+        self.connect.assert_not_called()
+
     async def test_tui_observation_is_local_and_renders_no_private_material(self):
         self.install()
         os.environ.update(

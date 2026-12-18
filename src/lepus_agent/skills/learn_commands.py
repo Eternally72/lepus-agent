@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lepus_agent.memory.history import open_session
 
-from . import learning, patches, releases
+from . import admission, learning, patches, proposals, releases
 from .classification import CATEGORIES
 from .commands import open_registry
 from .observations import SkillObservationStore, describe_observations
@@ -20,6 +20,9 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn --file 路径      从项目内的 UTF-8 文本整理
  /learn turns           查看本会话最近 20 轮的编号
  /learn observations [here] [skill|memory|development|observe]   按分类查看，here 限本会话
+ /learn proposals [all]  查看准入和复用建议，all 包含待积累和暂缓项
+ /learn proposal 标识     核对流程、规则位置与证据来源
+ /learn mark 轮次 verified|priority|clear   标记已核验、高价值或撤销，可用 last
  /learn feedback 轮次 helpful|unhelpful|clear   评价已加载的技能，可用 last
  /learn --turns 1,3-4   选取最多 8 轮，last 表示最近一轮
  /learn list            查看当前项目的技能草稿
@@ -50,6 +53,8 @@ READ_ONLY = {
     "patch",
     "releases",
     "observations",
+    "proposals",
+    "proposal",
 }
 
 
@@ -82,6 +87,27 @@ def parse_learn(line: str) -> argparse.Namespace:
             operation=first,
             here=here,
             category=options[0] if options else None,
+        )
+    if first == "proposals":
+        if value not in {"", "all"}:
+            raise ValueError("用法 /learn proposals [all]")
+        return argparse.Namespace(
+            action="learn", operation=first, include_waiting=value == "all"
+        )
+    if first == "proposal":
+        if not re.fullmatch(r"[a-f0-9]{16}", value):
+            raise ValueError(
+                "用法 /learn proposal 标识，请从 /learn proposals all 复制"
+            )
+        return argparse.Namespace(action="learn", operation=first, key=value)
+    if first == "mark":
+        match = re.fullmatch(
+            r"(last|[1-9][0-9]{0,8})\s+(verified|priority|clear)", value
+        )
+        if not match:
+            raise ValueError("用法 /learn mark 轮次编号或 last verified|priority|clear")
+        return argparse.Namespace(
+            action="learn", operation=first, turn=match[1], mark=match[2]
         )
     if first == "feedback":
         match = re.fullmatch(
@@ -215,8 +241,16 @@ async def execute(
                             category=args.category,
                         )
                     )
-                case "feedback":
-                    load_policy().require_learning()
+                case "proposals":
+                    return proposals.proposal_list(
+                        registry, include_waiting=args.include_waiting
+                    )
+                case "proposal":
+                    return proposals.show_proposal(registry, args.key)
+                case "feedback" | "mark":
+                    policy = load_policy()
+                    if operation == "feedback":
+                        policy.require_learning()
                     # Use the same project/session numbering as /learn turns.
                     order = "DESC" if args.turn == "last" else "ASC"
                     offset = 0 if args.turn == "last" else int(args.turn) - 1
@@ -227,6 +261,10 @@ async def execute(
                     ).fetchone()
                     if not row or not row[0]:
                         raise ValueError("当前会话未找到指定轮次")
+                    if operation == "mark":
+                        return admission.mark(
+                            registry, session_id, row[0], args.mark, policy=policy
+                        )
                     usage = SkillUsageStore(registry.db, Path(registry.workspace))
                     item = usage.set_feedback(
                         row[0], None if args.rating == "clear" else args.rating
