@@ -782,6 +782,19 @@ LEPUS_SKILL_OBSERVATION_CALLS=0
 
 空闲检查默认关闭。可在 `.env` 中设置 `LEPUS_SKILL_IDLE_CHECK=true`，再启动交互式 CLI 或 TUI。已有资料库且技能和学习均开启时，每次等待输入满 60 秒最多检查一页。后续空闲时从上页继续，整轮结束后至少间隔 24 小时。单次问答和管道输入不安排检查。空闲检查只记录结果，不会审批、合并、归档或自动发布。详见[维护审计约定](docs/skills-plan.md#s52-维护审计约定)。
 
+## 查看记忆和技能待审项
+
+在 CLI 或 TUI 输入 `/learn inbox`，按会话和轮次查看当前项目的待审项。每类最多列 10 项，每项显示最多 3 条来源。这个只读列表不显示原话，不发起模型请求，也不提供批量批准。
+
+| 待审项 | 查看依据 | 审核结果 |
+| --- | --- | --- |
+| 记忆候选 | CLI 输入 `/review`，TUI 按 `Ctrl+R` | 在允许写入时批准才会写入 L0。拒绝后清除候选正文 |
+| 技能提案 | CLI 输入 `/learn review`，TUI 按 `Ctrl+P` | 采纳后可继续生成、评估候选。发布和启用另行处理 |
+
+关闭长期记忆读取会隐藏记忆候选。技能提案仅在技能可用且 `LEPUS_SKILL_LEARNING=review` 或 `auto` 时出现在这个列表。两个开关互不授权。原有的人工审核入口继续使用各自的权限规则。
+
+开启技能观察后，宿主先根据用户原话区分事实、偏好、流程、开发问题和偶发故障，再分别记录依据。即使技能记录失败，已识别的流程也不会转送给记忆提取。自动提取和纠正定位只向模型发送各自的固定提示与本轮用户原话。判断仍依赖有限的中英文表达，含糊或混合请求可能漏判。详见[共用学习约定](docs/skills-plan.md#s61-共用学习约定)。
+
 ## Skills 离线评测
 
 ```bash
@@ -831,7 +844,8 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
 - `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁，`releases.py` 核对发布授权并保留发布记录。
-- 隐式学习由 `observations.py` 记录轮次证据，`classification.py` 区分经验类型，`admission.py` 归并独立任务并管理人工标记，`proposals.py` 比对现有技能与草稿并给出建议。
+- `src/lepus_agent/learning/` 负责轮次结束后的分流、原话校验、受限分析请求和审核时的复核。`memory/candidates.py` 管记忆候选，`skills/observations.py` 记录技能证据，`skills/classification.py` 分类工具事件，`skills/admission.py` 归并独立任务，`skills/proposals.py` 生成提案。
+- `skills/checks.py` 检查本地技能，`skills/maintenance.py` 处理合并预览和归档，`skills/audit.py` 记录依据，`skills/idle.py` 在用户开启后安排空闲检查。
 - `src/lepus_agent/provider/base.py` 定义 `ModelProvider.complete(messages, *, tools=())` 和消息类型。它返回一条 `AssistantMessage`，包含文本和模型请求的工具调用。
 - `src/lepus_agent/provider/openai.py` 负责 OpenAI 协议转换和 SDK 客户端的生命周期。更换兼容服务只需调整配置。
 

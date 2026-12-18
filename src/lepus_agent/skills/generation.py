@@ -4,8 +4,8 @@ import json
 from dataclasses import asdict, dataclass, replace
 from time import time
 
+from lepus_agent.learning.sources import sensitive
 from lepus_agent.memory.store import write_transaction
-from lepus_agent.memory.summary import sensitive
 
 from .composition import compose_edits, new_document
 from .edits import Edit

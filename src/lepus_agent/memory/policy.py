@@ -19,6 +19,11 @@ class MemoryPolicy:
         if type(self.lifecycle) is not bool:
             raise ValueError("LEPUS_MEMORY_LIFECYCLE 应为 true 或 false")
 
+    def can_extract(self, permissions: Mapping[str, str]) -> bool:
+        return self.write == "review" and all(
+            permissions.get(name) != "deny" for name in ("memory", "memory_write")
+        )
+
     @classmethod
     def from_values(cls, values: Mapping[str, str | None]) -> MemoryPolicy:
         def switch(name: str, default: str) -> bool:

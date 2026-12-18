@@ -44,6 +44,7 @@ HELP = """ /new [名称]      开始新会话
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
  /learn          创建技能草稿、编辑规则和审核补丁
+ /learn inbox    查看本项目待审记忆和技能提案的来源
  /learn edit [--model] 目标 修改要求    仅生成指定规则的补丁
  /learn publish draft/编号 或 patch/编号    确认并发布停用版本
  /skills         查看已启用技能，输入 $名称 任务 点名使用

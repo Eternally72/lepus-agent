@@ -4,8 +4,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from lepus_agent.learning.sources import sensitive
 from lepus_agent.memory.lexical import normalize
-from lepus_agent.memory.summary import sensitive
 
 from .drafting import MAX_MATERIAL_BYTES, validate_draft
 from .loader import parse_skill

@@ -5,22 +5,16 @@ import re
 import sqlite3
 from dataclasses import asdict, dataclass, field
 
+from lepus_agent.learning.sources import sensitive
+
 from .history import SessionHistory
 
-_SENSITIVE = re.compile(
-    r"(?i)(?:api[_ -]?key|password|secret|token|密钥|密码|口令|令牌)\s*[:=：是]|"
-    r"-----BEGIN .*PRIVATE KEY|Bearer\s+\S+|sk-[a-zA-Z0-9_-]{12,}"
-)
 _DECISION = re.compile(
     r"决定|确定|采用|改用|选择|约定|确认|decided|agreed|chosen", re.IGNORECASE
 )
 _TODO = re.compile(
     r"待办|下一步|接下来|尚未|还需|TODO|pending|next step", re.IGNORECASE
 )
-
-
-def sensitive(text: str) -> bool:
-    return bool(_SENSITIVE.search(text))
 
 
 def _excerpt(text: str, limit: int = 100) -> str:

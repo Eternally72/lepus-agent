@@ -127,6 +127,8 @@ _V6 = (
     "ALTER TABLE memory_versions ADD COLUMN confirmed_at REAL",
 )
 
+_V25 = ("ALTER TABLE memory_candidates ADD COLUMN review_digest TEXT",)
+
 _MIGRATIONS = (
     _V1,
     _V2,
@@ -152,6 +154,7 @@ _MIGRATIONS = (
     SKILL_ROLLOUTS,
     SKILL_LIBRARY,
     SKILL_AUDIT,
+    _V25,
 )
 
 

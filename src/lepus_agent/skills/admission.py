@@ -5,9 +5,9 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from lepus_agent.learning.observation import classify_user, procedure_steps
 from lepus_agent.memory.store import write_transaction
 
-from .classification import classify_user, procedure_steps
 from .models import text_hash
 from .observations import SCOPED_EVIDENCE
 from .policy import SkillPolicy

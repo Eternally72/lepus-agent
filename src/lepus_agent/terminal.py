@@ -15,6 +15,7 @@ from lepus_agent.cli import ask, assess_from_model, draft_from_model, edit_from_
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
+from lepus_agent.learning.inbox import describe_inbox
 from lepus_agent.memory.candidates import Candidate, decide, pending
 from lepus_agent.memory.display import describe_due
 from lepus_agent.memory.domains import describe_domains, domains
@@ -250,6 +251,11 @@ class Conversation:
     ) -> str:
         if args.operation == "help":
             return learn_commands.HELP
+        if args.operation == "inbox":
+            with open_registry(self.home) as registry:
+                return describe_inbox(
+                    registry, self._memory_policy(), self.learning_policy()
+                )
 
         def configured() -> Settings:
             if self.settings is None:

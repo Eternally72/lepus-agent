@@ -108,6 +108,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         app = LepusApp(Conversation(None, {}))
         async with app.run_test() as pilot:
             for prompt, expected in (
+                ("/learn inbox", "暂无可见的待审项"),
                 ("/skills check", "已检查 1 项"),
                 ("/skills pin project/project-guide v1", "已固定"),
                 ("/skills unpin project/project-guide v1", "已启用"),
@@ -128,6 +129,9 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
 
     def test_offline_learn_strict_input_selection_and_management(self):
         os.environ.clear()
+        self.assertIn("暂无可见的待审项", self.cli("/learn inbox"))
+        self.assertIn("只读", self.cli(stdin="/learn inbox\n/exit\n"))
+        self.cli("/learn inbox approve", code=1)
         self.assertIn("--turns", self.cli("/learn"))
         self.assertIn("暂无", self.cli("/learn list"))
         note = Path("my steps.md")

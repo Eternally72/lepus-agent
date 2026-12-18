@@ -8,18 +8,16 @@ from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.core.loop import run_turn
 from lepus_agent.core.prompt import build_system_prompt
 from lepus_agent.events import RunEvent, RunEvents
-from lepus_agent.memory.candidates import extract_candidates
+from lepus_agent.learning.pipeline import after_turn
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.summary import summarize_prefix
 from lepus_agent.provider.base import Message, ModelProvider
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
-from lepus_agent.skills.monitoring import monitor_turn
-from lepus_agent.skills.observations import observe_turn
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
-from lepus_agent.tools import Permission, ToolPolicy, ToolRegistry, build_tools
+from lepus_agent.tools import ToolPolicy, ToolRegistry, build_tools
 from lepus_agent.tools.skills import requests_install, skill_install_tool
 
 logger = logging.getLogger(__name__)
@@ -59,6 +57,7 @@ async def run_agent(
 
         events = RunEvents(session_id, uuid4().hex, publish)
         events.emit("turn.started")
+        completed = False
         try:
             memory = MemoryEngine(
                 session.db, home, workspace, events.turn_id, memory_policy
@@ -112,6 +111,7 @@ async def run_agent(
                 if skill_policy.learning != "off" and skill_policy.activation != "off"
                 else (),
             )
+            completed = True
         except KeyboardInterrupt, asyncio.CancelledError:
             events.emit("turn.cancelled")
             raise
@@ -119,31 +119,17 @@ async def run_agent(
             events.emit("turn.failed", detail=type(exc).__name__)
             raise
         finally:
-            route = None
-            if skill_policy.observing:
-                route = await observe_turn(
-                    session.db,
-                    workspace,
-                    events,
-                    prompt,
-                    provider,
-                    skill_policy,
-                    budget,
-                )
-                monitor_turn(session.db, home, workspace, events, skill_policy)
-        # Only the user's statement can narrow the existing memory policy.
-        if (
-            route in {None, "memory"}
-            and memory_policy.write == "review"
-            and not (
-                policy
-                and any(
-                    policy.overrides.get(name) == Permission.DENY
-                    for name in ("memory", "memory_write")
-                )
-            )
-        ):
-            await extract_candidates(
-                memory.store, provider, events, budget.window - budget.output
+            await after_turn(
+                session.db,
+                home,
+                workspace,
+                events,
+                prompt,
+                provider,
+                completed=completed,
+                memory=memory_policy,
+                skills=skill_policy,
+                tools=policy,
+                budget=budget,
             )
         return result.answer

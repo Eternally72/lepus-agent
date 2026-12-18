@@ -8,8 +8,8 @@ from time import time
 
 from lepus_agent.config import Settings
 from lepus_agent.core.context import DEFAULT_BUDGET
+from lepus_agent.learning.sources import sensitive
 from lepus_agent.memory.store import write_transaction
-from lepus_agent.memory.summary import sensitive
 from lepus_agent.provider.base import ModelProvider, ProviderError
 
 from .commands import open_registry

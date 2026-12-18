@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
-from lepus_agent.memory.summary import sensitive
+from lepus_agent.learning.sources import sensitive
 from lepus_agent.provider.base import ModelProvider, ProviderTimeout, TextMessage
 
 from .frontmatter import validate_name

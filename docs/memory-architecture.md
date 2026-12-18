@@ -290,7 +290,7 @@ Neo4j 支持[本地解压运行](https://neo4j.com/docs/operations-manual/curren
 | `memory_edges` | 源和目标、关系、方向、权重、证据版本、有效区间。两端建索引，禁止重复和悬空关系 | 首版 |
 | `memory_fts`、`memory_aliases` | 关联版本 ID，索引可重建。历史查询可匹配旧版本，当前查询先过滤 | 首版 |
 | `session_summaries` | 会话 ID、覆盖轮次区间、当前目标、决策、待办、版本 | 会话压缩阶段 |
-| `memory_candidates` | 候选内容、证据范围、审批结果、去重指纹 | 自动提取阶段 |
+| `memory_candidates` | 候选内容、证据范围、审批结果、去重指纹和审核摘要 | 自动提取阶段、S61 |
 | `profile_reviews` | 范围、推断键值指纹、审核状态、确认所依据的两个版本 ID | V1.2 |
 | `memory_import_blocks` | 范围、已遗忘 ID 或规范化正文的指纹 | V1.3 |
 | `memory_embeddings` | 版本、模型、维度、内容指纹、向量状态 | 向量阶段 |
@@ -312,12 +312,15 @@ Neo4j 支持[本地解压运行](https://neo4j.com/docs/operations-manual/curren
 | 位置 | 责任 |
 | --- | --- |
 | [core/agent.py](../src/lepus_agent/core/agent.py) | 构建当前轮次的策略和范围，调用记忆引擎，提交成功轮次 |
+| [learning/](../src/lepus_agent/learning/) | 与 Skills 共用观察、原话核验、来源追踪与审核事务。记忆提取、候选字段和 L0 写入由 [memory/candidates.py](../src/lepus_agent/memory/candidates.py) 控制 |
 | [core/context.py](../src/lepus_agent/core/context.py) 与 [core/prompt.py](../src/lepus_agent/core/prompt.py) | 分开处理固定资料、历史、摘要和可选召回。保留现有预算机制 |
 | [memory/](../src/lepus_agent/memory/) | 延续 `history.py` 和 `notes.py`，按需增加引擎、存储、检索、图计算和整合模块 |
 | [tools/memory.py](../src/lepus_agent/tools/memory.py) | 保留原 `memory` 工具对手写文件的操作。增加结构化搜索、读取、保存、纠正和遗忘能力，统一走工具权限 |
 | [lepus_cli/](../src/lepus_agent/lepus_cli/) 与 [lepus_tui/](../src/lepus_agent/lepus_tui/) | 展示读写模式、证据和审批内容，提供按 ID 查源、查历史和纠正的交互入口 |
 
 当前 [history.py](../src/lepus_agent/memory/history.py) 里的 `SessionSummary` 提供列表标题和轮数。`SessionDigest` 管理压缩内容。摘要只覆盖已退出近期回放的完整轮次，不能和近期历史重复计入上下文。
+
+SQLite v25 起，新增的记忆候选在模型提取前后核对已提交的用户原话，并将项目、会话、轮次、原话、候选 ID 和字段绑定为审核摘要。批准前再次核验，候选变化时可以拒绝。旧候选保留原审批规则。通过 [`/learn inbox`](../README.md#查看记忆和技能待审项) 可对照两类来源，批准技能提案不会写入 L0。
 
 既有资料升级时保持两份 Markdown 原样，旧对话不自动批量提取。用户可主动选择历史轮次生成待确认候选。关闭新检索功能后保留原有 Markdown 读取和会话续聊能力。
 

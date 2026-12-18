@@ -7,9 +7,9 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from time import time
 
+from lepus_agent.learning.sources import sensitive
 from lepus_agent.memory.lexical import normalize, query_terms, terms
 from lepus_agent.memory.store import write_transaction
-from lepus_agent.memory.summary import sensitive
 from lepus_agent.workspace import open_workspace_file
 
 from .drafting import MAX_MATERIAL_BYTES, Material, local_draft, validate_draft

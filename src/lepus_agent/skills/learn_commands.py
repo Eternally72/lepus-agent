@@ -33,6 +33,7 @@ from .usage import SkillUsageStore
 HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能草稿
  /learn --file 路径      从项目内的 UTF-8 文本整理
  /learn turns           查看本会话最近 20 轮的编号
+ /learn inbox           按来源查看本项目待审记忆和技能提案
  /learn observations [here] [skill|memory|development|observe]   按分类查看，here 限本会话
  /learn proposals [all]  查看准入和复用建议，all 包含待积累、暂缓和已审项
  /learn proposal 标识     核对流程、规则位置与证据来源
@@ -78,6 +79,7 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
 
 READ_ONLY = {
     "help",
+    "inbox",
     "list",
     "show",
     "turns",
@@ -114,6 +116,10 @@ def parse_learn(line: str) -> argparse.Namespace:
             action="learn", operation=raw if raw in READ_ONLY else "help"
         )
     first, *rest = raw.split(maxsplit=1)
+    if first == "inbox":
+        if rest:
+            raise ValueError("请用 /learn inbox 查看，通过原审核命令分别处理")
+        return argparse.Namespace(action="learn", operation="inbox")
     value = rest[0] if rest else ""
     if first == "generate":
         selectors = value.split()
