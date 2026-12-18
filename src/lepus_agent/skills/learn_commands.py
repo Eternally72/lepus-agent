@@ -9,6 +9,7 @@ from pathlib import Path
 from lepus_agent.memory.history import open_session
 
 from . import learning, patches, releases
+from .classification import CATEGORIES
 from .commands import open_registry
 from .observations import SkillObservationStore, describe_observations
 from .policy import SkillPolicy
@@ -18,7 +19,7 @@ from .usage import SkillUsageStore
 HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能草稿
  /learn --file 路径      从项目内的 UTF-8 文本整理
  /learn turns           查看本会话最近 20 轮的编号
- /learn observations [here]   查看当前项目的观察记录，here 限本会话
+ /learn observations [here] [skill|memory|development|observe]   按分类查看，here 限本会话
  /learn feedback 轮次 helpful|unhelpful|clear   评价已加载的技能，可用 last
  /learn --turns 1,3-4   选取最多 8 轮，last 表示最近一轮
  /learn list            查看当前项目的技能草稿
@@ -68,9 +69,20 @@ def parse_learn(line: str) -> argparse.Namespace:
     first, *rest = raw.split(maxsplit=1)
     value = rest[0] if rest else ""
     if first == "observations":
-        if value not in {"", "here"}:
-            raise ValueError("用法 /learn observations [here]")
-        return argparse.Namespace(action="learn", operation=first, here=value == "here")
+        options = value.split()
+        here = options[:1] == ["here"]
+        if here:
+            options = options[1:]
+        if options and (len(options) != 1 or options[0] not in CATEGORIES):
+            raise ValueError(
+                "用法 /learn observations [here] [skill|memory|development|observe]"
+            )
+        return argparse.Namespace(
+            action="learn",
+            operation=first,
+            here=here,
+            category=options[0] if options else None,
+        )
     if first == "feedback":
         match = re.fullmatch(
             r"(last|[1-9][0-9]{0,8})\s+(helpful|unhelpful|clear)", value
@@ -198,7 +210,10 @@ async def execute(
                 case "observations":
                     store = SkillObservationStore(registry.db, Path(registry.workspace))
                     return describe_observations(
-                        store.list(session_id=session_id if args.here else None)
+                        store.list(
+                            session_id=session_id if args.here else None,
+                            category=args.category,
+                        )
                     )
                 case "feedback":
                     load_policy().require_learning()

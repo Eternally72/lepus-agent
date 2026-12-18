@@ -15,6 +15,7 @@ from lepus_agent.memory.store import write_transaction
 from lepus_agent.memory.summary import sensitive
 from lepus_agent.provider.base import Message, ModelProvider, TextMessage
 
+from .classification import CATEGORIES, REASONS, classify_turn, classify_user
 from .drafting import parse_fields
 from .management import plain
 from .models import text_hash
@@ -85,8 +86,8 @@ def _previous(db: sqlite3.Connection, workspace: str, session: str, event_id: in
 
 def _record(
     db: sqlite3.Connection, workspace: str, events: RunEvents, prompt: str
-) -> int | None:
-    """Index a terminal event once. Return only a newly observed user correction."""
+) -> tuple[int | None, str | None] | None:
+    """Index a terminal event once. Only a fresh correction can request analysis."""
     session, turn = events.session_id, events.turn_id
     terminal = db.execute(
         """SELECT id,kind,detail FROM run_events e WHERE session_id=? AND turn_id=?
@@ -170,9 +171,9 @@ def _record(
         )
     elif previous and signal != "retry":
         if signal == "correction":
-            return add("correction", "reported")
+            return add("correction", "reported"), signal
         add("verification", signal)
-    return None
+    return None, signal
 
 
 def _reserve(
@@ -254,25 +255,44 @@ async def observe_turn(
     provider: ModelProvider,
     policy: SkillPolicy,
     budget: ContextBudget,
-) -> None:
-    """Best-effort projection, strictly after the conversation transaction."""
+) -> str | None:
+    """Return only the user's route. Tool outcomes cannot route user memory."""
     if not policy.observing or db.in_transaction:
-        return
+        return None
+    route = None
     try:
         scope = str(workspace.resolve())
         with write_transaction(db):
-            entry = _record(db, scope, events, prompt)
-        if not entry or not policy.observation_calls or len(prompt.encode()) > 2048:
-            return
-        messages = budget.prepare(
-            TextMessage("system", _PROMPT), (), (TextMessage("user", prompt),), ()
-        )
-        if _reserve(db, scope, events.session_id, entry, policy.observation_calls):
-            await _locate(db, entry, prompt, provider, messages, events)
-    except ContextBudgetExceeded:
-        return
+            recorded = _record(db, scope, events, prompt)
+        if recorded is None:
+            return None
+        entry, signal = recorded
+        user = classify_user(prompt, correction=signal == "correction")
+        route = user.route
+        if (
+            entry
+            and route in {None, "skill"}
+            and policy.observation_calls
+            and len(prompt.encode()) <= 2048
+        ):
+            try:
+                messages = budget.prepare(
+                    TextMessage("system", _PROMPT),
+                    (),
+                    (TextMessage("user", prompt),),
+                    (),
+                )
+            except ContextBudgetExceeded:
+                pass
+            else:
+                if _reserve(
+                    db, scope, events.session_id, entry, policy.observation_calls
+                ):
+                    await _locate(db, entry, prompt, provider, messages, events)
+        classify_turn(db, events.turn_id, signal=signal, user=user, prompt=prompt)
     except Exception as exc:  # noqa: BLE001 - never retry the main turn
         logger.warning("技能观察记录失败（%s）", type(exc).__name__)
+    return route
 
 
 @dataclass(frozen=True)
@@ -289,6 +309,9 @@ class SkillObservation:
     analysis: str
     quote_start: int | None
     quote_end: int | None
+    category: str = "observe"
+    reason: str = "unclassified"
+    procedure_hash: str | None = None
 
 
 # Read S05 ratings live. Changing or clearing a rating must never leave behind
@@ -306,17 +329,25 @@ _QUERY = """WITH scope AS (
 ), evidence AS (
     SELECT o.turn_id,o.target_turn_id,o.source,o.outcome,
            CASE WHEN o.source='tool' AND o.outcome!='unknown_tool' THEN e.tool_name END AS tool_name,
-           o.analysis,o.quote_start,o.quote_end,e.timestamp,e.id
+           o.analysis,o.quote_start,o.quote_end,e.timestamp,e.id,
+           coalesce(c.category,'observe') AS category,coalesce(c.reason,'unclassified') AS reason,c.procedure_hash
     FROM scope t JOIN skill_observations o USING(turn_id)
     JOIN run_events e ON e.id=o.event_id
+    LEFT JOIN skill_classifications c ON c.observation_id=o.id
     UNION ALL
-    SELECT turn_id,turn_id,'feedback',feedback,NULL,'local',NULL,NULL,feedback_at,NULL
+    SELECT t.turn_id,t.turn_id,'statement','declared',NULL,'local',NULL,NULL,e.timestamp,e.id,
+           c.category,c.reason,c.procedure_hash
+    FROM scope t JOIN skill_classifications c ON c.statement_turn_id=t.turn_id
+    JOIN run_events e ON e.id=t.event_id
+    UNION ALL
+    SELECT turn_id,turn_id,'feedback',feedback,NULL,'local',NULL,NULL,feedback_at,NULL,'observe','result',NULL
     FROM ratings WHERE rn=1
 )
 SELECT t.session_id,t.task_id,t.turn_id,target.turn_id,target.skill_id,target.skill_version,
-       o.source,o.outcome,o.tool_name,o.analysis,o.quote_start,o.quote_end
+       o.source,o.outcome,o.tool_name,o.analysis,o.quote_start,o.quote_end,o.category,o.reason,o.procedure_hash
 FROM evidence o JOIN scope t USING(turn_id)
 JOIN scope target ON target.turn_id=o.target_turn_id AND target.task_id=t.task_id
+WHERE :category IS NULL OR o.category=:category
 ORDER BY o.timestamp DESC,t.event_id DESC,o.id DESC LIMIT :limit"""
 
 
@@ -326,12 +357,24 @@ class SkillObservationStore:
         self.workspace = str(workspace.resolve())
 
     def list(
-        self, *, session_id: str | None = None, limit: int = 20
+        self,
+        *,
+        session_id: str | None = None,
+        category: str | None = None,
+        limit: int = 20,
     ) -> list[SkillObservation]:
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("查询数量须在 1～200 之间")
+        if category is not None and category not in CATEGORIES:
+            raise ValueError("未知观察分类")
         rows = self.db.execute(
-            _QUERY, {"workspace": self.workspace, "session": session_id, "limit": limit}
+            _QUERY,
+            {
+                "workspace": self.workspace,
+                "session": session_id,
+                "category": category,
+                "limit": limit,
+            },
         )
         return [SkillObservation(*row) for row in rows]
 
@@ -345,6 +388,8 @@ def describe_observations(items: list[SkillObservation]) -> str:
             else "未加载技能"
         )
         match item.source:
+            case "statement":
+                signal = "用户陈述"
             case "correction":
                 signal = f"用户纠正 · {item.analysis}"
             case "verification":
@@ -365,7 +410,9 @@ def describe_observations(items: list[SkillObservation]) -> str:
         if item.turn_id != item.target_turn_id:
             turn += f" → {item.target_turn_id[:10]}"
         session = plain(item.session_id.replace("\n", r"\n"))
+        label = CATEGORIES[item.category]
+        reason = REASONS.get(item.reason, REASONS["unclassified"])
         lines.append(
-            f"{session} · 任务 {item.task_id[:10]} · 轮次 {turn} · {skill} · {signal}"
+            f"{session} · 任务 {item.task_id[:10]} · 轮次 {turn} · {skill} · {signal}\n  {label} · {reason}"
         )
     return "\n".join(lines) or "当前范围暂无技能观察记录"

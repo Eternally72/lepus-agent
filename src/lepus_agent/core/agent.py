@@ -109,8 +109,9 @@ async def run_agent(
             events.emit("turn.failed", detail=type(exc).__name__)
             raise
         finally:
+            route = None
             if skill_policy.observing:
-                await observe_turn(
+                route = await observe_turn(
                     session.db,
                     workspace,
                     events,
@@ -119,11 +120,16 @@ async def run_agent(
                     skill_policy,
                     budget,
                 )
-        if memory_policy.write == "review" and not (
-            policy
-            and any(
-                policy.overrides.get(name) == Permission.DENY
-                for name in ("memory", "memory_write")
+        # Only the user's statement can narrow the existing memory policy.
+        if (
+            route in {None, "memory"}
+            and memory_policy.write == "review"
+            and not (
+                policy
+                and any(
+                    policy.overrides.get(name) == Permission.DENY
+                    for name in ("memory", "memory_write")
+                )
             )
         ):
             await extract_candidates(

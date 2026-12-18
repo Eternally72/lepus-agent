@@ -201,3 +201,19 @@ SKILL_OBSERVATIONS = (
     "CREATE INDEX skill_observations_by_turn ON skill_observations(turn_id)",
     "CREATE INDEX skill_observations_by_target ON skill_observations(target_turn_id)",
 )
+
+SKILL_CLASSIFICATIONS = (
+    # A classification points at either S31 evidence or an explicit user
+    # statement in an observed turn. Neither can be published as an S21 draft.
+    """CREATE TABLE skill_classifications (
+        observation_id INTEGER UNIQUE REFERENCES skill_observations(id),
+        statement_turn_id TEXT UNIQUE REFERENCES skill_observed_turns(turn_id),
+        statement_key TEXT UNIQUE,
+        category TEXT NOT NULL CHECK(category IN ('memory','skill','development','observe')),
+        reason TEXT NOT NULL, procedure_hash TEXT,
+        CHECK((observation_id IS NULL) != (statement_turn_id IS NULL)),
+        CHECK((statement_turn_id IS NULL) = (statement_key IS NULL)),
+        CHECK((category='skill') = (procedure_hash IS NOT NULL))
+    )""",
+    "CREATE INDEX skill_procedures ON skill_classifications(procedure_hash) WHERE category='skill'",
+)

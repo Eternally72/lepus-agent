@@ -198,15 +198,51 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("暂无", self.cli("/learn list"))
         self.connect.assert_not_called()
 
+    def test_classification_filters_are_local_and_cannot_publish_a_workflow(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        session = ("--session", "demo")
+        self.cli(*session, "每次整理清单时先分组，再核对数量")
+        self.cli(*session, "我偏好中文")
+        self.cli(*session, "请检查工具的重试策略")
+        self.cli(*session, "刚才偶发超时")
+        self.connect.reset_mock()
+        os.environ.clear()
+        labels = {
+            "skill": "技能候选",
+            "memory": "记忆线索",
+            "development": "开发建议",
+            "observe": "保留观察",
+        }
+        for category, label in labels.items():
+            result = self.cli(*session, f"/learn observations here {category}")
+            self.assertIn(label, result)
+            self.assertFalse(
+                any(other in result for other in labels.values() if other != label)
+            )
+        self.assertIn("技能候选", self.cli(stdin="/learn observations skill\n/exit\n"))
+        self.assertIn("暂无", self.cli("/learn observations here skill"))
+        for invalid in ("here draft", "skill memory", "here here", "here skill extra"):
+            self.cli(*session, f"/learn observations {invalid}", code=1)
+        self.cli("/learn publish draft/1", code=1)
+        self.assertIn("暂无", self.cli("/learn list"))
+        self.assertIn("暂无", self.cli("/skills list"))
+        self.connect.assert_not_called()
+
     async def test_tui_observation_is_local_and_renders_no_private_material(self):
         self.install()
         os.environ.update(
             LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
         )
         chat = Conversation("demo", {})
-        for prompt in (PROMPT, "验证通过，核对了行号"):
+        for prompt in (
+            PROMPT,
+            "验证通过，核对了行号",
+            "每次读文档先说明用途，再引用行号",
+        ):
             await chat.send(prompt, AsyncMock(), lambda event: None)
-        self.assertEqual(self.complete.await_count, 2)
+        self.assertEqual(self.complete.await_count, 3)
         self.connect.reset_mock()
         app = LepusApp(chat)
         async with app.run_test(size=(62, 19)) as pilot:
@@ -215,6 +251,14 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(app.screen, SkillDetails)
             self.assertIn("用户报告验证通过", app.screen.text)
             self.assertIn("v1", app.screen.text)
+            self.assertNotIn("行号", app.screen.text)
+            await pilot.press("escape")
+            await pilot.pause()
+            app.editor.load_text("/learn observations here skill")
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, SkillDetails)
+            self.assertIn("技能候选", app.screen.text)
+            self.assertNotIn("验证通过", app.screen.text)
             self.assertNotIn("行号", app.screen.text)
         self.connect.assert_not_called()
 
