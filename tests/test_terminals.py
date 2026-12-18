@@ -8,7 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
+from rich.cells import cell_len
+
 from lepus_agent.application.runtime import open_session
+from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import main
 from lepus_agent.lepus_tui.app import LepusApp
 from lepus_agent.lepus_tui.dialogs import Approval, MemoryPanel, Sessions, ToolDetails
@@ -40,6 +43,43 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         connect = self.enterContext(patch("lepus_agent.cli.openai_provider"))
         self.complete = AsyncMock()
         connect.return_value.__aenter__.return_value.complete = self.complete
+
+    def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
+        for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):
+            stdin = io.StringIO("/exit\n")
+            with (
+                self.subTest(interactive=interactive, term=term),
+                patch.dict(os.environ, TERM=term, COLUMNS="80", LINES="24"),
+                patch("sys.argv", ["lepus"]),
+                patch("sys.stdin", stdin),
+                patch.object(stdin, "isatty", return_value=interactive),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+                patch.object(out, "isatty", return_value=True),
+                patch.object(err, "isatty", return_value=True),
+            ):
+                self.assertEqual(main(), 0)
+                self.assertNotIn("PERSONAL AI AGENT", out.getvalue())
+                self.assertEqual("PERSONAL AI AGENT" in err.getvalue(), interactive)
+                self.assertEqual("█" in err.getvalue(), interactive and term == "xterm")
+
+    def test_terminal_logo_fits_long_project_names_and_small_windows(self):
+        for width, height in ((80, 24), (40, 8), (32, 8), (7, 1), (0, 0)):
+            logo = terminal_logo(width, height, caption="[demo] 天兔座" * 12)
+            lines = logo.plain.splitlines()
+            self.assertLessEqual(len(lines), height)
+            self.assertTrue(all(cell_len(line) <= width for line in lines))
+        self.assertTrue(terminal_logo(80, 24, ascii_only=True).plain.isascii())
+
+    async def test_empty_session_resizes_the_welcome_mark(self):
+        app = LepusApp(Conversation("empty", {}))
+        async with app.run_test(size=(88, 24)) as pilot:
+            welcome = app.query_one("#welcome")
+            for width, height, rows in ((88, 24, 12), (50, 19, 8), (34, 16, 2)):
+                await pilot.resize_terminal(width, height)
+                await pilot.pause()
+                self.assertEqual(len(welcome.content.plain.splitlines()), rows)
+                self.assertIn(Path.cwd().name, welcome.content.plain)
 
     def test_scripted_cli_switches_sessions_and_resumes_history(self):
         self.complete.side_effect = [
@@ -110,6 +150,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.chat.history[0], ("user", "a\nb"))
             self.assertIs(app.focused, app.editor)
             self.assertEqual(len(app.query(".assistant")), 1)
+            self.assertFalse(app.query("#welcome"))
 
     async def test_tui_review_can_approve_reject_and_open_topics(self):
         entries = [

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from rich.console import Console
 
+from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import ask
 from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
@@ -243,7 +244,14 @@ def _interactive(chat: Conversation, trace: bool) -> int:
 
             readline.set_auto_history(True)
     console = Console(highlight=False)
-    print(f"Lepus  ·  {chat.model}  ·  /help 查看命令", file=sys.stderr)
+    prefix = "Lepus  ·  "
+    if tty and console.is_terminal and sys.stderr.isatty():
+        banner = Console(stderr=True, highlight=False)
+        if banner.width >= 40 and banner.height >= 14:
+            ascii_only = banner.is_dumb_terminal or banner.encoding != "utf-8"
+            banner.print(terminal_logo(banner.width, 8, ascii_only=ascii_only))
+            prefix = ""
+    print(f"{prefix}{chat.model}  ·  /help 查看命令", file=sys.stderr)
     print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     if chat.configuration_error:
         print(chat.configuration_error, file=sys.stderr)

@@ -11,6 +11,7 @@ from textual.widgets import Button, Footer, Static, TextArea
 from textual.worker import Worker, WorkerState
 
 from lepus_agent.application.runtime import open_registry
+from lepus_agent.branding import terminal_logo
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import READ_ONLY, execute, parse_slash
@@ -42,11 +43,10 @@ from .dialogs import (
     ToolDetails,
 )
 
-LOGO = r"""
- (\_/)    █    █▀▀  █▀█  █ █  █▀▀
- (•.•)    █    █▀▀  █▀▀  █ █  ▀▀█
- /   \    ▀▀▀  ▀▀▀  ▀    ▀▀▀  ▀▀▀
-"""
+
+class Welcome(Static):
+    def on_resize(self, event: events.Resize) -> None:
+        self.update(terminal_logo(*event.size, caption=Path.cwd().name), layout=False)
 
 
 class Composer(TextArea):
@@ -98,7 +98,7 @@ class LepusApp(App[None]):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="top"):
-            yield Static("LEPUS", id="brand")
+            yield Static("✦ LEPUS", id="brand")
             yield self.session_label
             yield self.review_label
             yield self.model_label
@@ -149,11 +149,7 @@ class LepusApp(App[None]):
             for role, content in self.chat.history:
                 await self._append(role, content)
         else:
-            await self.transcript.mount(
-                Static(
-                    f"{LOGO}\n{Path.cwd().name.center(34)}", id="welcome", markup=False
-                )
-            )
+            await self.transcript.mount(Welcome(id="welcome"))
         self.editor.load_text("")
         self._idle()
 
