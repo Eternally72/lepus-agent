@@ -24,6 +24,8 @@
 
 以下记录描述修复前的基线 `1e20420`。当时建议先修复三处状态不一致，再扩大自动学习和自动执行范围。它们分别影响已经撤销的授权、已经提交的回答和已经遗忘的记忆。现有 Agent Loop、Provider 接口和本地 SQLite 可以保留。
 
+下文引用的行号以该基线为准。重构后部分文件已经拆分，可用 `git show 1e20420:src/lepus_agent/memory/history.py` 查阅原文件。当前模块位置见[开发指南](development.md#代码入口)。
+
 | 优先级 | 场景 | 可观察结果 |
 | --- | --- | --- |
 | P1 | 审批期间停用再启用技能 | 旧轮次仍然执行已获批的工具 |
@@ -47,7 +49,7 @@ P1 表示建议下一批优先修复。P2 影响自动化的可控性或正常�
 | 停用 | 抛出 `SkillRevoked`，没有 `tool.started` |
 | 停用、重新启用 v1 | `tool.started → tool.succeeded → turn.completed` |
 
-[工具调度器](../src/lepus_agent/tools/executor.py#L48)在等待结束后确实复核了技能。[复核逻辑](../src/lepus_agent/skills/engine.py#L46)只看当前启用状态和可用性，丢失了中间的撤销动作。这与[停用语义](../README.md#L482)冲突。本例的工具本身获得了用户同意，未观察到绕过工具审批。
+[工具调度器](../src/lepus_agent/tools/executor.py#L48)在等待结束后确实复核了技能。[复核逻辑](../src/lepus_agent/skills/engine.py#L46)只看当前启用状态和可用性，丢失了中间的撤销动作。这与[停用语义](skills.md#在对话中点名使用技能)冲突。本例的工具本身获得了用户同意，未观察到绕过工具审批。
 
 **建议** 在选择技能时绑定本次授权。可以复用[启停事件](../src/lepus_agent/skills/schema.py#L56)，补充区分用户主动撤销与正常版本替换的原因。模型返回、审批返回和执行下一项工具前核对本轮授权是否已被撤销。保留[正常升级时固定当前轮次快照](../tests/test_skill_execution.py#L170)的行为。验收应覆盖停用再启用、归档再恢复、紧急暂停以及正常发布新版本。
 
