@@ -13,7 +13,7 @@ from lepus_agent.tools import Tool, ToolPolicy
 from .frontmatter import SkillFormatError, validate_name
 from .policy import SkillPolicy, check_requirements
 from .retrieval import VISIBLE_LIMIT, search_skills
-from .store import SkillRegistry
+from .store import SkillInfo, SkillRegistry
 from .versions import SkillVersion
 
 logger = logging.getLogger(__name__)
@@ -129,6 +129,33 @@ class SkillChoices:
             )
 
 
+_NO_AUTO = re.compile(
+    r"什么是|是什么|什么意思|(?:不(?:要|再)?|别|禁止|无需)(?:使用|启用|调用|加载|用)|"
+    r"(?:跳过|禁用|停用|关闭)(?:全部|所有)?技能|"
+    r"\b(?:what (?:is|are)|define|(?:do not|don['’]t|never) (?:use|load|run|invoke))\b"
+)
+_MENTION = re.compile(
+    r"(?:跳过|禁用|停用|卸载|关闭|启用|解释|介绍|翻译|查看|删除|更新)(?:一下)?(?:技能)?\s*$|"
+    r"\b(?:skip|disable|enable|uninstall|explain|describe|translate|remove|update)"
+    r"\s+(?:the\s+)?(?:(?:name|word|skill)\s+)?(?:of\s+)?$"
+)
+
+
+def _mention_only(query: str, item: SkillInfo) -> bool:
+    """Distinguish acting on a skill's name from using it to act on a document."""
+    for label in (item.ref, item.name, *item.aliases, *item.local_aliases):
+        before, found, after = query.partition(normalize(label))
+        if not found:
+            continue
+        if _MENTION.search(before.rstrip("\"'「『“‘`$")):
+            return True
+        if re.match(
+            r"(?:这个|这一|的)?(?:名字|名称|单词|这个词)", after.lstrip(" \"'」』”’`")
+        ):
+            return True
+    return False
+
+
 def suggest(
     prompt: str,
     registry: SkillRegistry,
@@ -142,15 +169,15 @@ def suggest(
     def skip(reason: str) -> None:
         events.emit("skill.skipped", step=1, skill_trigger="auto", detail=reason)
 
-    if len(prompt) > 4000 or re.search(
-        r"什么是|是什么|什么意思|不要使用|不用技能|(?:^|\s)(what (?:is|are)|define|do not use|don't use)\b",
-        normalize(prompt),
-    ):
+    query = normalize(prompt[:4000])
+    if len(prompt) > 4000 or _NO_AUTO.search(query):
         return skip("query_filtered")
     try:
         matches = search_skills(registry, prompt)
         eligible = []
         for hit in matches:
+            if hit.reason != "lexical" and _mention_only(query, hit.item):
+                continue
             try:
                 snapshot = registry.resolve(hit.item.id)
                 if snapshot.version != hit.item.version:

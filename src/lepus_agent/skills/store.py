@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import time
@@ -28,7 +29,7 @@ _OWNERS = {
     "learned": "agent",
 }
 _INFO = """SELECT s.id,s.workspace,s.name,s.origin,s.owner,s.version,s.status,s.enabled,
-    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases,{flags},{revocations}
+    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases,{flags},{revocations}{extra}
     FROM skills s JOIN skill_versions v ON v.skill_id=s.id AND v.version=s.version
     WHERE s.workspace IN ('',?)"""
 
@@ -94,29 +95,54 @@ class SkillRegistry:
         self.project_dir = self._dirs["project"].path
         self.global_dir = self._dirs["global"].path
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        self._info = _INFO.format(
-            flags="s.pinned,s.importance,s.archived" if version >= 23 else "0,NULL,0",
-            revocations="s.revocations" if version >= 26 else "0",
+        columns = {
+            "flags": "s.pinned,s.importance,s.archived"
+            if version >= 23
+            else "0,NULL,0",
+            "revocations": "s.revocations" if version >= 26 else "0",
+        }
+        self._info = _INFO.format(**columns, extra="")
+        self._versions = _INFO.format(
+            **columns,
+            extra=",v.parent_version,v.author,v.reason,v.created_at,v.source,v.content_hash,v.rule_map",
         )
         recover(self)
 
     def _entries(self, where: str, *args) -> list[SkillInfo]:
         rows = self.db.execute(self._info + where, (self.workspace, *args))
-        return [
-            SkillInfo(
-                *row[:7],
-                bool(row[7]),
-                *row[8:10],
-                tuple(json.loads(row[10])),
-                tuple(json.loads(row[11])),
-                tuple(json.loads(row[12])),
-                bool(row[13]),
-                row[14],
-                bool(row[15]),
-                row[16],
-            )
-            for row in rows
-        ]
+        return [self._item(row) for row in rows]
+
+    @staticmethod
+    def _item(row: tuple) -> SkillInfo:
+        return SkillInfo(
+            *row[:7],
+            bool(row[7]),
+            *row[8:10],
+            tuple(json.loads(row[10])),
+            tuple(json.loads(row[11])),
+            tuple(json.loads(row[12])),
+            bool(row[13]),
+            row[14],
+            bool(row[15]),
+            row[16],
+        )
+
+    def review_snapshots(
+        self, relevant: Callable[[int, str], bool]
+    ) -> Iterator[tuple[SkillInfo, SkillVersion]]:
+        """Read the current library in one query, including disabled reuse leads."""
+        rows = self.db.execute(
+            self._versions + " ORDER BY s.name,s.workspace", (self.workspace,)
+        )
+        for row in rows:
+            if row[15] or (row[6] == "invalid" and self.withdrawn(skill_id=row[0])):
+                continue
+            source = row[-3]
+            if text_hash(source) != row[8]:
+                raise ValueError("技能快照校验失败")
+            if relevant(row[0], source):
+                item = self._item(row)
+                yield item, self._decode_snapshot(item, item.version, row[-7:])
 
     def list(self, *, include_disabled: bool = False) -> list[SkillInfo]:
         where = "" if include_disabled else " AND s.enabled=1"
@@ -170,6 +196,10 @@ class SkillRegistry:
         ).fetchone()
         if row is None:
             raise ValueError("技能快照缺失")
+        return self._decode_snapshot(item, version, row)
+
+    @staticmethod
+    def _decode_snapshot(item: SkillInfo, version: int, row: tuple) -> SkillVersion:
         if not row[4]:
             raise ValueError("来源记忆已遗忘，不能查看或恢复该版本")
         doc = parse_skill(row[4], directory_name=item.name)

@@ -52,9 +52,22 @@ def decide(
     if decision == "accept" and not policy.observing:
         raise ValueError("采纳提案请先开启技能观察 LEPUS_SKILL_LEARNING=review")
 
+    # Expensive classification and Markdown parsing happen without the
+    # writer lock. Reject any intervening commit from another connection.
+    def generation() -> tuple[int, int]:
+        version = registry.db.execute("PRAGMA data_version").fetchone()[0]
+        return version, registry.db.total_changes
+
+    before = generation()
+    items = proposals(registry, pending_only=True)
+
     def live():
-        for proposal in proposals(registry, pending_only=True):
+        if generation() != before:
+            raise ValueError("审核期间资料已变化，请重新查看 /learn review")
+        for proposal in items:
             snapshot = proposal.snapshot(registry)
+            if snapshot[:20] == code and proposal.ref:
+                registry._check_file(registry.get(proposal.ref))
             yield snapshot[:20], (proposal, snapshot)
 
     with review_one(

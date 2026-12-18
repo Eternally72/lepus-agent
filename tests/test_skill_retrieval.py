@@ -249,6 +249,26 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("PAPER-BODY", self.messages()[0].content)
                 self.assertEqual(self.complete.await_args.kwargs["tools"], base)
 
+    async def test_manage_translate_or_decline_the_named_skill_never_loads_it(self):
+        self.add("project-guide", aliases=["启动指南"], body="GUIDE-BODY")
+        for prompt in (
+            "别用 project-guide，直接解释 README",
+            "先禁用 project-guide，回答普通问题",
+            "请把 project-guide 这个名字翻译成中文",
+            "Skip project-guide and say hello.",
+            "请解释一下「启动指南」这个技能",
+            "不要调用启动指南",
+            "Translate the name project-guide into French",
+            "Don’t use project-guide",
+        ):
+            with self.subTest(prompt=prompt):
+                await self.turn(prompt)
+                self.assertNotIn("GUIDE-BODY", self.messages()[0].content)
+                self.assertIsNone(self.selector())
+        for prompt in ("用 project-guide 翻译 README", "使用启动指南解释启动流程"):
+            await self.turn(prompt)
+            self.assertIn("GUIDE-BODY", self.messages()[0].content)
+
     async def test_conflict_resolved_then_actual_file_read_in_three_steps(self):
         self.pair()
         self.complete.side_effect = [

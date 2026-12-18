@@ -233,6 +233,51 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(app.chat.history, [("user", "b"), ("assistant", "ok")])
 
+    async def test_next_turn_and_offline_reviews_honor_tightened_dotenv_policy(self):
+        env = Path(".env")
+        env.write_text("LEPUS_MEMORY_WRITE=review\nLEPUS_SKILL_LEARNING=review\n")
+        chat = Conversation("live", {})
+        self.complete.side_effect = [
+            AssistantMessage("收到"),
+            AssistantMessage('{"candidates":[]}'),
+            AssistantMessage("继续"),
+        ]
+        await chat.send("项目采用 uv", AsyncMock(), lambda event: None)
+        self.assertEqual(self.complete.await_count, 2)
+        env.write_text(
+            "LEPUS_MEMORY_READ=off\nLEPUS_MEMORY_WRITE=off\nLEPUS_SKILL_LEARNING=off\nLEPUS_SKILL_ACTIVATION=off\n"
+        )
+        with self.assertRaisesRegex(ValueError, "已关闭"):
+            chat.candidates()
+        self.assertEqual(chat.skill_mode, "off")
+        await chat.send("项目采用 Python", AsyncMock(), lambda event: None)
+        self.assertEqual(self.complete.await_count, 3)
+        self.assertEqual(chat.settings.skills.learning, "off")
+        self.assertIn("off/off", chat.memory_status)
+        self.assertEqual(len(chat.history), 4)
+
+    async def test_invalid_live_config_cannot_fall_back_or_redirect_the_profile(self):
+        chat = Conversation("live", {}, {"LEPUS_MEMORY_WRITE": "off"}, "explicit")
+        os.environ["LEPUS_MEMORY_WRITE"] = "review"
+        os.environ["LEPUS_SKILL_ACTIVATION"] = "auto"
+        os.environ["LEPUS_API_KEY"] = ""
+        with self.assertRaisesRegex(ValueError, "LEPUS_API_KEY"):
+            await chat.send("a", AsyncMock(), lambda event: None)
+        os.environ["LEPUS_API_KEY"] = "restored"
+        os.environ["LEPUS_HOME"] = "other"
+        with self.assertRaisesRegex(ValueError, "资料目录"):
+            await chat.send("b", AsyncMock(), lambda event: None)
+        self.assertEqual(chat.home, self.home)
+        self.complete.assert_not_awaited()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        os.environ["LEPUS_MODEL"] = "updated"
+        self.complete.return_value = AssistantMessage("ok")
+        await chat.send("c", AsyncMock(), lambda event: None)
+        self.assertEqual(chat.model, "updated")
+        self.assertEqual(chat.settings.memory.write, "off")
+        self.assertEqual(chat.skill_mode, "explicit")
+        self.complete.assert_awaited_once()
+
     async def test_escape_after_commit_only_stops_learning(self):
         waiting = asyncio.Event()
 

@@ -11,7 +11,6 @@ from lepus_agent.memory.lexical import normalize
 
 from .admission import Procedure, procedures
 from .edits import check_text, rule_parts
-from .learning import read_draft
 from .loader import parse_skill
 from .management import plain
 from .models import SkillDocument, text_hash
@@ -125,15 +124,21 @@ def step_bodies(doc: SkillDocument) -> tuple[str, ...]:
     return tuple(bodies)
 
 
-def _library(registry: SkillRegistry) -> list[_Document]:
+def _library(registry: SkillRegistry, groups: list[Procedure]) -> list[_Document]:
     """Compare verified snapshots, including disabled skills and unpublished drafts."""
+    originals = {g.skill_id for g in groups if g.skill_id is not None}
+    steps_needed = {step for g in groups for step in g.steps}
+
+    def relevant(skill_id: int, source: str) -> bool:
+        # Non-targets can only match by containing at least one verbatim
+        # normalized step. Keep all possible matches for the exact parser.
+        if skill_id in originals:
+            return True
+        text = " ".join(normalize(source).split())
+        return any(step in text for step in steps_needed)
+
     docs = []
-    for item in registry.list(include_disabled=True):
-        if item.archived:
-            continue
-        if item.status == "invalid" and registry.withdrawn(skill_id=item.id):
-            continue
-        snap = registry.snapshot(item.id, version=item.version)
+    for item, snap in registry.review_snapshots(relevant):
         rules = tuple(rule for rule in snap.rules if rule.kind == "step")
         # A damaged rule map cannot identify a safe edit, even when the
         # immutable document still matches the procedure for reuse.
@@ -145,13 +150,16 @@ def _library(registry: SkillRegistry) -> list[_Document]:
         ):
             rules = ()
         docs.append(_Document(item.ref, item, step_bodies(snap.document), rules))
-    for (draft_id,) in registry.db.execute(
-        """SELECT id FROM skill_candidates c WHERE workspace=? AND NOT EXISTS
+    for draft_id, name, source, digest in registry.db.execute(
+        """SELECT id,name,source,content_hash FROM skill_candidates c WHERE workspace=? AND NOT EXISTS
         (SELECT 1 FROM skill_releases r WHERE r.draft_id=c.id) AND NOT EXISTS
         (SELECT 1 FROM skill_withdrawals w WHERE w.draft_id=c.id) ORDER BY id""",
         (registry.workspace,),
     ):
-        name, _, _, source = read_draft(registry, draft_id)
+        if text_hash(source) != digest:
+            raise ValueError("草稿校验失败")
+        if not relevant(0, source):
+            continue
         doc = parse_skill(source, directory_name=name)
         docs.append(_Document(f"draft/{draft_id}", None, step_bodies(doc), ()))
     return docs
@@ -297,7 +305,7 @@ def proposals(
         groups = [g for g in groups if g.decision(new=False)[0]]
     if not groups:
         return []
-    docs = _library(registry)
+    docs = _library(registry, groups)
     items = []
     for group in groups:
         item = _plan(registry, docs, group)

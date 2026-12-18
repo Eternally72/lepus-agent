@@ -17,8 +17,13 @@ PROJECT_ROOT = (
 )
 
 
-def environment(env_file: Path | None = None) -> dict[str, str | None]:
-    return dotenv_values(env_file or PROJECT_ROOT / ".env") | os.environ
+def environment(
+    env_file: Path | None = None, *, expected_home: Path | None = None
+) -> dict[str, str | None]:
+    values = dotenv_values(env_file or PROJECT_ROOT / ".env") | os.environ
+    if expected_home is not None and _home(values.get("LEPUS_HOME")) != expected_home:
+        raise ValueError("资料目录已变更，请重新打开终端")
+    return values
 
 
 def _home(value: str | None) -> Path:

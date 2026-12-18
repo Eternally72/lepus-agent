@@ -165,7 +165,7 @@ class Conversation:
         memory_options: dict[str, str] | None = None,
         skill_activation: str | None = None,
     ):
-        self.home: Path
+        self.home = profile_home()
         self.memory_options = memory_options
         self.skill_activation = skill_activation
         self.overrides = overrides
@@ -180,16 +180,25 @@ class Conversation:
 
     def _load_settings(self) -> None:
         try:
-            self.settings = Settings.load(
+            settings = Settings.load(
                 memory_options=self.memory_options,
                 skill_activation=self.skill_activation,
             )
+            if settings.home != self.home:
+                raise ValueError("资料目录已变更，请重新打开终端")
         except ValueError as exc:
-            self.home = profile_home()
+            self.settings = None
             self.configuration_error = str(exc)
         else:
-            self.home = self.settings.home
+            self.settings = settings
             self.configuration_error = ""
+
+    def _configured(self) -> Settings:
+        """Freeze a fresh configuration for one model operation, keeping the profile fixed."""
+        self._load_settings()
+        if self.settings is None:
+            raise ValueError(self.configuration_error)
+        return self.settings
 
     @property
     def model(self) -> str:
@@ -207,20 +216,16 @@ class Conversation:
         return list_sessions(self.home, Path.cwd())
 
     def _memory_policy(self) -> MemoryPolicy:
-        return (
-            self.settings.memory
-            if self.settings
-            else MemoryPolicy.from_values(environment() | (self.memory_options or {}))
+        return MemoryPolicy.from_values(
+            environment(expected_home=self.home) | (self.memory_options or {})
         )
 
     @property
     def skill_mode(self) -> str:
-        if self.settings:
-            return self.settings.skills.activation
         return self.learning_policy().activation
 
     def learning_policy(self) -> SkillPolicy:
-        return skill_policy(environment(), self.skill_activation)
+        return skill_policy(environment(expected_home=self.home), self.skill_activation)
 
     def release_policy(self) -> ReleasePolicy:
         # A long-lived terminal may have started before the user changed .env.
@@ -257,22 +262,15 @@ class Conversation:
                     registry, self._memory_policy(), self.learning_policy()
                 )
 
-        def configured() -> Settings:
-            if self.settings is None:
-                self._load_settings()
-            if self.settings is None:
-                raise ValueError(self.configuration_error)
-            return self.settings
-
         async def generate(material: learning.Material, name: str | None):
-            return await draft_from_model(material, name, configured())
+            return await draft_from_model(material, name, self._configured())
 
         async def rewrite(material: learning.Material):
-            return await edit_from_model(material, configured())
+            return await edit_from_model(material, self._configured())
 
         async def assess(number: int, path: str):
             return await assess_from_model(
-                number, path, configured(), self.learning_policy, progress
+                number, path, self._configured(), self.learning_policy, progress
             )
 
         return await learn_commands.execute(
@@ -430,11 +428,8 @@ class Conversation:
         *,
         on_answer: Callable[[str], None] | None = None,
     ) -> str:
-        if self.settings is None:
-            self._load_settings()
-        if self.settings is None:
-            raise ValueError(self.configuration_error)
         self.events.clear()
+        settings = self._configured()
 
         def receive(event: RunEvent) -> None:
             self.events.append(event)
@@ -447,7 +442,7 @@ class Conversation:
 
         return await ask(
             prompt,
-            self.settings,
+            settings,
             session_id=self.session_id,
             policy=ToolPolicy(self.overrides, confirm, review_install),
             on_event=receive,

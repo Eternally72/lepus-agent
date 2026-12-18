@@ -155,6 +155,49 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("复用", proposal_list(self.registry, include_waiting=False))
         self.assertFalse(pending(self.registry))
 
+    async def test_review_filters_unrelated_snapshots_in_bulk_and_rechecks_writer_race(
+        self,
+    ):
+        self.mark(await self.turn())
+        before = self.one()
+        for i in range(25):
+            path = self.registry.project_dir / f"notes-{i}" / "SKILL.md"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                f"---\nname: notes-{i}\ndescription: 文档\n---\n## 步骤\n1. 阅读说明\n"
+            )
+        self.registry.scan()
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        try:
+            self.assertEqual(self.one(), before)
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertLess(len(statements), 15)
+
+        # A different terminal introduces a complete match just before the
+        # review transaction. The stale create suggestion may not be accepted.
+        with open_session(self.home, "other") as other:
+            registry = SkillRegistry(other.db, self.home, self.root)
+            self.file.parent.mkdir(parents=True)
+            self.file.write_text(
+                "---\nname: guide\ndescription: 清单\n---\n## 步骤\n1. 按标签分组\n2. 核对数量\n"
+            )
+            changed = []
+
+            def update(statement):
+                if statement == "BEGIN IMMEDIATE" and not changed:
+                    changed.append(registry.register(REF))
+
+            self.db.set_trace_callback(update)
+            try:
+                with self.assertRaisesRegex(ValueError, "变化"):
+                    decide(self.registry, before.code, "accept", policy=LOCAL)
+            finally:
+                self.db.set_trace_callback(None)
+        self.assertTrue(changed)
+        self.assertFalse(pending(self.registry))
+
     async def test_correcting_the_target_withdraws_a_correction_and_accepted_advice(
         self,
     ):
