@@ -83,6 +83,7 @@ class LepusApp(App[None]):
         super().__init__()
         self.chat = chat
         self.turn: Worker | None = None
+        self._answered = False
         self.transcript = VerticalScroll(id="messages")
         self.editor = Composer(
             placeholder="输入问题…", id="prompt", highlight_cursor_line=False
@@ -218,6 +219,7 @@ class LepusApp(App[None]):
         self.chat.maintenance.cancel()
         self.editor.load_text("")
         self.send_button.label = "中断"
+        self._answered = False
         self.turn = self.run_worker(task, name="skills" if inspecting else "agent")
         self.refresh_bindings()
 
@@ -315,25 +317,34 @@ class LepusApp(App[None]):
         elif event.kind in {"memory.extraction_failed", "skill.paused"}:
             self.notify(summary, severity="warning")
 
+    def _show_answer(self, answer: str) -> None:
+        self._answered = True
+        self.call_later(self._append, "assistant", answer)
+
     async def _respond(self, prompt: str) -> None:
         await self.transcript.query("#welcome").remove()
         await self._append("user", prompt)
         try:
-            answer = await self.chat.send(
-                prompt, self._confirm, self._on_event, self._review_install
+            await self.chat.send(
+                prompt,
+                self._confirm,
+                self._on_event,
+                self._review_install,
+                on_answer=self._show_answer,
             )
         except TURN_ERRORS as exc:
             await self._append("error", str(exc))
             if not self.editor.text:
                 self.editor.load_text(prompt)
             return
-        await self._append("assistant", answer)
 
     async def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         if event.worker is not self.turn:
             return
         if event.state == WorkerState.CANCELLED:
-            await self._append("notice", "本轮已中断")
+            await self._append(
+                "notice", "回答已保存，学习已中止" if self._answered else "本轮已中断"
+            )
         if event.state in (
             WorkerState.SUCCESS,
             WorkerState.ERROR,

@@ -9,6 +9,7 @@ from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.provider.base import AssistantMessage, TextMessage
 from lepus_agent.skills import SkillRegistry, load_skill
+from lepus_agent.skills.maintenance import change
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
 
@@ -234,6 +235,31 @@ class SkillExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("tool.started", kinds)
         self.complete.assert_awaited_once()
         self.assertFalse(self.history())
+
+    async def test_reenable_after_disable_or_archive_never_resumes_pending_call(self):
+        self.install()
+        ref = f"project/{GUIDE.name}"
+        for action in ("disable", "archive"):
+            self.events.clear()
+            self.complete.side_effect = [REQUEST, AssistantMessage("已读")]
+
+            async def confirm(call, action=action):
+                if action == "archive":
+                    change(self.registry, "archive", ref, 1)
+                    change(self.registry, "restore", ref, 1)
+                else:
+                    self.registry.set_enabled(ref, False, version=1)
+                self.registry.set_enabled(ref, True, version=1)
+                return True
+
+            with self.assertRaisesRegex(ValueError, "停用"):
+                await self.turn(
+                    policy=ToolPolicy({"read_file": Permission.ASK}, confirm)
+                )
+            self.assertNotIn("tool.started", [e.kind for e in self.events])
+            self.assertFalse(self.history())
+        self.complete.side_effect = None
+        self.assertEqual(await self.turn(), "完成")
 
     async def test_allowed_tools_metadata_cannot_bypass_policy(self):
         self.install(

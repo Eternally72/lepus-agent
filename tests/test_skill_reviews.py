@@ -356,6 +356,52 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "遗忘"):
             from_turns(self.registry, "demo", "last")
 
+    async def test_repeated_quotes_inherit_sources_without_tainting_other_turns(self):
+        store = AtomicStore(self.db, self.root, "seed")
+        item = store.record(PRIVATE)
+        lookup = ToolCall("read", "memory_search", '{"query":"' + item.id + '"}')
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(lookup,)),
+            AssistantMessage(PRIVATE),
+            AssistantMessage("要求为" + PRIVATE),
+            AssistantMessage(PRIVATE),
+            AssistantMessage("先检查目录，再整理清单"),
+        ]
+        for prompt in ("查验收要求", "再说一遍", "只保留原话", "整理目录"):
+            await self.turn(prompt=prompt)
+        await create_draft(
+            self.registry, from_turns(self.registry, "demo", "3"), name="guide"
+        )
+        self.publish()
+        self.registry.set_enabled(REF, True, version=1)
+        store.revise(item.id, 1, "已纠正", correction=True)
+        self.assertFalse(self.registry.get(REF).enabled)
+        with self.assertRaisesRegex(ValueError, "纠正"):
+            from_turns(self.registry, "demo", "2")
+        store.forget(item.id, 2)
+        self.assertNotIn(PRIVATE, self.file.read_text())
+        self.assertIn("整理目录", from_turns(self.registry, "demo", "4").text)
+        self.complete.side_effect = None
+        await self.turn(prompt="原样重复第 3 轮")
+        with self.assertRaisesRegex(ValueError, "遗忘"):
+            from_turns(self.registry, "demo", "last")
+
+    async def test_unreplayed_answer_does_not_link_equal_text_from_another_session(
+        self,
+    ):
+        store = AtomicStore(self.db, self.root, "seed")
+        item = store.record(PRIVATE)
+        lookup = ToolCall("read", "memory_search", '{"query":"' + item.id + '"}')
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(lookup,)),
+            AssistantMessage(PRIVATE),
+            AssistantMessage(PRIVATE),
+        ]
+        await self.turn(prompt="查验收要求")
+        await self.turn(session="other", prompt="重复")
+        store.forget(item.id, 1)
+        self.assertIn(PRIVATE, from_turns(self.registry, "other", "1").text)
+
     async def test_forgetting_follows_a_second_draft_from_a_loaded_skill(self):
         store, memory = await self.draft()
         self.publish()

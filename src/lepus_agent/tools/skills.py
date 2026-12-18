@@ -102,6 +102,7 @@ def skill_view_tool(
         skill = offered[ref]
         choices.attempted = skill
         choices.skip_reason = "candidate_changed"
+        skill.check_active()
         snapshot = skill.registry.resolve(skill.snapshot.skill_id)
         if (
             snapshot.version != skill.snapshot.version

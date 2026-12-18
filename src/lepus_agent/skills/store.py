@@ -28,7 +28,7 @@ _OWNERS = {
     "learned": "agent",
 }
 _INFO = """SELECT s.id,s.workspace,s.name,s.origin,s.owner,s.version,s.status,s.enabled,
-    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases,{flags}
+    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases,{flags},{revocations}
     FROM skills s JOIN skill_versions v ON v.skill_id=s.id AND v.version=s.version
     WHERE s.workspace IN ('',?)"""
 
@@ -51,6 +51,7 @@ class SkillInfo:
     pinned: bool = False
     importance: float | None = None
     archived: bool = False
+    revocations: int = 0
 
     @property
     def ref(self) -> str:
@@ -94,7 +95,8 @@ class SkillRegistry:
         self.global_dir = self._dirs["global"].path
         version = db.execute("PRAGMA user_version").fetchone()[0]
         self._info = _INFO.format(
-            flags="s.pinned,s.importance,s.archived" if version >= 23 else "0,NULL,0"
+            flags="s.pinned,s.importance,s.archived" if version >= 23 else "0,NULL,0",
+            revocations="s.revocations" if version >= 26 else "0",
         )
         recover(self)
 
@@ -111,6 +113,7 @@ class SkillRegistry:
                 bool(row[13]),
                 row[14],
                 bool(row[15]),
+                row[16],
             )
             for row in rows
         ]
@@ -205,6 +208,23 @@ class SkillRegistry:
         if self.get(item.id) != item:
             raise ValueError("技能状态已变化，请重新选择")
         return result
+
+    def still_authorized(self, snapshot: SkillVersion, revocations: int) -> bool:
+        item = self.get(snapshot.skill_id)
+        if (
+            not item.enabled
+            or item.status != "ready"
+            or item.revocations != revocations
+        ):
+            return False
+        # A later version can be independent of a withdrawn rollout.
+        return (
+            item.version == snapshot.version
+            or not self.db.execute(
+                "SELECT 1 FROM skill_withdrawn_versions WHERE skill_id=? AND version=?",
+                (item.id, snapshot.version),
+            ).fetchone()
+        )
 
     def _index(self, item: SkillInfo, doc: SkillDocument) -> None:
         fields = (

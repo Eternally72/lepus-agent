@@ -1,5 +1,16 @@
 """Skill tables installed by the shared state.db migration sequence."""
 
+SKILL_REVOCATIONS = (
+    "ALTER TABLE skills ADD COLUMN revocations INTEGER NOT NULL DEFAULT 0",
+    # Publishing a new version also clears enabled. That transition alone
+    # must not revoke the immutable instructions pinned by an existing turn.
+    """CREATE TRIGGER revoke_skill AFTER UPDATE OF enabled,archived,status ON skills
+       WHEN old.version=new.version AND (
+          (old.enabled=1 AND new.enabled=0) OR (old.archived=0 AND new.archived=1)
+          OR (old.status='ready' AND new.status!='ready'))
+       BEGIN UPDATE skills SET revocations=revocations+1 WHERE id=new.id; END""",
+)
+
 SKILL_AUDIT = (
     """CREATE TABLE skill_maintenance_runs (
         id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, created_at REAL NOT NULL,

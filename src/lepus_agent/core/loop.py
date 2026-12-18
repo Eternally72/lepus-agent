@@ -28,6 +28,7 @@ class TurnResult:
 
     answer: str
     messages: tuple[Message, ...]
+    replayed_turns: int = 0
 
 
 async def run_turn(
@@ -91,6 +92,7 @@ async def run_turn(
     if policy is not None:
         policy.validate(registry)
 
+    replayed = 0
     for step in range(1, max_steps + 1):
         check_active = active.check_active if active else None
         logger.debug("请求模型，第 %d/%d 步", step, max_steps)
@@ -109,6 +111,15 @@ async def run_turn(
         events.emit("model.started", step=step)
         if check_active:
             check_active()
+        # Each request replays a suffix of complete turns. A later tool result
+        # can reduce it, so keep the union of what the model actually saw.
+        replayed = max(
+            replayed,
+            sum(
+                isinstance(m, TextMessage) and m.role == "user"
+                for m in outbound[1 : -len(messages)]
+            ),
+        )
         reply = await provider.complete(outbound, tools=context.tools)
         if check_active:
             check_active()
@@ -125,7 +136,7 @@ async def run_turn(
         if not reply.tool_calls:
             if not reply.content:
                 raise ProviderError("模型回复缺少文本或工具调用")
-            return TurnResult(reply.content, tuple(messages))
+            return TurnResult(reply.content, tuple(messages), replayed)
         if step == max_steps:
             break
         messages.extend(

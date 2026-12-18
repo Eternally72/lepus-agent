@@ -22,6 +22,7 @@ async def ask(
     session_id: str | None = None,
     policy: ToolPolicy | None = None,
     on_event: Callable[[RunEvent], None] | None = None,
+    on_answer: Callable[[str], None] | None = None,
 ) -> str:
     async with openai_provider(settings) as provider:
         return await run_agent(
@@ -35,6 +36,7 @@ async def ask(
             memory_policy=settings.memory,
             skill_policy=settings.skills,
             on_event=on_event,
+            on_answer=on_answer,
         )
 
 

@@ -219,6 +219,21 @@ def _command(chat: Conversation, line: str) -> None:
         raise ValueError("未知命令，输入 /help 查看可用命令")
 
 
+class _Answer:
+    def __init__(self, console: Console | None = None):
+        self.console = console
+        self.delivered = False
+
+    def __call__(self, answer: str) -> None:
+        if self.console is not None:
+            self.console.print("Lepus", style="bold #7fd9cd")
+            self.console.print(render_answer(answer))
+            self.console.print()
+        else:
+            print(answer, flush=True)
+        self.delivered = True
+
+
 def _interactive(chat: Conversation, trace: bool) -> int:
     tty = sys.stdin.isatty()
     if tty:
@@ -247,26 +262,25 @@ def _interactive(chat: Conversation, trace: bool) -> int:
             continue
         if line in {"/exit", "/quit"}:
             return 0
+        output = _Answer(console if tty and console.is_terminal else None)
         try:
             if line.startswith("/"):
                 _command(chat, line)
                 continue
-            answer = asyncio.run(
+            asyncio.run(
                 chat.send(
                     line,
                     _confirm,
                     _trace if trace else _progress,
                     skills.review_install,
+                    on_answer=output,
                 )
             )
-            if tty and console.is_terminal:
-                console.print("Lepus", style="bold #7fd9cd")
-                console.print(render_answer(answer))
-                console.print()
-            else:
-                print(answer, flush=True)
-        except KeyboardInterrupt:
-            print("\n本轮已取消", file=sys.stderr)
+        except KeyboardInterrupt, asyncio.CancelledError:
+            print(
+                "\n回答已保存，学习已中止" if output.delivered else "\n本轮已取消",
+                file=sys.stderr,
+            )
         except TURN_ERRORS as exc:
             print(f"Lepus · {exc}", file=sys.stderr)
 
@@ -279,6 +293,7 @@ def main() -> int:
     if args.prompt is not None and not args.prompt.strip():
         parser.error("请输入非空问题")
     logging.basicConfig(format="%(name)s: %(message)s")
+    output = _Answer()
     try:
         overrides = dict(args.tool_permission)
         if args.prompt is None or args.prompt.split(maxsplit=1)[0] in {
@@ -301,11 +316,12 @@ def main() -> int:
         )
         session_id = uuid4().hex if args.session is None else args.session
         print(f"会话 ID：{session_id}", file=sys.stderr)
-        answer = asyncio.run(
+        asyncio.run(
             ask(
                 args.prompt,
                 settings,
                 session_id=session_id,
+                on_answer=output,
                 policy=ToolPolicy(overrides, _confirm, skills.review_install),
                 on_event=_trace
                 if args.trace
@@ -315,7 +331,9 @@ def main() -> int:
     except TURN_ERRORS as exc:
         logging.getLogger("lepus").error("%s", exc)
         return 1
-    except KeyboardInterrupt:
+    except KeyboardInterrupt, asyncio.CancelledError:
+        if output.delivered:
+            print("回答已保存，学习已中止", file=sys.stderr)
+            return 0
         return 130
-    print(answer)
     return 0

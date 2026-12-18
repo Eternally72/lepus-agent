@@ -32,6 +32,7 @@ async def run_agent(
     session_id: str | None = None,
     budget: ContextBudget = DEFAULT_BUDGET,
     on_event: Callable[[RunEvent], None] | None = None,
+    on_answer: Callable[[str], None] | None = None,
     policy: ToolPolicy | None = None,
     memory_policy: MemoryPolicy = DEFAULT_POLICY,
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
@@ -45,7 +46,7 @@ async def run_agent(
             event: RunEvent,
             messages: Sequence[Message] | None = None,
             *,
-            citations: Sequence[tuple[str, int]] = (),
+            citations: Sequence[tuple[str | None, int | None]] = (),
         ) -> None:
             if not session.record_event(event, messages, citations=citations):
                 return
@@ -107,7 +108,11 @@ async def run_agent(
             publish(
                 RunEvent("turn.completed", session_id, events.turn_id),
                 result.messages,
-                citations=memory.citations(prompt, result.answer)
+                citations=memory.citations(
+                    prompt,
+                    result.answer,
+                    replay=session.replay_inputs(result.replayed_turns),
+                )
                 if skill_policy.learning != "off" and skill_policy.activation != "off"
                 else (),
             )
@@ -118,6 +123,11 @@ async def run_agent(
         except Exception as exc:
             events.emit("turn.failed", detail=type(exc).__name__)
             raise
+        else:
+            # The answer is durable. Deliver it once before optional learning
+            # can suspend or be cancelled, without putting text in run_events.
+            if on_answer is not None:
+                on_answer(result.answer)
         finally:
             await after_turn(
                 session.db,

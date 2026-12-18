@@ -17,6 +17,7 @@ from lepus_agent.skills.schema import (
     SKILL_PATCHES,
     SKILL_RELEASES,
     SKILL_REVIEWS,
+    SKILL_REVOCATIONS,
     SKILL_ROLLOUTS,
     SKILL_SCHEMA,
     SKILL_UPDATES,
@@ -155,6 +156,7 @@ _MIGRATIONS = (
     SKILL_LIBRARY,
     SKILL_AUDIT,
     _V25,
+    SKILL_REVOCATIONS,
 )
 
 

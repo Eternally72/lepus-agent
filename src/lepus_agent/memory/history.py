@@ -137,6 +137,32 @@ class SessionHistory:
     def load(self) -> list[Message]:
         return _load(self.db, self.session_id, self.workspace)
 
+    def replay_inputs(self, count: int) -> list[tuple[str | None, int | None, str]]:
+        """Only the raw, replayed suffix can contribute prior version references."""
+        if not count or self.workspace is None:
+            return []
+        return self.db.execute(
+            """WITH recent AS (
+                 SELECT turn_id FROM turns WHERE session_id=? AND (workspace=? OR workspace IS NULL)
+                 ORDER BY id DESC LIMIT ?
+               ), inputs AS (
+                 SELECT turn_id,version_id FROM recent JOIN skill_memory_inputs USING(turn_id)
+                 UNION SELECT turn_id,version_id FROM recent JOIN memory_sources USING(turn_id)
+                 UNION SELECT turn_id,NULL FROM recent JOIN memory_forgotten USING(turn_id)
+               )
+               SELECT DISTINCT v.memory_id,v.version,
+                      coalesce(v.content,json_extract(t.messages,'$[#-1].content'))
+               FROM inputs i JOIN turns t USING(turn_id)
+               LEFT JOIN memory_versions v ON v.id=i.version_id
+               WHERE t.workspace=?""",
+            (
+                self.session_id,
+                str(self.workspace),
+                min(count, REPLAY_TURNS),
+                str(self.workspace),
+            ),
+        ).fetchall()
+
     def _insert_turn(
         self, messages: Sequence[Message], turn_id: str | None = None
     ) -> None:
@@ -162,7 +188,7 @@ class SessionHistory:
         event: RunEvent,
         completed_turn: Sequence[Message] | None = None,
         *,
-        citations: Sequence[tuple[str, int]] = (),
+        citations: Sequence[tuple[str | None, int | None]] = (),
     ) -> bool:
         """Commit a transition, its usage record and any completed turn together."""
         with self.db:

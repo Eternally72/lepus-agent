@@ -233,6 +233,43 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(app.chat.history, [("user", "b"), ("assistant", "ok")])
 
+    async def test_escape_after_commit_only_stops_learning(self):
+        waiting = asyncio.Event()
+
+        async def respond(messages, *, tools):
+            if tools:
+                return AssistantMessage("核对完成")
+            waiting.set()
+            await asyncio.Event().wait()
+
+        self.complete.side_effect = respond
+        chat = Conversation("committed", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        app = LepusApp(chat)
+        async with app.run_test() as pilot:
+            await pilot.press("a", "enter")
+            await asyncio.wait_for(waiting.wait(), 2)
+            await pilot.pause()
+            self.assertEqual(len(app.query(".assistant")), 1)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(len(app.query(".assistant")), 1)
+            self.assertIn("学习已中止", str(app.query_one(".notice").content))
+            self.assertEqual(chat.history, [("user", "a"), ("assistant", "核对完成")])
+            self.assertEqual(len(read_history(self.home, "committed")), 2)
+            self.complete.side_effect = [
+                AssistantMessage("继续"),
+                AssistantMessage('{"candidates":[]}'),
+            ]
+            await pilot.press("b", "enter")
+            await pilot.pause()
+            self.assertEqual(len(app.query(".assistant")), 2)
+            self.assertEqual(
+                self.complete.await_args_list[-2]
+                .args[0]
+                .count(AssistantMessage("核对完成")),
+                1,
+            )
+
     async def test_missing_config_and_model_errors_keep_the_draft(self):
         os.environ["LEPUS_API_KEY"] = ""
         app = LepusApp(Conversation(None, {}))

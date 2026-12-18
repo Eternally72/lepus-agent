@@ -427,6 +427,8 @@ class Conversation:
         confirm: Callable[[ToolCall], Awaitable[bool]],
         on_event: Callable[[RunEvent], None],
         review_install: ReviewInstall | None = None,
+        *,
+        on_answer: Callable[[str], None] | None = None,
     ) -> str:
         if self.settings is None:
             self._load_settings()
@@ -438,12 +440,16 @@ class Conversation:
             self.events.append(event)
             on_event(event)
 
-        answer = await ask(
+        def committed(answer: str) -> None:
+            self.history.extend([("user", prompt), ("assistant", answer)])
+            if on_answer is not None:
+                on_answer(answer)
+
+        return await ask(
             prompt,
             self.settings,
             session_id=self.session_id,
             policy=ToolPolicy(self.overrides, confirm, review_install),
             on_event=receive,
+            on_answer=committed,
         )
-        self.history.extend([("user", prompt), ("assistant", answer)])
-        return answer

@@ -41,21 +41,37 @@ class MemoryEngine:
         for item in items:
             self._retrieved[item.id, item.version] = item
 
-    def citations(self, *texts: str) -> list[tuple[str, int]]:
+    def citations(
+        self, *texts: str, replay: Iterable[tuple[str | None, int | None, str]] = ()
+    ) -> list[tuple[str | None, int | None]]:
         """An incidental search hit or a shared keyword is insufficient attribution."""
         cited = {
             ref for text in texts for ref in re.findall(r"[a-f0-9]{32} v[0-9]+", text)
         }
-        return [
-            key
-            for key, item in self._retrieved.items()
-            if f"{item.id} v{item.version}" in cited
-            or any(
-                item.content == text
-                or (len(item.content) >= 8 and item.content in text)
+
+        def quoted(key: str, version: int, content: str) -> bool:
+            return f"{key} v{version}" in cited or any(
+                content == text or (len(content) >= 8 and content in text)
                 for text in texts
             )
-        ]
+
+        matches: dict[tuple[str | None, int | None], None] = {}
+        for item in self._retrieved.values():
+            if quoted(item.id, item.version, item.content):
+                matches[item.id, item.version] = None
+        for key, version, content in replay:
+            if key is None or version is None:
+                # The structured text is gone. Preserve the existing NULL
+                # barrier for a verbatim repeat of the prior final answer.
+                if (
+                    content
+                    and len(content) >= 8
+                    and any(content in text for text in texts)
+                ):
+                    matches[None, None] = None
+            elif quoted(key, version, content):
+                matches[key, version] = None
+        return list(matches)
 
     def prepare(self, prompt: str) -> None:
         if self.policy.read != "auto":

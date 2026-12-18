@@ -29,6 +29,7 @@ class ActiveSkill:
     snapshot: SkillVersion = field(repr=False)
     registry: SkillRegistry = field(repr=False)
     reason: str = "explicit"
+    revocations: int = 0
 
     def emit(
         self, events: RunEvents, kind: str, step: int, *, detail: str | None = None
@@ -45,8 +46,7 @@ class ActiveSkill:
 
     def check_active(self) -> None:
         """Check the current grant without reloading or replacing the pinned body."""
-        item = self.registry.get(self.snapshot.skill_id)
-        if not item.enabled or item.status != "ready":
+        if not self.registry.still_authorized(self.snapshot, self.revocations):
             raise SkillRevoked(f"技能 {self.ref} 已停用或不可用，本轮已停止")
 
 
@@ -103,7 +103,7 @@ def activate(
             skill_version=item.version if item else None,
         )
         raise
-    return ActiveSkill(item.ref, snapshot, registry)
+    return ActiveSkill(item.ref, snapshot, registry, revocations=item.revocations)
 
 
 @dataclass
@@ -172,10 +172,14 @@ def suggest(
     if first.strong and (
         rival is None or (rival.reason == "lexical" and first.score - rival.score >= 15)
     ):
-        return ActiveSkill(first.item.ref, snapshot, registry, first.reason)
+        return ActiveSkill(
+            first.item.ref, snapshot, registry, first.reason, first.item.revocations
+        )
     return SkillChoices(
         tuple(
-            ActiveSkill(hit.item.ref, version, registry, "skill_view")
+            ActiveSkill(
+                hit.item.ref, version, registry, "skill_view", hit.item.revocations
+            )
             for hit, version in eligible
         )
     )
