@@ -8,9 +8,10 @@ from pathlib import Path
 
 from lepus_agent.memory.history import open_session
 
-from . import admission, learning, patches, proposals, releases, reviews
+from . import admission, generation, learning, patches, proposals, releases, reviews
 from .classification import CATEGORIES
 from .commands import open_registry
+from .frontmatter import validate_name
 from .observations import SkillObservationStore, describe_observations
 from .policy import SkillPolicy
 from .store import SkillRegistry
@@ -24,6 +25,10 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn proposal 标识     核对流程、规则位置与证据来源
  /learn review           集中查看待审提案、依据和审核码
  /learn review accept|reject 审核码   采纳或拒绝提案，不生成或发布技能
+ /learn generate 标识 [标识 ...]   从已采纳的提案生成待评测候选
+ /learn generate project/名称 或 global/名称   合并该技能已采纳的变更
+ /learn candidates       列出当前项目已生成的候选
+ /learn candidate 编号    复查候选依据、差异和完整文档
  /learn mark 轮次 verified|priority|clear   标记已核验、高价值或撤销，可用 last
  /learn feedback 轮次 helpful|unhelpful|clear   评价已加载的技能，可用 last
  /learn --turns 1,3-4   选取最多 8 轮，last 表示最近一轮
@@ -58,6 +63,8 @@ READ_ONLY = {
     "proposals",
     "proposal",
     "review",
+    "candidates",
+    "candidate",
 }
 
 
@@ -76,6 +83,25 @@ def parse_learn(line: str) -> argparse.Namespace:
         )
     first, *rest = raw.split(maxsplit=1)
     value = rest[0] if rest else ""
+    if first == "generate":
+        selectors = value.split()
+        if len(selectors) == 1 and value.startswith(("project/", "global/")):
+            validate_name(value.split("/", 1)[1])
+        elif not selectors or not all(
+            re.fullmatch("[a-f0-9]{16}", key) for key in selectors
+        ):
+            raise ValueError(
+                "用法 /learn generate 标识 [标识 ...] 或 /learn generate project/名称、global/名称"
+            )
+        return argparse.Namespace(action="learn", operation=first, selectors=selectors)
+    if first == "candidates":
+        if value:
+            raise ValueError("用法 /learn candidates")
+        return argparse.Namespace(action="learn", operation=first)
+    if first == "candidate":
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) >= 2**63:
+            raise ValueError("用法 /learn candidate 候选编号")
+        return argparse.Namespace(action="learn", operation=first, number=int(value))
     if first == "review":
         if not value:
             return argparse.Namespace(action="learn", operation="review")
@@ -245,6 +271,14 @@ async def execute(
     if operation not in {"edit", "create"}:
         with open_registry(home) as registry:
             match operation:
+                case "generate":
+                    return generation.generate(
+                        registry, *args.selectors, policy=load_policy()
+                    ).describe()
+                case "candidates":
+                    return generation.candidate_list(registry)
+                case "candidate":
+                    return generation.load_candidate(registry, args.number).describe()
                 case "review":
                     return reviews.review_list(registry)
                 case "decide":

@@ -424,7 +424,8 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(PRIVATE, registry.snapshot(REF).document.source)
         with open_session(home, "after") as session:
             self.assertEqual(
-                session.db.execute("PRAGMA user_version").fetchone(), (18,)
+                session.db.execute("PRAGMA user_version").fetchone(),
+                (len(schema._MIGRATIONS),),
             )
             self.assertNotIn(
                 PRIVATE, (registry.project_dir / "guide/SKILL.md").read_text()

@@ -7,7 +7,7 @@ from time import time
 from lepus_agent.memory.store import write_transaction
 
 from .policy import SkillPolicy
-from .proposals import describe_proposal, proposals
+from .proposals import Proposal, describe_proposal, proposals
 from .store import SkillRegistry
 
 
@@ -21,6 +21,15 @@ def pending(registry: SkillRegistry) -> list[PendingReview]:
     return [
         PendingReview(item.snapshot(registry)[:20], describe_proposal(item))
         for item in proposals(registry, pending_only=True)
+    ]
+
+
+def accepted(registry: SkillRegistry) -> list[Proposal]:
+    """Only approvals that still match the live evidence and target."""
+    return [
+        item
+        for item in proposals(registry, include_waiting=True)
+        if item.decision == "accept"
     ]
 
 

@@ -333,3 +333,14 @@ SKILL_REVIEWS = (
     """INSERT OR IGNORE INTO skill_withdrawals(draft_id,reason)
        SELECT DISTINCT draft_id,reason FROM skill_draft_turns JOIN skill_invalid_turns USING(turn_id)""",
 )
+
+# S41 candidates cannot be submitted to the manual draft/patch release API.
+# Rebuild their bytes from live, accepted reviews so withdrawing a memory
+# never leaves a second copy of its text in the generation history.
+SKILL_GENERATIONS = (
+    """CREATE TABLE skill_generations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL,
+        snapshots TEXT NOT NULL, base_hash TEXT NOT NULL, candidate_hash TEXT NOT NULL,
+        created_at REAL NOT NULL, UNIQUE(workspace,snapshots)
+    )""",
+)

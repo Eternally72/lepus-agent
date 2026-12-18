@@ -50,7 +50,7 @@ class _Plan:
     author: str
 
 
-def _check_import(
+def check_import(
     registry: SkillRegistry, item: SkillInfo, doc: SkillDocument
 ) -> str | None:
     """Check the new instructions against the original package's sidecar inventory."""
@@ -79,7 +79,7 @@ def _check_import(
         InstallRequest("SKILL.md"), package.with_source(doc.source), None
     )
     if report.script_dependent:
-        raise ValueError("候选依赖原包随附脚本，不能发布")
+        raise ValueError("候选依赖原包随附脚本，当前仅支持纯文本技能")
     return package_hash
 
 
@@ -130,7 +130,7 @@ def _prepare(registry: SkillRegistry, request: str) -> _Plan:
             ).fetchone():
                 raise ValueError("请先处理该技能待发布的上游更新")
             if current.origin == "imported":
-                inventory = _check_import(registry, current, doc)
+                inventory = check_import(registry, current, doc)
                 summary += "\n仅更新托管副本，保留上游原件。"
         changes = source_diff(base.doc.source, doc.source, base.title, "待发布")
 

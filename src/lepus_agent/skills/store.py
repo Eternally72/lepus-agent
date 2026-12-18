@@ -161,7 +161,12 @@ class SkillRegistry:
         doc = parse_skill(row[4], directory_name=item.name)
         if doc.content_hash != row[5]:
             raise ValueError("技能快照校验失败")
-        rules = tuple(RuleRevision(**r) for r in json.loads(row[6]))
+        try:
+            rules = tuple(RuleRevision(**r) for r in json.loads(row[6]))
+            if any(not isinstance(rule.id, str) for rule in rules):
+                raise ValueError
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError("技能规则映射格式无效") from exc
         return SkillVersion(item.id, version, *row[:4], doc, rules)
 
     def _check_file(self, item: SkillInfo) -> None:

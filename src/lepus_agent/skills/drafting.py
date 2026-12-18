@@ -49,7 +49,7 @@ class Material:
         )
 
 
-def _document(
+def build_document(
     name: str,
     description: str,
     when: str,
@@ -134,7 +134,7 @@ def local_draft(material: Material, name: str | None) -> SkillDocument:
     if not name:
         slug = re.sub(r"[\W_]+", "-", description.lower())[:40].strip("-")
         name = slug or "guide-" + material.digest[:10]
-    return _document(
+    return build_document(
         name,
         description,
         trigger,
@@ -215,4 +215,4 @@ async def model_draft(
     data = await request_fields(material, _PROMPT, fields, provider, budget)
     if name:
         data["name"] = name
-    return _document(**data)
+    return build_document(**data)

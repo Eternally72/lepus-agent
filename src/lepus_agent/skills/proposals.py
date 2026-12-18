@@ -57,8 +57,12 @@ class Proposal:
     def snapshot(self, registry: SkillRegistry) -> str:
         """Bind confirmation to this profile, exact evidence and target bytes."""
         digest = registry.get(self.ref).content_hash if self.ref else None
+        # The decision is derived from this very snapshot. Preserve v18 codes
+        # for both the pending and the accepted view of the same evidence.
+        fields = asdict(self)
+        fields["decision"] = ""
         return text_hash(
-            json.dumps([str(registry.home), registry.workspace, digest, asdict(self)])
+            json.dumps([str(registry.home), registry.workspace, digest, fields])
         )
 
     @property
@@ -88,7 +92,7 @@ class _Document:
         return False
 
 
-def _step_bodies(doc: SkillDocument) -> tuple[str, ...]:
+def step_bodies(doc: SkillDocument) -> tuple[str, ...]:
     bodies = []
     steps = [rule for rule in doc.rules if rule.kind == "step"]
     if not steps and len(doc.sections) == 1 and not doc.sections[0].title:
@@ -126,7 +130,7 @@ def _library(registry: SkillRegistry) -> list[_Document]:
             for r, s in zip(rules, steps)
         ):
             rules = ()
-        docs.append(_Document(item.ref, item, _step_bodies(snap.document), rules))
+        docs.append(_Document(item.ref, item, step_bodies(snap.document), rules))
     for (draft_id,) in registry.db.execute(
         """SELECT id FROM skill_candidates c WHERE workspace=? AND NOT EXISTS
         (SELECT 1 FROM skill_releases r WHERE r.draft_id=c.id) AND NOT EXISTS
@@ -135,7 +139,7 @@ def _library(registry: SkillRegistry) -> list[_Document]:
     ):
         name, _, _, source = read_draft(registry, draft_id)
         doc = parse_skill(source, directory_name=name)
-        docs.append(_Document(f"draft/{draft_id}", None, _step_bodies(doc), ()))
+        docs.append(_Document(f"draft/{draft_id}", None, step_bodies(doc), ()))
     return docs
 
 

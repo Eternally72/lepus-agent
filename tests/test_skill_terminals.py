@@ -406,6 +406,85 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("待审 0", str(app.review_label.content))
         self.connect.assert_not_called()
 
+    def test_generation_cli_is_explicit_local_and_separate_from_publication(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        args = ("--session", "demo")
+        self.cli(*args, "每次统计清单时，先按标签分组，再核对数量")
+        self.cli(*args, "/learn mark last priority")
+        self.connect.reset_mock()
+        del os.environ["LEPUS_API_KEY"]
+        review = self.cli("/learn review")
+        code = review.split("审核码 ")[1].split()[0]
+        key = self.cli("/learn proposals").split()[0]
+        cmd = f"/learn generate {key}"
+        self.cli(cmd, code=1)
+        self.cli("/learn review accept " + code)
+        self.cli(stdin=cmd + "\n/exit\n")
+        self.cli("--skills", "off", cmd, code=1)
+        self.assertIn("暂无", self.cli("/learn candidates"))
+        for invalid in (
+            "generate",
+            "generate " + code,
+            "generate 1",
+            "generate project/../guide",
+            "generate project/guide " + key,
+            "generate --model",
+            "candidate -1",
+            "candidate",
+            "candidate 1 now",
+            "candidates extra",
+        ):
+            self.cli("/learn " + invalid, code=1)
+        doc = self.cli(cmd)
+        self.assertIn("候选 #1", doc)
+        self.assertIn("待评测", doc)
+        self.assertIn("1. 按标签分组", doc)
+        self.assertEqual(self.cli("/learn candidate 1"), doc)
+        self.assertIn("候选 #1", self.cli(stdin="/learn candidates\n/exit\n"))
+        self.cli("/learn publish candidate/1", code=1)
+        self.assertIn("暂无", self.cli("/learn list"))
+        self.assertIn("暂无", self.cli("/learn patches"))
+        self.assertEqual(len(read_history(self.home, "demo", self.root)), 2)
+        self.connect.assert_not_called()
+
+    async def test_tui_generation_requires_accepted_page_and_preserves_conversation(
+        self,
+    ):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        chat = Conversation("demo", {})
+        await chat.send("以后先核对文件名，再记录行号", AsyncMock(), lambda event: None)
+        await chat.learn(parse_learn("/learn mark last priority"))
+        self.connect.reset_mock()
+        app = LepusApp(chat)
+        async with app.run_test(size=(60, 19)) as pilot:
+            app.editor.load_text("保留输入")
+            await pilot.press("ctrl+p", "g")
+            self.assertIsInstance(app.screen, ProposalPanel)
+            self.assertIn("暂无", await chat.learn(parse_learn("/learn candidates")))
+            await pilot.press("a", "y", "tab")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, ProposalPanel)
+            self.assertIn("已采纳", str(app.screen.heading.content))
+            await pilot.press("g")
+            self.assertIsInstance(app.screen, SkillDetails)
+            preview = app.screen.text
+            self.assertIn("完整候选 SKILL.md", preview)
+            self.assertIn("记录行号", preview)
+            await pilot.press("escape", "g")
+            self.assertEqual(preview, app.screen.text)
+            await pilot.press("escape", "tab", "escape")
+            self.assertEqual(app.editor.text, "保留输入")
+            app.editor.load_text("/learn candidate 1")
+            await pilot.press("enter")
+            self.assertEqual(preview, app.screen.text)
+        self.assertFalse(self.registry.list(include_disabled=True))
+        self.assertEqual(len(chat.history), 2)
+        self.connect.assert_not_called()
+
     async def test_tui_observation_is_local_and_renders_no_private_material(self):
         self.install()
         os.environ.update(

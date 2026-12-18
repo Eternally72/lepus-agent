@@ -1,6 +1,7 @@
 from typing import ClassVar
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
@@ -9,7 +10,8 @@ from lepus_agent.memory.history import SessionSummary
 from lepus_agent.skills import SkillPreview, management
 from lepus_agent.skills.commands import open_registry
 from lepus_agent.skills.learn_commands import parse_learn
-from lepus_agent.skills.reviews import PendingReview, pending
+from lepus_agent.skills.proposals import Proposal, describe_proposal
+from lepus_agent.skills.reviews import PendingReview, accepted, pending
 from lepus_agent.terminal import TURN_ERRORS, Conversation, SkillEntry, tool_arguments
 from lepus_agent.tools import ToolCall
 
@@ -82,12 +84,15 @@ class ProposalPanel(ModalScreen[None]):
         ("right", "move(1)", "下一项"),
         ("a", "review('accept')", "采纳"),
         ("r", "review('reject')", "拒绝"),
+        Binding("tab", "toggle", "切换待审和已采纳", priority=True),
+        ("g", "generate", "生成候选"),
     ]
 
     def __init__(self, chat: Conversation):
         super().__init__()
         self.chat = chat
-        self.items: list[PendingReview] = []
+        self.items: list[PendingReview | Proposal] = []
+        self.approved = False
         self.index = 0
         self.heading = Static(markup=False, classes="title")
         self.details = Static(markup=False)
@@ -107,7 +112,7 @@ class ProposalPanel(ModalScreen[None]):
     def _reload(self) -> None:
         try:
             with open_registry(self.chat.home) as registry:
-                self.items = pending(registry)
+                self.items = accepted(registry) if self.approved else pending(registry)
         except TURN_ERRORS as exc:
             self.items = []
             self.heading.update("技能提案 · 无法读取")
@@ -116,23 +121,54 @@ class ProposalPanel(ModalScreen[None]):
             return
         self.action_move(0)
 
+    def action_toggle(self) -> None:
+        self.approved = not self.approved
+        self.index = 0
+        self._reload()
+
     def action_move(self, delta: int) -> None:
         total = len(self.items)
         self.index = max(0, min(self.index + delta, total - 1))
         position = f"  ·  第 {self.index + 1} 项" if total else ""
-        self.heading.update(f"技能提案 · 当前项目待审 {total} 项{position}")
-        self.details.update(
-            self.items[self.index].details if total else "当前项目暂无待审技能提案"
-        )
-        self.hint.update(
-            "← → 切换   ↑ ↓ 滚动   A 采纳   R 拒绝   Esc 返回" if total else "Esc 返回"
-        )
+        page = "已采纳" if self.approved else "待审"
+        self.heading.update(f"技能提案 · 当前项目{page} {total} 项{position}")
+        switch = "Tab 待审" if self.approved else "Tab 已采纳"
+        actions = ""
+        if total:
+            item = self.items[self.index]
+            if isinstance(item, Proposal):
+                self.details.update(describe_proposal(item))
+                actions = "G 合并该技能的提案" if item.ref else "G 生成草稿候选"
+            else:
+                self.details.update(item.details)
+                actions = "A 采纳   R 拒绝"
+            actions = f"← → 切换   {actions}   "
+        else:
+            self.details.update(f"当前项目暂无{page}技能提案")
+        self.hint.update(f"{actions}{switch}   Esc 返回")
         self.query_one(VerticalScroll).scroll_home(animate=False)
+
+    async def action_generate(self) -> None:
+        if not self.items:
+            return
+        item = self.items[self.index]
+        if not isinstance(item, Proposal):
+            return
+        selector = item.ref or item.procedure.key
+        try:
+            result = await self.chat.learn(parse_learn(f"/learn generate {selector}"))
+        except TURN_ERRORS as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            self._reload()
+            return
+        self.app.push_screen(SkillDetails("技能候选 · 待评测", result))
 
     def action_review(self, decision: str) -> None:
         if not self.items:
             return
         item = self.items[self.index]
+        if not isinstance(item, PendingReview):
+            return
         verb = "采纳" if decision == "accept" else "拒绝"
 
         async def confirm(approved: bool | None) -> None:
