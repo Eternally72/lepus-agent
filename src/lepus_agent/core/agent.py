@@ -1,26 +1,24 @@
 import asyncio
-import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
 from lepus_agent.application.runtime import open_session
+from lepus_agent.application.turns import TurnRecorder
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.core.loop import run_turn
 from lepus_agent.core.prompt import build_system_prompt
-from lepus_agent.events import RunEvent, RunEvents
+from lepus_agent.events import RunEvent
 from lepus_agent.learning.pipeline import after_turn
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
-from lepus_agent.provider.base import Message, ModelProvider
+from lepus_agent.provider.base import ModelProvider
 from lepus_agent.sessions.summary import summarize_prefix
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
 from lepus_agent.tools import ToolPolicy, ToolRegistry, build_tools
 from lepus_agent.tools.skills import requests_install, skill_install_tool
-
-logger = logging.getLogger(__name__)
 
 
 async def run_agent(
@@ -41,23 +39,14 @@ async def run_agent(
     if session_id is None:
         session_id = uuid4().hex
     with open_session(home, session_id, workspace) as session:
-
-        def publish(
-            event: RunEvent,
-            messages: Sequence[Message] | None = None,
-            *,
-            citations: Sequence[tuple[str | None, int | None]] = (),
-        ) -> None:
-            if not session.record_event(event, messages, citations=citations):
-                return
-            if on_event is not None:
-                try:
-                    on_event(event)
-                except Exception:
-                    logger.exception("运行事件监听器出错")
-
-        events = RunEvents(session_id, uuid4().hex, publish)
-        events.emit("turn.started")
+        recorder = TurnRecorder(
+            session,
+            track_sources=(
+                skill_policy.learning != "off" and skill_policy.activation != "off"
+            ),
+            on_event=on_event,
+        )
+        events = recorder.start()
         completed = False
         try:
             memory = MemoryEngine(
@@ -95,7 +84,7 @@ async def run_agent(
             result = await run_turn(
                 prompt,
                 provider,
-                history=session.load(),
+                history=recorder.history(),
                 system_prompt=build_system_prompt(home, workspace),
                 tools=tools,
                 skill=skill,
@@ -105,17 +94,7 @@ async def run_agent(
                 events=events,
                 policy=tool_policy,
             )
-            publish(
-                RunEvent("turn.completed", session_id, events.turn_id),
-                result.messages,
-                citations=memory.citations(
-                    prompt,
-                    result.answer,
-                    replay=session.replay_inputs(result.replayed_turns),
-                )
-                if skill_policy.learning != "off" and skill_policy.activation != "off"
-                else (),
-            )
+            recorder.complete(prompt, result, memory)
             completed = True
         except KeyboardInterrupt, asyncio.CancelledError:
             events.emit("turn.cancelled")

@@ -1,0 +1,82 @@
+"""Capture one turn's inputs and publish events only after durable writes."""
+
+import logging
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+from lepus_agent.events import RunEvent, RunEvents
+from lepus_agent.learning.lineage import Citation, ReplaySources, capture_replay
+from lepus_agent.provider.base import Message
+from lepus_agent.sessions.history import REPLAY_TURNS
+from lepus_agent.storage.transaction import new_transaction
+
+from .session import AgentSession
+
+if TYPE_CHECKING:
+    from lepus_agent.core.loop import TurnResult
+    from lepus_agent.memory.engine import MemoryEngine
+
+logger = logging.getLogger(__name__)
+
+
+class TurnRecorder:
+    def __init__(
+        self,
+        session: AgentSession,
+        *,
+        track_sources: bool,
+        on_event: Callable[[RunEvent], None] | None = None,
+    ):
+        self.session = session
+        self.track_sources = track_sources
+        self.on_event = on_event
+        self.turn_id = uuid4().hex
+        self._sources = ReplaySources()
+
+    def start(self) -> RunEvents:
+        events = RunEvents(self.session.session_id, self.turn_id, self._publish)
+        events.emit("turn.started")
+        return events
+
+    def history(self) -> list[Message]:
+        """Read history and sources from the same snapshot before the model await."""
+        session = self.session
+        if not self.track_sources:
+            return session.load()
+        with new_transaction(session.db, write=False):
+            messages = session.load()
+            if messages:
+                self._sources = capture_replay(
+                    session.db, session.session_id, session.workspace, REPLAY_TURNS
+                )
+            return messages
+
+    def complete(self, prompt: str, result: TurnResult, memory: MemoryEngine) -> None:
+        citations = (
+            memory.citations(
+                prompt, result.answer, replay=self._sources.inputs(result.replayed_turns)
+            )
+            if self.track_sources
+            else ()
+        )
+        self._publish(
+            RunEvent("turn.completed", self.session.session_id, self.turn_id),
+            result.messages,
+            citations=citations,
+        )
+
+    def _publish(
+        self,
+        event: RunEvent,
+        messages: Sequence[Message] | None = None,
+        *,
+        citations: Sequence[Citation] = (),
+    ) -> None:
+        if not self.session.record_event(event, messages, citations=citations):
+            return
+        if self.on_event is not None:
+            try:
+                self.on_event(event)
+            except Exception:
+                logger.exception("运行事件监听器出错")

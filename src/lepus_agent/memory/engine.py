@@ -1,11 +1,11 @@
 """Per-turn memory snapshot. No model calls or database transactions across awaits."""
 
 import logging
-import re
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
+from lepus_agent.learning.lineage import Citation, Source, cited_versions
 from lepus_agent.shared.lexical import match_query, normalize
 
 from .domains import Domain, domains
@@ -35,44 +35,19 @@ class MemoryEngine:
         self.snapshot = Recall(())
         self.group: Topic | None = None
         self.profile_ids: list[str] = []
-        self._retrieved: dict[tuple[str, int], Memory] = {}
+        self._retrieved: dict[tuple[str, int], str] = {}
 
     def track(self, items: Iterable[Memory]) -> None:
         """Keep retrieval provenance in this turn only, including explicit searches."""
         for item in items:
-            self._retrieved[item.id, item.version] = item
+            self._retrieved[item.id, item.version] = item.content
 
-    def citations(
-        self, *texts: str, replay: Iterable[tuple[str | None, int | None, str]] = ()
-    ) -> list[tuple[str | None, int | None]]:
-        """An incidental search hit or a shared keyword is insufficient attribution."""
-        cited = {
-            ref for text in texts for ref in re.findall(r"[a-f0-9]{32} v[0-9]+", text)
-        }
-
-        def quoted(key: str, version: int, content: str) -> bool:
-            return f"{key} v{version}" in cited or any(
-                content == text or (len(content) >= 8 and content in text)
-                for text in texts
-            )
-
-        matches: dict[tuple[str | None, int | None], None] = {}
-        for item in self._retrieved.values():
-            if quoted(item.id, item.version, item.content):
-                matches[item.id, item.version] = None
-        for key, version, content in replay:
-            if key is None or version is None:
-                # The structured text is gone. Preserve the existing NULL
-                # barrier for a verbatim repeat of the prior final answer.
-                if (
-                    content
-                    and len(content) >= 8
-                    and any(content in text for text in texts)
-                ):
-                    matches[None, None] = None
-            elif quoted(key, version, content):
-                matches[key, version] = None
-        return list(matches)
+    def citations(self, *texts: str, replay: Iterable[Source] = ()) -> list[Citation]:
+        retrieved = (
+            (key, version, content)
+            for (key, version), content in self._retrieved.items()
+        )
+        return cited_versions(*texts, retrieved=retrieved, replay=replay)
 
     def prepare(self, prompt: str) -> None:
         if self.policy.read != "auto":

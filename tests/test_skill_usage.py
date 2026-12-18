@@ -351,6 +351,37 @@ class SkillUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row.loaded_step)
         self.assertEqual(row.tools_failed, 0)
 
+    async def test_usage_failure_rolls_back_completion_and_allows_retry(self):
+        item = install(self.registry)
+        with open_session(self.home, "demo", self.root) as session:
+            session.record_event(
+                RunEvent(
+                    "skill.selected",
+                    "demo",
+                    "retry",
+                    step=1,
+                    skill_id=item.id,
+                    skill_version=item.version,
+                    skill_trigger="explicit",
+                    detail="explicit",
+                )
+            )
+            event = RunEvent("turn.completed", "demo", "retry")
+            messages = [TextMessage("user", QUERY), DONE]
+            session.db.execute("""CREATE TEMP TRIGGER fail_usage
+                BEFORE UPDATE ON skill_usage BEGIN SELECT RAISE(ABORT, 'usage'); END""")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "usage"):
+                session.record_event(event, messages, citations=[("gone", 1)])
+            self.assertEqual(self.usage.get("retry").turn_status, "unknown")
+            self.assertEqual(session.load(), [])
+            self.assertEqual(session.replay_inputs(1), [])
+            session.db.execute("DROP TRIGGER fail_usage")
+            self.assertTrue(
+                session.record_event(event, messages, citations=[("gone", 1)])
+            )
+            self.assertEqual(self.usage.get("retry").turn_status, "completed")
+            self.assertEqual(session.replay_inputs(1), [(None, None, DONE.content)])
+
     async def test_crash_before_completion_leaves_unknown_outcome(self):
         item = install(self.registry)
         with open_session(self.home, "demo", self.root) as session:

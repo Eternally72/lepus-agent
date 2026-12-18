@@ -48,6 +48,14 @@ class ImportBoundaries(unittest.TestCase):
         for target in ("memory", "skills", "application"):
             self.assertFalse(dependencies("sessions", target))
 
+    def test_only_lineage_manages_turn_citations(self):
+        for path in PACKAGE.rglob("*.py"):
+            if path.name == "schema.py" or path == PACKAGE / "learning/lineage.py":
+                continue
+            self.assertNotIn(
+                "skill_memory_inputs", path.read_text(encoding="utf-8"), path
+            )
+
     def test_local_commands_do_not_open_conversations(self):
         paths = [PACKAGE / "terminal.py"]
         for package in ("skills", "lepus_cli", "lepus_tui"):

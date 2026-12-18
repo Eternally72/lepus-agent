@@ -8,7 +8,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lepus_agent.application.runtime import open_session
+from lepus_agent.application.turns import TurnRecorder
 from lepus_agent.events import RunEvent
+from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, TextMessage
 from lepus_agent.sessions import schema
 from lepus_agent.sessions.events import insert_event
@@ -63,6 +65,36 @@ for name in sys.modules:
             self.assertTrue(session.record_event(self.event, self.messages))
             self.assertFalse(session.record_event(self.event, self.messages))
         self.assertEqual(read_history(self.home, "daily", self.home), self.messages)
+
+    def test_recorder_never_notifies_inside_an_uncommitted_transaction(self):
+        with open_session(self.home, "daily", self.home) as session:
+            seen = []
+            recorder = TurnRecorder(session, track_sources=True, on_event=seen.append)
+            session.db.execute("BEGIN")
+            with self.assertRaises(sqlite3.OperationalError):
+                recorder.start()
+            self.assertTrue(session.db.in_transaction)
+            self.assertEqual(seen, [])
+            session.db.rollback()
+            recorder.start()
+            self.assertEqual([e.kind for e in seen], ["turn.started"])
+
+    def test_replay_deduplicates_references_in_the_actual_window(self):
+        with open_session(self.home, "daily", self.home) as session:
+            item = AtomicStore(session.db, self.home, "seed").record("周报按项目整理")
+            for turn in ("a", "b"):
+                session.record_event(
+                    RunEvent("turn.completed", "daily", turn),
+                    self.messages,
+                    citations=[(item.id, 1)] * 2,
+                )
+            # Legacy messages occupy replay space, but cannot supply scoped evidence.
+            SessionHistory(session.db, "daily").append_turn(self.messages)
+            self.assertEqual(session.replay_inputs(1), [])
+            for count in (2, 3):
+                self.assertEqual(
+                    session.replay_inputs(count), [(item.id, 1, item.content)]
+                )
 
     def test_previous_history_and_summary_entry_points_still_work(self):
         from lepus_agent.memory.history import open_session as legacy_session

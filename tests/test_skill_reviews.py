@@ -516,6 +516,28 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "遗忘"):
             from_turns(self.registry, "demo", "1")
 
+    async def test_forget_during_replay_blocks_learning_even_for_a_shorter_reply(self):
+        store = AtomicStore(self.db, self.root, "seed")
+        item = store.record(PRIVATE)
+        lookup = ToolCall("read", "memory_search", '{"query":"' + item.id + '"}')
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(lookup,)),
+            AssistantMessage("整理清单时，请使用" + PRIVATE),
+        ]
+        await self.turn(prompt="查验收要求")
+
+        async def repeat(messages, *, tools):
+            self.assertIn(PRIVATE, messages[-2].content)
+            self.assertNotIn(PRIVATE, messages[0].content)
+            store.forget(item.id, 1)
+            store.record("另一条无关记录")
+            return AssistantMessage(PRIVATE)
+
+        self.complete.side_effect = repeat
+        await self.turn(prompt="只保留原话")
+        with self.assertRaisesRegex(ValueError, "遗忘"):
+            from_turns(self.registry, "demo", "2")
+
     async def test_upgrade_scrubs_already_forgotten_v17_draft_and_version(self):
         home = self.root / "legacy"
         with schema_at(17):

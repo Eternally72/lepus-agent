@@ -53,6 +53,7 @@ class SkillPackagingTests(unittest.TestCase):
                 "lepus_agent/application/migrations.py",
                 "lepus_agent/application/runtime.py",
                 "lepus_agent/application/session.py",
+                "lepus_agent/application/turns.py",
                 "lepus_agent/sessions/events.py",
                 "lepus_agent/sessions/history.py",
                 "lepus_agent/sessions/locks.py",
@@ -94,6 +95,7 @@ class SkillPackagingTests(unittest.TestCase):
                 "lepus_agent/skills/idle.py",
                 "lepus_agent/learning/analysis.py",
                 "lepus_agent/learning/inbox.py",
+                "lepus_agent/learning/lineage.py",
                 "lepus_agent/learning/observation.py",
                 "lepus_agent/learning/pipeline.py",
                 "lepus_agent/learning/review.py",
@@ -124,6 +126,7 @@ class SkillPackagingTests(unittest.TestCase):
             capture_output=True,
             check=False,
             text=True,
-            timeout=90,
+            # This subprocess runs the entire terminal suite, including TUI waits.
+            timeout=240,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
