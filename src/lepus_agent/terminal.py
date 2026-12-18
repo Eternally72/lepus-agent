@@ -113,6 +113,10 @@ def render_answer(text: str) -> Markdown:
 
 
 def describe_event(event: RunEvent) -> str:
+    if event.kind == "skill.observing":
+        return "回答已保存，正在核对纠正片段…"
+    if event.kind == "skill.observation_failed":
+        return "未能核对纠正片段，本轮回答已保存"
     if event.kind == "memory.extracting":
         return "回答已保存，正在提取待审记忆…"
     if event.kind == "memory.proposed":

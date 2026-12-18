@@ -157,13 +157,65 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
     def test_disabled_learning_and_piped_inputs_do_not_reach_the_model(self):
         self.cli("--skills", "off", "/learn --model example", code=1)
         self.cli(stdin="/learn --model example\n/exit\n")
-        for mode in ("off", "auto", "review", "invalid"):
+        for mode in ("off", "auto", "invalid"):
             os.environ["LEPUS_SKILL_LEARNING"] = mode
             self.cli("/learn --model example", code=1)
         self.assertIn("暂无", self.cli("/learn list"))
         os.environ["LEPUS_SKILL_LEARNING"] = "explicit"
         self.install(enabled=False)
         self.assertIn("复用", self.cli("/learn --model --name project-guide 编写指南"))
+        self.connect.assert_not_called()
+
+    def test_local_observations_and_feedback_commands_use_current_project_turns(self):
+        self.install()
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        session = ("--session", "demo")
+        self.cli(*session, PROMPT)
+        self.assertIn("helpful", self.cli(*session, "/learn feedback last helpful"))
+        self.cli(*session, "不对，请先核对行号")
+        self.assertEqual(self.complete.await_count, 2)
+        self.connect.reset_mock()
+        os.environ.clear()
+        self.cli(*session, "/learn feedback last unhelpful", code=1)
+        self.cli(*session, stdin="/learn feedback 1 unhelpful\n/exit\n")
+        self.cli(*session, "--skills", "off", "/learn feedback 1 clear", code=1)
+        content = self.cli("/learn observations")
+        self.assertIn("用户评价有帮助", content)
+        self.assertIn("用户纠正 · local", content)
+        self.assertNotIn("行号", content)
+        self.assertIn("暂无", self.cli("/learn observations here"))
+        self.assertIn("已清除", self.cli(*session, "/learn feedback 1 clear"))
+        self.assertNotIn("用户评价", self.cli(*session, "/learn observations here"))
+        for command in (
+            "observations all",
+            "feedback 0 helpful",
+            "feedback last yes",
+            "feedback 2",
+        ):
+            self.cli(*session, f"/learn {command}", code=1)
+        self.assertIn("暂无", self.cli("/learn list"))
+        self.connect.assert_not_called()
+
+    async def test_tui_observation_is_local_and_renders_no_private_material(self):
+        self.install()
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        chat = Conversation("demo", {})
+        for prompt in (PROMPT, "验证通过，核对了行号"):
+            await chat.send(prompt, AsyncMock(), lambda event: None)
+        self.assertEqual(self.complete.await_count, 2)
+        self.connect.reset_mock()
+        app = LepusApp(chat)
+        async with app.run_test(size=(62, 19)) as pilot:
+            app.editor.load_text("/learn observations here")
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, SkillDetails)
+            self.assertIn("用户报告验证通过", app.screen.text)
+            self.assertIn("v1", app.screen.text)
+            self.assertNotIn("行号", app.screen.text)
         self.connect.assert_not_called()
 
     async def test_tui_learn_shows_local_draft_and_confirms_discard(self):

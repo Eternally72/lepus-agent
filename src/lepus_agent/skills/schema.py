@@ -170,3 +170,34 @@ SKILL_RELEASES = (
         FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
     )""",
 )
+
+SKILL_OBSERVATIONS = (
+    # Failed and cancelled turns have a terminal event but no chat history.
+    """CREATE INDEX skill_terminal_events ON run_events(session_id,id DESC)
+       WHERE kind IN ('turn.completed','turn.failed','turn.cancelled')""",
+    """CREATE TABLE skill_observed_turns (
+        event_id INTEGER PRIMARY KEY REFERENCES run_events(id),
+        turn_id TEXT NOT NULL UNIQUE, workspace TEXT NOT NULL, session_id TEXT NOT NULL,
+        task_id TEXT NOT NULL, anchor_turn_id TEXT NOT NULL REFERENCES skill_observed_turns(turn_id),
+        skill_id INTEGER, skill_version INTEGER,
+        CHECK((skill_id IS NULL)=(skill_version IS NULL)),
+        FOREIGN KEY(skill_id,skill_version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    """CREATE INDEX skill_tasks_by_workspace ON skill_observed_turns(workspace,session_id,task_id)""",
+    """CREATE TABLE skill_observations (
+        id INTEGER PRIMARY KEY, evidence_key TEXT NOT NULL UNIQUE,
+        turn_id TEXT NOT NULL REFERENCES skill_observed_turns(turn_id),
+        target_turn_id TEXT NOT NULL REFERENCES skill_observed_turns(turn_id),
+        event_id INTEGER NOT NULL REFERENCES run_events(id),
+        source TEXT NOT NULL CHECK(source IN ('correction','verification','tool','turn')),
+        outcome TEXT NOT NULL,
+        analysis TEXT NOT NULL DEFAULT 'local' CHECK(analysis IN ('local','requested','located','unclear','failed')),
+        quote_start INTEGER, quote_end INTEGER,
+        CHECK(source='correction' OR analysis='local'),
+        CHECK((analysis='located' AND quote_start IS NOT NULL AND quote_end IS NOT NULL
+               AND quote_start>=0 AND quote_end>quote_start)
+           OR (analysis!='located' AND quote_start IS NULL AND quote_end IS NULL))
+    )""",
+    "CREATE INDEX skill_observations_by_turn ON skill_observations(turn_id)",
+    "CREATE INDEX skill_observations_by_target ON skill_observations(target_turn_id)",
+)

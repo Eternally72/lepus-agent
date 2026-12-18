@@ -61,6 +61,7 @@ class SkillPackagingTests(unittest.TestCase):
                 "lepus_agent/skills/edits.py",
                 "lepus_agent/skills/patches.py",
                 "lepus_agent/skills/releases.py",
+                "lepus_agent/skills/observations.py",
                 "lepus_agent/lepus_cli/skills.py",
             ):
                 self.assertIn("src/" + path, files)

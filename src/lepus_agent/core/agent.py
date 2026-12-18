@@ -15,6 +15,7 @@ from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.summary import summarize_prefix
 from lepus_agent.provider.base import Message, ModelProvider
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
+from lepus_agent.skills.observations import observe_turn
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
 from lepus_agent.tools import Permission, ToolPolicy, ToolRegistry, build_tools
@@ -107,6 +108,17 @@ async def run_agent(
         except Exception as exc:
             events.emit("turn.failed", detail=type(exc).__name__)
             raise
+        finally:
+            if skill_policy.observing:
+                await observe_turn(
+                    session.db,
+                    workspace,
+                    events,
+                    prompt,
+                    provider,
+                    skill_policy,
+                    budget,
+                )
         if memory_policy.write == "review" and not (
             policy
             and any(

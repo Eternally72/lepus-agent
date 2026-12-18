@@ -22,12 +22,14 @@ async def execute_tool(
     step: int | None = None,
     check_active: Callable[[], None] | None = None,
 ) -> ToolResult:
-    def emit(kind: str) -> None:
-        events.emit(kind, step=step, tool_name=call.name, tool_call_id=call.id)
+    def emit(kind: str, detail: str | None = None) -> None:
+        events.emit(
+            kind, step=step, tool_name=call.name, tool_call_id=call.id, detail=detail
+        )
 
     tool = registry.get(call.name)
     if tool is None:
-        emit("tool.failed")
+        emit("tool.failed", "unknown_tool")
         return ToolResult(call.id, f"工具调用失败：未知工具 {call.name}")
 
     logger.debug("执行工具 %s，调用 ID %s", call.name, call.id)
@@ -36,7 +38,7 @@ async def execute_tool(
         if not isinstance(arguments, dict):
             raise TypeError("参数必须是 JSON 对象")
     except (ValueError, TypeError) as exc:
-        emit("tool.failed")
+        emit("tool.failed", "invalid_arguments")
         return ToolResult(call.id, f"工具调用失败：{exc}")
 
     policy = policy or ToolPolicy()
@@ -70,13 +72,16 @@ async def execute_tool(
         emit("tool.denied")
         return ToolResult(call.id, f"用户拒绝了 {call.name} 的变更")
     except (ValueError, TypeError) as exc:
-        emit("tool.failed")
+        emit("tool.failed", "invalid_input")
         return ToolResult(call.id, f"工具调用失败：{exc}")
     except asyncio.CancelledError:
         emit("tool.cancelled")
         raise
-    except Exception:
-        emit("tool.failed")
+    except Exception as exc:
+        emit(
+            "tool.failed",
+            "timeout" if isinstance(exc, TimeoutError) else "execution_error",
+        )
         logger.exception("工具 %s 执行异常，调用 ID %s", call.name, call.id)
         return ToolResult(call.id, f"工具调用失败：{call.name} 执行异常")
     emit("tool.succeeded")

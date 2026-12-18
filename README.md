@@ -408,7 +408,7 @@ CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例�
 
 **仅在明确加上 `--model` 时才将所选材料发送给配置的模型**，例如 `/learn --model --turns last`。模型没有工具权限。材料上限为 16 KiB，包含会话整理时添加的文字。系统会拦截部分常见的凭据格式，仍请事先移除隐私信息，尤其是回答中可能引用的文件内容。超时、取消或返回格式错误时不保存草稿。
 
-学习默认使用 `LEPUS_SKILL_LEARNING=explicit`。在 `.env` 中设为 `off` 或启动时传入 `--skills off` 可关闭创建、编辑、批准和发布。仍可查看记录、拒绝待审补丁和删除未发布草稿。
+学习默认使用 `LEPUS_SKILL_LEARNING=explicit`。在 `.env` 中设为 `off` 或启动时传入 `--skills off` 可关闭创建、编辑、批准、发布、评价和[技能观察](#技能观察)。仍可查看记录、拒绝待审补丁和删除未发布草稿。
 
 ## 编辑技能规则
 
@@ -536,9 +536,34 @@ with open_session(profile_home(), "usage-review") as session:
         print(row.loaded_step, row.skip_reason, row.tools_succeeded, row.turn_status, row.feedback)
 ```
 
-在同一个 `with` 块中可用 `usage.get(turn_id)` 查询某轮。确认实际体验后，可用 `usage.set_feedback(turn_id, "helpful")` 或 `usage.set_feedback(turn_id, "unhelpful")` 评价已加载技能并完成回答的轮次，传入 `None` 可撤销。反馈目前通过 Python 接口维护。
+在同一个 `with` 块中可用 `usage.get(turn_id)` 查询某轮。确认实际体验后，可用 `usage.set_feedback(turn_id, "helpful")` 或 `usage.set_feedback(turn_id, "unhelpful")` 评价已加载技能并完成回答的轮次，传入 `None` 可撤销。
+
+在 CLI 或 TUI 中，`/learn feedback last helpful` 评价本会话最后一轮已完成的回答。如果该轮没有加载技能，命令会报错。也可以用 `/learn turns` 查编号，再用 `/learn feedback 2 unhelpful` 或 `/learn feedback 2 clear` 修改或撤销第 2 轮的评价。
 
 工具成功仅表示对应调用完成，`skill_view` 本身不计入工作工具。即使轮次为 `completed`，没有明确反馈时技能效果仍未知。模型超时、执行失败、取消和未观察到结束事件分别记作 `timeout`、`failed`、`cancelled` 和 `unknown`。
+
+## 技能观察
+
+默认只接受显式学习命令。要从日常对话中积累观察记录，可以在 `.env` 中启用 `review`。建议先用以下配置试用，观察过程只在本地运行，正常问答仍使用已配置的模型。
+
+```dotenv
+LEPUS_SKILL_LEARNING=review
+LEPUS_SKILL_OBSERVATION_CALLS=0
+```
+
+重启 CLI 或 TUI，在同一会话中依次输入下列内容。无需预先安装技能。
+
+```text
+请统计这张清单里的条目数量。苹果、茶、梨、咖啡。
+不对，应该先按水果和饮品分组，再统计各组数量。
+/learn observations here
+```
+
+`/learn observations here` 只查本会话，`/learn observations` 查当前项目最近 20 条。箭头从反馈轮指向被评价的轮次。终端只显示任务和轮次的短编号、技能版本、来源及结果，不展示纠正原文。用户报告的“测试通过”、工具调用成功和“有帮助”分别保留，任何一项都不会自动批准技能。
+
+**额外请求的范围**　在 `review` 下省略 `LEPUS_SKILL_OBSERVATION_CALLS` 时，每个项目的每个会话默认最多额外请求 1 次，可改为其他非负整数。只有首次识别出具体纠正、能关联前序任务且预算充足时，才会把固定指令和**本轮用户输入全文**（去掉技能点名，最多 2 KiB）交给配置的模型定位原文。该请求不带工具、历史或回答。疑似凭据会被跳过，但检测无法覆盖所有隐私内容。请求会增加等待时间和模型费用，超时设为 8 秒，失败也占用次数。
+
+观察只处理开启后的新轮次。同一会话内按任务和证据来源合并重试及重复纠正。任务关联依赖有限的中英文表达，可能漏掉改写，也可能合并同一任务中的不同纠正。分析失败时保留本地记录，不重试对话。当前阶段不会据此创建草稿、改写技能或影响检索。详见[观察约定](docs/skills-plan.md#s31-观察约定)。
 
 ## Skills 离线评测
 

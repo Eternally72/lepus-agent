@@ -36,9 +36,14 @@ def profile_home(env_file: Path | None = None) -> Path:
 
 
 def skill_policy(values: dict[str, str | None], override: str | None) -> SkillPolicy:
+    try:
+        calls = int(values.get("LEPUS_SKILL_OBSERVATION_CALLS") or "1")
+    except ValueError as exc:
+        raise ValueError("LEPUS_SKILL_OBSERVATION_CALLS 应为非负整数") from exc
     return SkillPolicy(
         override or values.get("LEPUS_SKILL_ACTIVATION") or "explicit",
         values.get("LEPUS_SKILL_LEARNING") or "explicit",
+        calls,
     )
 
 

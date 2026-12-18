@@ -91,7 +91,11 @@ def _progress(event: RunEvent) -> None:
             f"  · {describe_event(event)}，使用 /review 或 uv run lepus-memory candidates 查看",
             file=sys.stderr,
         )
-    elif event.tool_call_id or event.kind.startswith("memory."):
+    elif (
+        event.tool_call_id
+        or event.kind.startswith("memory.")
+        or event.kind in {"skill.observing", "skill.observation_failed"}
+    ):
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 
 

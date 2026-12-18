@@ -10,12 +10,16 @@ from lepus_agent.memory.history import open_session
 
 from . import learning, patches, releases
 from .commands import open_registry
+from .observations import SkillObservationStore, describe_observations
 from .policy import SkillPolicy
 from .store import SkillRegistry
+from .usage import SkillUsageStore
 
 HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能草稿
  /learn --file 路径      从项目内的 UTF-8 文本整理
  /learn turns           查看本会话最近 20 轮的编号
+ /learn observations [here]   查看当前项目的观察记录，here 限本会话
+ /learn feedback 轮次 helpful|unhelpful|clear   评价已加载的技能，可用 last
  /learn --turns 1,3-4   选取最多 8 轮，last 表示最近一轮
  /learn list            查看当前项目的技能草稿
  /learn show 编号       查看完整草稿
@@ -32,9 +36,20 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn releases         查看当前项目的学习发布记录
  目标用 project/名称、global/名称 或 draft/草稿编号。
  仅显式加 --model 才会发送所选材料或目标规则和修改要求。
+ 普通对话的观察单独由 LEPUS_SKILL_LEARNING=review 开启。
  草稿和补丁不会自动发布或启用。"""
 
-READ_ONLY = {"help", "list", "show", "turns", "rules", "patches", "patch", "releases"}
+READ_ONLY = {
+    "help",
+    "list",
+    "show",
+    "turns",
+    "rules",
+    "patches",
+    "patch",
+    "releases",
+    "observations",
+}
 
 
 def _number(value: str) -> int:
@@ -52,6 +67,21 @@ def parse_learn(line: str) -> argparse.Namespace:
         )
     first, *rest = raw.split(maxsplit=1)
     value = rest[0] if rest else ""
+    if first == "observations":
+        if value not in {"", "here"}:
+            raise ValueError("用法 /learn observations [here]")
+        return argparse.Namespace(action="learn", operation=first, here=value == "here")
+    if first == "feedback":
+        match = re.fullmatch(
+            r"(last|[1-9][0-9]{0,8})\s+(helpful|unhelpful|clear)", value
+        )
+        if not match:
+            raise ValueError(
+                "用法 /learn feedback 轮次编号或 last helpful|unhelpful|clear"
+            )
+        return argparse.Namespace(
+            action="learn", operation=first, turn=match[1], rating=match[2]
+        )
     if first == "publish":
         match = re.fullmatch(
             r"((?:draft|patch)/[1-9][0-9]{0,18})(?:\s+--confirm\s+([a-f0-9]{20}))?",
@@ -165,6 +195,28 @@ async def execute(
     if operation not in {"edit", "create"}:
         with open_registry(home) as registry:
             match operation:
+                case "observations":
+                    store = SkillObservationStore(registry.db, Path(registry.workspace))
+                    return describe_observations(
+                        store.list(session_id=session_id if args.here else None)
+                    )
+                case "feedback":
+                    load_policy().require_learning()
+                    # Use the same project/session numbering as /learn turns.
+                    order = "DESC" if args.turn == "last" else "ASC"
+                    offset = 0 if args.turn == "last" else int(args.turn) - 1
+                    row = registry.db.execute(
+                        f"""SELECT turn_id FROM turns WHERE workspace=? AND session_id=?
+                        ORDER BY id {order} LIMIT 1 OFFSET ?""",
+                        (registry.workspace, session_id, offset),
+                    ).fetchone()
+                    if not row or not row[0]:
+                        raise ValueError("当前会话未找到指定轮次")
+                    usage = SkillUsageStore(registry.db, Path(registry.workspace))
+                    item = usage.set_feedback(
+                        row[0], None if args.rating == "clear" else args.rating
+                    )
+                    return f"技能 #{item.skill_id} v{item.skill_version} · {item.feedback or '已清除评价'}"
                 case "turns":
                     return learning.turn_list(registry, session_id)
                 case "list":

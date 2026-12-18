@@ -12,16 +12,23 @@ from .models import SkillDocument
 class SkillPolicy:
     activation: str = "explicit"
     learning: str = "explicit"
+    observation_calls: int = 1
 
     def __post_init__(self) -> None:
-        if self.learning not in ("off", "explicit"):
-            raise ValueError("LEPUS_SKILL_LEARNING 应为 off 或 explicit")
+        if self.learning not in ("off", "explicit", "review"):
+            raise ValueError("LEPUS_SKILL_LEARNING 应为 off、explicit 或 review")
+        if type(self.observation_calls) is not int or self.observation_calls < 0:
+            raise ValueError("LEPUS_SKILL_OBSERVATION_CALLS 应为非负整数")
         if self.activation not in ("off", "explicit", "auto"):
             raise ValueError("LEPUS_SKILL_ACTIVATION 应为 off、explicit 或 auto")
 
     def require_learning(self) -> None:
         if self.learning == "off" or self.activation == "off":
             raise ValueError("本次已关闭技能学习")
+
+    @property
+    def observing(self) -> bool:
+        return self.learning == "review" and self.activation != "off"
 
 
 DEFAULT_SKILL_POLICY = SkillPolicy()

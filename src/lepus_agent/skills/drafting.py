@@ -169,7 +169,12 @@ async def request_fields(
         raise ProviderTimeout("生成技能草稿超时") from exc
     if response.tool_calls or not response.content:
         raise ValueError("模型未返回纯文本技能草稿")
-    body = response.content.strip()
+    return parse_fields(response.content, fields)
+
+
+def parse_fields(body: str, fields: set[str]) -> dict:
+    """Accept only a single object with the requested keys and plain text values."""
+    body = body.strip()
     # Some compatible providers enclose the whole answer in one Markdown block.
     fenced = re.fullmatch(
         r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", body, re.DOTALL | re.IGNORECASE
