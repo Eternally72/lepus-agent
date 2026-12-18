@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from rich.markdown import Markdown
 
-from lepus_agent.application.runtime import open_session
+from lepus_agent.application.runtime import open_local_memory, open_registry
 from lepus_agent.cli import ask, assess_from_model, draft_from_model, edit_from_model
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
@@ -28,7 +28,7 @@ from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.sessions.history import SessionSummary, list_sessions, read_history
-from lepus_agent.sessions.summary import load_digest
+from lepus_agent.sessions.summary import read_digest
 from lepus_agent.skills import (
     ReviewInstall,
     SkillInfo,
@@ -36,7 +36,6 @@ from lepus_agent.skills import (
     learning,
 )
 from lepus_agent.skills.assessments import Configuration
-from lepus_agent.skills.commands import open_registry
 from lepus_agent.skills.engine import activate
 from lepus_agent.skills.idle import IdleMaintenance
 from lepus_agent.skills.judgment import ReleasePolicy
@@ -317,8 +316,8 @@ class Conversation:
     def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
         # The review UI also works offline, without model credentials.
         policy = self._memory_policy()
-        with open_session(self.home, "__local_memory__") as session:
-            yield AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}"), policy
+        with open_local_memory(self.home) as store:
+            yield store, policy
 
     def candidates(self) -> list[Candidate]:
         with self._inspect() as (store, policy):
@@ -368,11 +367,8 @@ class Conversation:
             return f"已保存项目声明 {item.signal} · {item.id} v{item.version}"
 
     def summary(self) -> str:
-        with self._inspect() as (store, _):
-            return (
-                load_digest(store.db, store.workspace, self.session_id).render()
-                or "本会话尚无压缩摘要"
-            )
+        digest = read_digest(self.home, Path.cwd(), self.session_id)
+        return digest.render() or "本会话尚无压缩摘要"
 
     def select(self, session_id: str | None = None) -> None:
         if session_id is not None and not session_id.strip():

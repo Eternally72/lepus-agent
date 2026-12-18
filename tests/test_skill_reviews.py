@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
 from lepus_agent.application import migrations
-from lepus_agent.application.runtime import open_session
+from lepus_agent.application.runtime import open_local_memory, open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage
@@ -366,6 +366,22 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(PRIVATE, self.file.read_text())
         self.assertFalse(self.registry.list())
         with open_session(self.home, "resume"):
+            self.assertNotIn(PRIVATE, self.file.read_text())
+            self.assertFalse(
+                self.db.execute(
+                    "SELECT 1 FROM skill_withdrawals WHERE file_pending"
+                ).fetchone()
+            )
+
+    async def test_management_without_a_conversation_retries_pending_erasure(self):
+        store, memory = await self.draft()
+        self.publish()
+        with patch("lepus_agent.skills.publication.clean_forgotten"):
+            store.forget(memory.id, 1)
+        self.assertIn(PRIVATE, self.file.read_text())
+        with migrations.open_state(self.home):
+            self.assertIn(PRIVATE, self.file.read_text())
+        with open_local_memory(self.home):
             self.assertNotIn(PRIVATE, self.file.read_text())
             self.assertFalse(
                 self.db.execute(

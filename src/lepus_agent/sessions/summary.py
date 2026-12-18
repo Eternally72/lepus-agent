@@ -4,8 +4,10 @@ import json
 import re
 import sqlite3
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from lepus_agent.learning.sources import sensitive, summary_turns
+from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.transaction import new_transaction
 
 from .history import SessionHistory
@@ -78,6 +80,16 @@ def load_digest(
         (workspace, session_id),
     ).fetchone()
     return SessionDigest(**json.loads(row[0])) if row else SessionDigest()
+
+
+def read_digest(home: Path, workspace: Path, session_id: str) -> SessionDigest:
+    """Browse a saved summary without initializing a profile or upgrading old data."""
+    with open_readonly(home) as db:
+        if db is None or not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_summaries'"
+        ).fetchone():
+            return SessionDigest()
+        return load_digest(db, str(workspace.resolve()), session_id)
 
 
 def summarize_prefix(session: SessionHistory, replayed: int) -> str:

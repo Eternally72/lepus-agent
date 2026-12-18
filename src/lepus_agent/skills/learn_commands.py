@@ -6,7 +6,7 @@ import shlex
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from lepus_agent.application.runtime import open_session
+from lepus_agent.application.runtime import Operation, open_registry
 
 from . import (
     admission,
@@ -22,12 +22,10 @@ from . import (
     rollouts,
 )
 from .classification import CATEGORIES
-from .commands import open_registry
 from .frontmatter import validate_name
 from .judgment import ReleasePolicy
 from .observations import SkillObservationStore, describe_observations
 from .policy import SkillPolicy
-from .store import SkillRegistry
 from .usage import SkillUsageStore
 
 HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能草稿
@@ -499,8 +497,7 @@ async def execute(
 
     policy = load_policy()
     policy.require_learning()
-    with open_session(home, "__local_learning__") as session:
-        registry = SkillRegistry(session.db, home, Path.cwd())
+    with open_registry(home, operation=Operation.LEARNING) as registry:
         if operation == "edit":
             return await patches.propose_edit(
                 registry,

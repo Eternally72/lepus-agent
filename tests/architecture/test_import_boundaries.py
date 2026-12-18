@@ -48,6 +48,15 @@ class ImportBoundaries(unittest.TestCase):
         for target in ("memory", "skills", "application"):
             self.assertFalse(dependencies("sessions", target))
 
+    def test_local_commands_do_not_open_conversations(self):
+        paths = [PACKAGE / "terminal.py"]
+        for package in ("skills", "lepus_cli", "lepus_tui"):
+            paths.extend((PACKAGE / package).rglob("*.py"))
+        for path in paths:
+            self.assertNotIn(
+                "lepus_agent.application.runtime.open_session", imports(path), path
+            )
+
     def test_legacy_session_imports_are_only_for_external_callers(self):
         for path in PACKAGE.rglob("*.py"):
             for name in imports(path):

@@ -253,14 +253,12 @@ from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory
 
+from lepus_agent.application.runtime import open_registry
 from lepus_agent.config import profile_home
-from lepus_agent.application.runtime import open_session
-from lepus_agent.skills import SkillRegistry
 
 root = profile_home()
 root.mkdir(parents=True, exist_ok=True, mode=0o700)
-with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as session:
-    registry = SkillRegistry(session.db, Path(tmp), Path.cwd())
+with TemporaryDirectory(dir=root) as tmp, open_registry(Path(tmp)) as registry:
     copytree("tests/fixtures/skills/project-guide", registry.project_dir / "project-guide")
     for issue in registry.scan():
         print(issue.ref, issue.reason)
@@ -271,7 +269,7 @@ with TemporaryDirectory(dir=root) as tmp, open_session(Path(tmp), "demo") as ses
     print(registry.resolve(item.ref).document.name)  # project-guide
 ```
 
-实际使用时将同一个 `profile_home()` 目录传给 `open_session` 和 `SkillRegistry`。把可信文本放在 `registry.project_dir / "<name>" / "SKILL.md"`，跨项目共用的文件放在 `registry.global_dir` 下的同名结构中。手动修改后调用 `scan()`。新发现的技能与新版本默认停用，确认版本后才进入索引。用 `snapshot(ref, version=1)` 可查看旧版。
+实际使用时用 `open_registry(profile_home())` 打开当前项目的技能库。把可信文本放在 `registry.project_dir / "<name>" / "SKILL.md"`，跨项目共用的文件放在 `registry.global_dir` 下的同名结构中。手动修改后调用 `scan()`。新发现的技能与新版本默认停用，确认版本后才进入索引。用 `snapshot(ref, version=1)` 可查看旧版。
 
 项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。用[独立命令或终端面板](#管理技能版本)即可完成启停和版本管理。
 
@@ -530,12 +528,12 @@ for hit in search_skills(registry, "请整理项目启动指南"):
 ```python
 from pathlib import Path
 
+from lepus_agent.application.runtime import open_registry
 from lepus_agent.config import profile_home
-from lepus_agent.application.runtime import open_session
 from lepus_agent.skills import SkillUsageStore
 
-with open_session(profile_home(), "usage-review") as session:
-    usage = SkillUsageStore(session.db, Path.cwd())
+with open_registry(profile_home()) as registry:
+    usage = SkillUsageStore(registry.db, Path(registry.workspace))
     for row in usage.list(session_id="repo", limit=10):
         print(row.turn_id, row.skill_id, row.skill_version, row.trigger)
         print(row.loaded_step, row.skip_reason, row.tools_succeeded, row.turn_status, row.feedback)
@@ -842,6 +840,7 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 
 - `src/lepus_agent/storage/` 管理 SQLite 连接、事务和迁移执行。`application/migrations.py` 注册全库迁移并提供 `open_state(home)`，`shared/lexical.py` 提供 Memory、Skills 和 Learning 共用的文本处理。详见[存储重构与验证](docs/storage-refactor.md)。
 - `src/lepus_agent/sessions/` 负责会话历史、事件、摘要和会话锁。使用 `application.runtime.open_session()` 打开对话，用 `sessions.history.list_sessions()` 和 `read_history()` 只读浏览。
+- `src/lepus_agent/application/runtime.py` 管理操作锁、数据库连接和遗忘后的清理重试。管理技能用 `open_registry(home)`，管理记忆用 `open_local_memory(home)`，都无需会话名称。
 - `src/lepus_agent/lepus_cli/main.py` 处理行式对话、斜杠命令和单次问答。
 - `src/lepus_agent/lepus_tui/` 使用 Textual 实现全屏对话、快捷键、工具审批和会话选择。
 - `src/lepus_agent/terminal.py` 为两个界面提供会话切换、历史读取、事件展示和工具详情。`src/lepus_agent/cli.py` 保留 `lepus` 命令入口和调用 Agent 的 `ask()`。

@@ -6,13 +6,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import time
 
+from lepus_agent.application.runtime import open_registry
 from lepus_agent.config import Settings
 from lepus_agent.core.context import DEFAULT_BUDGET
 from lepus_agent.learning.sources import sensitive
 from lepus_agent.provider.base import ModelProvider, ProviderError
 from lepus_agent.storage.transaction import write_transaction
 
-from .commands import open_registry
 from .fixtures import GROUPS, parse_suite
 from .generation import SkillCandidate, load_candidate
 from .learning import from_file

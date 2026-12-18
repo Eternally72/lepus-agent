@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Timer
 from time import time
 
-from lepus_agent.application.runtime import open_session
+from lepus_agent.application.runtime import Operation, open_runtime
 from lepus_agent.config import environment, profile_home, skill_policy
 from lepus_agent.storage.database import STATE_FILE
 from lepus_agent.tools import Permission
@@ -66,8 +66,7 @@ class IdleMaintenance:
         try:
             if not self._enabled():
                 return
-            with open_session(self.home, "__idle_skills__") as session:
-                db = session.db
+            with open_runtime(self.home, operation=Operation.IDLE) as db:
                 db.execute("PRAGMA busy_timeout=50")
                 previous = db.execute(
                     """SELECT created_at,next_id,result FROM skill_maintenance_runs

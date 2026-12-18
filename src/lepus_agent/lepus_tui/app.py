@@ -10,9 +10,10 @@ from textual.message import Message
 from textual.widgets import Button, Footer, Static, TextArea
 from textual.worker import Worker, WorkerState
 
+from lepus_agent.application.runtime import open_registry
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
-from lepus_agent.skills.commands import READ_ONLY, execute, open_registry, parse_slash
+from lepus_agent.skills.commands import READ_ONLY, execute, parse_slash
 from lepus_agent.skills.engine import split_selector
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.learning import show_draft

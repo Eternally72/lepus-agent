@@ -6,9 +6,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 
+from lepus_agent.application.runtime import open_registry
 from lepus_agent.sessions.history import SessionSummary
 from lepus_agent.skills import SkillPreview, management
-from lepus_agent.skills.commands import open_registry
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.proposals import Proposal, describe_proposal
 from lepus_agent.skills.reviews import PendingReview, accepted, pending

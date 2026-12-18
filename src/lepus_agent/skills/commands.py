@@ -2,18 +2,15 @@
 
 import argparse
 import shlex
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
-from lepus_agent.application.runtime import open_session
+from lepus_agent.application.runtime import Operation, open_registry
 from lepus_agent.tools import Permission
 
 from . import audit, checks, maintenance, management, updates
 from .install import install_skill
 from .preview import ReviewInstall, SkillPreview, preview_skill
 from .sources import InstallRequest
-from .store import SkillRegistry
 
 READ_ONLY = {
     "show",
@@ -136,12 +133,6 @@ def parse_slash(line: str) -> argparse.Namespace:
         ) from exc
 
 
-@contextmanager
-def open_registry(home: Path) -> Iterator[SkillRegistry]:
-    with open_session(home, "__local_skills__") as session:
-        yield SkillRegistry(session.db, home, Path.cwd())
-
-
 async def execute(
     home: Path,
     args: argparse.Namespace,
@@ -155,8 +146,7 @@ async def execute(
         request = InstallRequest(args.source, args.scope, args.ref, args.subdir)
         if action == "preview":
             return await preview_skill(request, workspace=Path.cwd(), home=home)
-        with open_session(home, "__local_install__") as session:
-            registry = SkillRegistry(session.db, home, Path.cwd())
+        with open_registry(home, operation=Operation.INSTALL) as registry:
             return (await install_skill(registry, request, review=review)).describe()
     with open_registry(home) as registry:
         if action == "audit":
