@@ -57,6 +57,11 @@ HELP = """ /new [名称]      开始新会话
  /skill apply 范围/名称 更新编号 --version 当前版本   发布为停用的新版本
  /skill discard 范围/名称 更新编号   取消更新
  /skills scan    登记托管目录的手动改动
+ /skills check [--limit 数量] [--after 起点]   检查重复、引用和依赖
+ /skills merge-preview 保留技能 参考技能    对照两项技能的规则
+ /skills pin|unpin|archive|restore 范围/名称 版本号    固定、归档或恢复
+ /skills importance 范围/名称 版本号 0～1|clear    标注重要性
+ /skills archived    查看已归档技能
  /skills preview 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills install 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills enable|disable 范围/名称 版本号   启停指定版本，全局技能影响所有项目
@@ -130,7 +135,13 @@ def _learn(chat: Conversation, line: str, *, interactive: bool = False) -> None:
 
 def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None:
     if line.strip() != "/skills":
-        skills.run(parse_slash(line), chat.home, interactive=interactive)
+        skills.run(
+            parse_slash(line),
+            chat.home,
+            interactive=interactive,
+            overrides=chat.overrides,
+            memory_options=chat.memory_options,
+        )
         return
     mode = chat.skill_mode
     print(f"技能模式 · {mode}")

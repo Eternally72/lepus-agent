@@ -75,6 +75,8 @@ class SkillPackagingTests(unittest.TestCase):
                 "lepus_agent/skills/decisions.py",
                 "lepus_agent/skills/rollouts.py",
                 "lepus_agent/skills/monitoring.py",
+                "lepus_agent/skills/checks.py",
+                "lepus_agent/skills/maintenance.py",
                 "lepus_agent/lepus_cli/skills.py",
             ):
                 self.assertIn("src/" + path, files)

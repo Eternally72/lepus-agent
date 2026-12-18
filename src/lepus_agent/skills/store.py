@@ -28,7 +28,7 @@ _OWNERS = {
     "learned": "agent",
 }
 _INFO = """SELECT s.id,s.workspace,s.name,s.origin,s.owner,s.version,s.status,s.enabled,
-    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases
+    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases,{flags}
     FROM skills s JOIN skill_versions v ON v.skill_id=s.id AND v.version=s.version
     WHERE s.workspace IN ('',?)"""
 
@@ -48,6 +48,9 @@ class SkillInfo:
     aliases: tuple[str, ...]
     categories: tuple[str, ...]
     local_aliases: tuple[str, ...]
+    pinned: bool = False
+    importance: float | None = None
+    archived: bool = False
 
     @property
     def ref(self) -> str:
@@ -89,10 +92,14 @@ class SkillRegistry:
         self._dirs = directories(home, self.workspace)
         self.project_dir = self._dirs["project"].path
         self.global_dir = self._dirs["global"].path
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        self._info = _INFO.format(
+            flags="s.pinned,s.importance,s.archived" if version >= 23 else "0,NULL,0"
+        )
         recover(self)
 
     def _entries(self, where: str, *args) -> list[SkillInfo]:
-        rows = self.db.execute(_INFO + where, (self.workspace, *args))
+        rows = self.db.execute(self._info + where, (self.workspace, *args))
         return [
             SkillInfo(
                 *row[:7],
@@ -101,6 +108,9 @@ class SkillRegistry:
                 tuple(json.loads(row[10])),
                 tuple(json.loads(row[11])),
                 tuple(json.loads(row[12])),
+                bool(row[13]),
+                row[14],
+                bool(row[15]),
             )
             for row in rows
         ]
@@ -171,6 +181,8 @@ class SkillRegistry:
         return SkillVersion(item.id, version, *row[:4], doc, rules)
 
     def _check_file(self, item: SkillInfo) -> None:
+        if item.archived:
+            raise ValueError("技能已归档，请先恢复并核对文件")
         if item.status == "invalid" and self.withdrawn(skill_id=item.id):
             raise ValueError("来源记忆已纠正或遗忘，技能已暂停")
         if item.status != "ready":
@@ -330,6 +342,8 @@ class SkillRegistry:
         old = existing[0] if existing else None
         if old and self.withdrawn(skill_id=old.id):
             raise ValueError("来源记忆已纠正或遗忘，不能恢复该技能")
+        if old and old.archived:
+            raise ValueError("技能已归档，请先恢复再登记")
         if old and origin and old.origin != origin:
             raise ValueError("不能更换已登记技能的来源")
         if old and not upstream and old.content_hash == doc.content_hash:
@@ -435,6 +449,8 @@ class SkillRegistry:
         for ref in sorted(existing.keys() | found.keys()):
             directory = found.get(ref)
             old = existing.get(ref)
+            if old and old.archived:
+                continue
             if old and old.status == "invalid" and self.withdrawn(skill_id=old.id):
                 issues.append(ScanIssue(ref, "来源记忆已纠正或遗忘，技能已暂停"))
                 continue

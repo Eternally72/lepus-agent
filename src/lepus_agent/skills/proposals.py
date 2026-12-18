@@ -129,6 +129,8 @@ def _library(registry: SkillRegistry) -> list[_Document]:
     """Compare verified snapshots, including disabled skills and unpublished drafts."""
     docs = []
     for item in registry.list(include_disabled=True):
+        if item.archived:
+            continue
         if item.status == "invalid" and registry.withdrawn(skill_id=item.id):
             continue
         snap = registry.snapshot(item.id, version=item.version)

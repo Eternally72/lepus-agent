@@ -27,8 +27,17 @@ def matches(item: SkillInfo, query: str) -> bool:
     return all(term in haystack for term in normalize(query).split())
 
 
+def state_label(item: SkillInfo) -> str:
+    state = "已归档" if item.archived else "已启用" if item.enabled else "未启用"
+    if item.pinned:
+        state += " · 已固定"
+    if item.importance is not None:
+        state += f" · 重要性 {item.importance:g}"
+    return state
+
+
 def label(item: SkillInfo, problem: str = "") -> str:
-    state = "已启用" if item.enabled else "未启用"
+    state = state_label(item)
     if item.status != "ready":
         state += f" · {item.status}"
     text = f"不可用 · {problem}" if problem else item.description
@@ -56,7 +65,7 @@ def show(registry: SkillRegistry, ref: str, version: int | None = None) -> str:
     snap = registry.snapshot(
         item.id, version=item.version if version is None else version
     )
-    state = "已启用" if item.enabled else "未启用"
+    state = state_label(item)
     lines = [
         f"{item.ref} v{snap.version}  ·  当前 v{item.version}（{state} · {item.status}）",
         f"来源   {_source(registry, item, snap.version)}",

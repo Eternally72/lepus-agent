@@ -16,6 +16,7 @@ from lepus_agent.skills.commands import READ_ONLY, execute, open_registry, parse
 from lepus_agent.skills.engine import split_selector
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.learning import show_draft
+from lepus_agent.skills.maintenance import ACTIONS
 from lepus_agent.skills.patches import show_patch
 from lepus_agent.skills.proposals import proposals
 from lepus_agent.skills.releases import ReleasePreview
@@ -192,6 +193,7 @@ class LepusApp(App[None]):
                 self.action_proposals()
                 return
             if args.action not in READ_ONLY | {
+                *ACTIONS,
                 "install",
                 "update",
                 "apply",
@@ -271,12 +273,20 @@ class LepusApp(App[None]):
                     SkillDetails(args.ref, details, question)
                 ):
                     return
-            result = await execute(self.chat.home, args, review=self._review_install)
+            result = await execute(
+                self.chat.home,
+                args,
+                review=self._review_install,
+                overrides=self.chat.overrides,
+                memory_options=self.chat.memory_options,
+            )
             if isinstance(result, SkillPreview):
                 await self.push_screen_wait(SkillReview(result))
                 return
             if args.action not in {"install", "apply", "discard"}:
-                await self.push_screen_wait(SkillDetails(args.ref, result))
+                await self.push_screen_wait(
+                    SkillDetails(getattr(args, "ref", "技能库"), result)
+                )
                 return
         except InstallDeclined:
             return

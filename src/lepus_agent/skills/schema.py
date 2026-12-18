@@ -1,5 +1,22 @@
 """Skill tables installed by the shared state.db migration sequence."""
 
+SKILL_LIBRARY = (
+    "ALTER TABLE skills ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))",
+    "ALTER TABLE skills ADD COLUMN importance REAL CHECK(importance BETWEEN 0 AND 1)",
+    """ALTER TABLE skills ADD COLUMN archived INTEGER NOT NULL DEFAULT 0
+       CHECK(archived=0 OR (archived=1 AND enabled=0 AND pinned=0))""",
+    """CREATE TABLE skill_signatures (
+        skill_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, body TEXT NOT NULL, steps TEXT,
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    "CREATE INDEX skill_by_body ON skill_signatures(body)",
+    "CREATE INDEX skill_by_steps ON skill_signatures(steps) WHERE steps IS NOT NULL",
+    """CREATE TRIGGER invalidate_skill_signature AFTER UPDATE OF version,status,archived ON skills
+       WHEN old.version!=new.version OR new.status!='ready' OR new.archived=1
+       BEGIN DELETE FROM skill_signatures WHERE skill_id=new.id; END""",
+    "CREATE INDEX usage_by_skill ON skill_usage(workspace,skill_id,created_at) WHERE loaded_step IS NOT NULL",
+)
+
 SKILL_INSTALLS = (
     # Each attempt owns its provenance. Retries never rewrite the original source.
     """CREATE TABLE skill_sources (

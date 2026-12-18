@@ -6,16 +6,31 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from lepus_agent.config import environment
+from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.history import open_session
+from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.tools import Permission, ToolPolicy, build_tools
 
-from . import management, updates
+from . import checks, maintenance, management, updates
 from .install import install_skill
 from .preview import ReviewInstall, SkillPreview, preview_skill
 from .sources import InstallRequest
 from .store import SkillRegistry
 
-READ_ONLY = {"show", "history", "diff", "list", "preview", "pending"}
+READ_ONLY = {
+    "show",
+    "history",
+    "diff",
+    "list",
+    "preview",
+    "pending",
+    "archived",
+    "check",
+    "merge-preview",
+}
 MUTATIONS = {
+    *maintenance.ACTIONS,
     "install",
     "scan",
     "enable",
@@ -51,6 +66,19 @@ def parser(*, slash: bool = False) -> argparse.ArgumentParser:
         "query", nargs="?", default="", help="名称、别名、简介、分类或来源类型"
     )
     command("scan", "扫描托管目录，登记新文件和手动修改，变更后保持停用")
+    command("archived", "列出已归档技能")
+    check = command("check", "检查重复、失效引用和过期依赖，不修改技能")
+    check.add_argument("--limit", type=int, default=checks.MAX_ITEMS)
+    check.add_argument("--after", type=int, default=0, help="上一页返回的起点")
+    merge = command("merge-preview", "预览另一项技能可补充的规则，不写入文件")
+    merge.add_argument("ref", help="保留的技能")
+    merge.add_argument("other", help="参考的技能")
+    for action, help in maintenance.ACTIONS.items():
+        sub = command(action, help)
+        sub.add_argument("ref")
+        sub.add_argument("version", type=_version, help="当前版本")
+        if action == "importance":
+            sub.add_argument("value", help="0～1 或 clear")
     for action, help in (
         ("preview", "预览外部技能包"),
         ("install", "导入文本技能，新技能默认停用"),
@@ -113,8 +141,32 @@ def open_registry(home: Path) -> Iterator[SkillRegistry]:
         yield SkillRegistry(session.db, home, Path.cwd())
 
 
+def available_tools(
+    registry: SkillRegistry,
+    overrides: dict[str, Permission] | None = None,
+    memory_options: dict[str, str] | None = None,
+) -> set[str]:
+    policy = MemoryPolicy.from_values(environment() | (memory_options or {}))
+    workspace = Path(registry.workspace)
+    memory = MemoryEngine(registry.db, registry.home, workspace, "__check__", policy)
+    tools = build_tools(
+        memory=memory.notes, workspace=workspace, home=registry.home, engine=memory
+    )
+    permissions = ToolPolicy(overrides or {}).for_memory(policy)
+    return {
+        t.definition.name
+        for t in tools
+        if permissions.permission_for(t) != Permission.DENY
+    }
+
+
 async def execute(
-    home: Path, args: argparse.Namespace, *, review: ReviewInstall | None = None
+    home: Path,
+    args: argparse.Namespace,
+    *,
+    review: ReviewInstall | None = None,
+    overrides: dict[str, Permission] | None = None,
+    memory_options: dict[str, str] | None = None,
 ) -> str | SkillPreview:
     action = args.action
     if action in {"preview", "install"}:
@@ -125,6 +177,28 @@ async def execute(
             registry = SkillRegistry(session.db, home, Path.cwd())
             return (await install_skill(registry, request, review=review)).describe()
     with open_registry(home) as registry:
+        if action == "check":
+            tools = available_tools(registry, overrides, memory_options)
+            return checks.describe_page(
+                *checks.inspect_page(
+                    registry, tools, limit=args.limit, after=args.after
+                )
+            )
+        if action == "merge-preview":
+            return maintenance.merge_preview(registry, args.ref, args.other)
+        if action in maintenance.ACTIONS:
+            return maintenance.change(
+                registry, action, args.ref, args.version, getattr(args, "value", None)
+            )
+        if action == "archived":
+            return (
+                "\n".join(
+                    management.label(item)
+                    for item in registry.list(include_disabled=True)
+                    if item.archived
+                )
+                or "暂无已归档技能"
+            )
         if action == "update":
             return await updates.stage_update(
                 registry, args.ref, version=args.version, revision=args.revision

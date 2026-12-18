@@ -753,6 +753,27 @@ LEPUS_SKILL_OBSERVATION_CALLS=0
 
 代批版本会关联原始学习轮次。纠正或遗忘来源会撤回受影响的版本及其派生内容，已经恢复且不依赖该来源的版本不受影响。详见[限频与撤销约定](docs/skills-plan.md#s44-限频与撤销约定)。
 
+## 整理与归档技能
+
+在 CLI 或 TUI 输入下列命令，或将 `/skills` 换成 `uv run lepus-skill`。先运行 `/skills check` 查看问题。手工改过托管目录时，核对文件后再用 `/skills scan` 登记。
+
+| 操作 | 命令示例 |
+| --- | --- |
+| 检查当前项目和全局库，按结果提示翻页 | `/skills check --limit 10` |
+| 预览保留第一项、参考第二项可补充的规则 | `/skills merge-preview project/checklist global/checklist` |
+| 固定技能，防止误归档 | `/skills pin project/checklist v2` |
+| 标注重要性，传 `clear` 清除 | `/skills importance project/checklist v2 0.9` |
+| 取消固定 | `/skills unpin project/checklist v2` |
+| 归档并立即停用 | `/skills archive project/checklist v2` |
+| 查看归档 | `/skills archived` |
+| 恢复到停用状态 | `/skills restore project/checklist v2` |
+
+检查显示当前项目中该版本近 30 天的实际加载、失败或超时、用户正负评价。重要性由用户独立标注，范围为 0～1。未使用、低频或负面评价都不会让整理任务自行删除或归档技能。合并预览保留两边的版本，列出同节重复项、待核对规则和元数据差异。需要修改时用 `/learn edit` 逐条处理。
+
+检查会核对托管文件、Markdown 本地文件链接、`metadata.lepus.required-tools` 和可选的 `metadata.lepus.required-skills`。后者用列表声明，例如 `[project/checklist@v2, global/report]`。版本不符、技能缺失或不可用时给出提示。声明只用于检查，不会加载依赖或授予权限。外部链接不联网检查，代码示例中的路径不参与检查。
+
+归档保留文件、别名和历史，暂停扫描、检索、启用与发布。固定与重要性跨版本保留。全局技能的状态影响所有项目。恢复后核对原文，若文件有改动则重新扫描，再用 `/skills enable 范围/名称 版本号` 启用。归档不能阻止来源遗忘时的清理。详见[整理与归档约定](docs/skills-plan.md#s51-整理与归档约定)。
+
 ## Skills 离线评测
 
 ```bash

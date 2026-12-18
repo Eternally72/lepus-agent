@@ -212,6 +212,10 @@ def _existing(
     requested = normalize(query)
     digest = text_hash(material.text)
     for item in registry.list(include_disabled=True):
+        if item.archived:
+            if item.name == name and item.workspace:
+                raise ValueError("同名项目技能已归档，请先恢复或另选名称")
+            continue
         if item.status == "invalid" and registry.withdrawn(skill_id=item.id):
             continue
         if (

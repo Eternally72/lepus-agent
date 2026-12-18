@@ -80,6 +80,49 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(main(), code, err.getvalue())
         return out.getvalue()
 
+    def test_cli_maintenance_respects_denied_tools_and_blocks_piped_changes(self):
+        os.environ.clear()
+        self.install(
+            source=GUIDE.source.replace(
+                "name:",
+                "metadata:\n  lepus:\n    required-tools: [read_file]\nname:",
+                1,
+            )
+        )
+        self.assertIn(
+            "read_file",
+            self.cli("--tool-permission", "read_file=deny", "/skills check"),
+        )
+        self.cli(stdin="/skills archive project/project-guide v1\n/exit\n")
+        self.assertTrue(self.registry.get(GUIDE.name).enabled)
+        self.assertIn("已归档", self.cli("/skills archive project/project-guide v1"))
+        self.assertIn("未启用", self.cli("/skill restore project/project-guide 1"))
+        self.assertFalse(self.registry.get(GUIDE.name).enabled)
+        self.connect.assert_not_called()
+
+    async def test_tui_maintenance_stays_local(self):
+        os.environ.clear()
+        self.install()
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            for prompt, expected in (
+                ("/skills check", "已检查 1 项"),
+                ("/skills pin project/project-guide v1", "已固定"),
+                ("/skills unpin project/project-guide v1", "已启用"),
+                ("/skills archive project/project-guide v1", "已归档"),
+                ("/skills archived", "project/project-guide"),
+                ("/skills restore project/project-guide v1", "未启用"),
+            ):
+                app.editor.load_text(prompt)
+                await pilot.press("enter")
+                self.assertIsInstance(app.screen, SkillDetails)
+                self.assertIn(expected, app.screen.text)
+                await pilot.press("escape")
+                await pilot.pause()
+            self.assertEqual(app.chat.history, [])
+            self.assertEqual(list_sessions(self.home), [])
+        self.connect.assert_not_called()
+
     def test_offline_learn_strict_input_selection_and_management(self):
         os.environ.clear()
         self.assertIn("--turns", self.cli("/learn"))
