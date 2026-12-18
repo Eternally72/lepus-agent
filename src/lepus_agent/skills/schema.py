@@ -1,5 +1,26 @@
 """Skill tables installed by the shared state.db migration sequence."""
 
+SKILL_AUDIT = (
+    """CREATE TABLE skill_maintenance_runs (
+        id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, created_at REAL NOT NULL,
+        trigger TEXT NOT NULL CHECK(trigger IN ('manual','idle')),
+        operation TEXT NOT NULL CHECK(operation IN
+            ('check','merge-preview','pin','unpin','archive','restore','importance')),
+        result TEXT NOT NULL CHECK(result IN ('ok','issues','unchanged','failed')),
+        undo TEXT, next_id INTEGER, model_calls INTEGER NOT NULL DEFAULT 0 CHECK(model_calls=0),
+        CHECK(trigger='manual' OR operation='check')
+    )""",
+    "CREATE INDEX maintenance_by_workspace ON skill_maintenance_runs(workspace,id)",
+    """CREATE TABLE skill_maintenance_items (
+        run_id INTEGER NOT NULL REFERENCES skill_maintenance_runs,
+        skill_id INTEGER NOT NULL, version INTEGER NOT NULL, evidence TEXT NOT NULL,
+        enable_event INTEGER NOT NULL, PRIMARY KEY(run_id,skill_id),
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    "CREATE INDEX skill_last_enable ON skill_enable_events(skill_id,id)",
+    "CREATE INDEX maintenance_by_skill ON skill_maintenance_items(skill_id,run_id)",
+)
+
 SKILL_LIBRARY = (
     "ALTER TABLE skills ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))",
     "ALTER TABLE skills ADD COLUMN importance REAL CHECK(importance BETWEEN 0 AND 1)",

@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
@@ -9,8 +10,13 @@ from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
 
+from lepus_agent.config import environment
+from lepus_agent.memory.engine import MemoryEngine
+from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.store import write_transaction
+from lepus_agent.tools import Permission, ToolPolicy, build_tools
 
+from .audit import MaintenanceRun, recording
 from .management import plain, state_label
 from .models import SkillDocument, text_hash
 from .policy import required_tools
@@ -18,6 +24,7 @@ from .proposals import step_bodies
 from .store import SkillInfo, SkillRegistry
 
 MAX_ITEMS = 20
+IDLE_ITEMS = 5
 MAX_REFERENCES = 24
 WINDOW = 30 * 86400
 
@@ -31,10 +38,19 @@ class Inspection:
     unhelpful: int
     issues: tuple[tuple[str, str], ...]
 
+    def counts(self) -> str:
+        return f"近 30 天加载 {self.loads} 轮 · 失败或超时 {self.failed} · 有帮助 {self.helpful} · 无帮助 {self.unhelpful}"
+
+    def evidence(self) -> str:
+        totals = Counter(label for label, _ in self.issues)
+        return " · ".join(
+            [self.counts(), *(f"{label} {count}" for label, count in totals.items())]
+        )
+
     def describe(self) -> str:
         lines = [
             f"{self.item.ref} v{self.item.version} · {state_label(self.item)}",
-            f"  近 30 天加载 {self.loads} 轮 · 失败或超时 {self.failed} · 有帮助 {self.helpful} · 无帮助 {self.unhelpful}",
+            "  " + self.counts(),
         ]
         if self.item.importance is None:
             lines[0] += " · 重要性未标注"
@@ -156,11 +172,44 @@ def _duplicates(
         yield "正文重复" if same else "步骤重复", f"{scope}/{name} v{version}"
 
 
+def available_tools(
+    registry: SkillRegistry,
+    overrides: dict[str, Permission] | None = None,
+    memory_options: dict[str, str] | None = None,
+) -> set[str]:
+    policy = MemoryPolicy.from_values(environment() | (memory_options or {}))
+    workspace = Path(registry.workspace)
+    memory = MemoryEngine(registry.db, registry.home, workspace, "__check__", policy)
+    tools = build_tools(
+        memory=memory.notes, workspace=workspace, home=registry.home, engine=memory
+    )
+    permissions = ToolPolicy(overrides or {}).for_memory(policy)
+    return {
+        t.definition.name
+        for t in tools
+        if permissions.permission_for(t) != Permission.DENY
+    }
+
+
 def inspect_page(
-    registry: SkillRegistry, tools: set[str], *, limit: int = MAX_ITEMS, after: int = 0
-) -> tuple[list[Inspection], int | None]:
-    if type(limit) is not int or not 1 <= limit <= MAX_ITEMS:
-        raise ValueError(f"每次检查 1～{MAX_ITEMS} 项技能")
+    registry: SkillRegistry,
+    *,
+    overrides: dict[str, Permission] | None = None,
+    memory_options: dict[str, str] | None = None,
+    limit: int = MAX_ITEMS,
+    after: int = 0,
+    idle: bool = False,
+) -> str:
+    with recording(registry, "check", "idle" if idle else "manual") as run:
+        tools = available_tools(registry, overrides, memory_options)
+        return _inspect(run, tools, limit, after)
+
+
+def _inspect(run: MaintenanceRun, tools: set[str], limit: int, after: int) -> str:
+    registry = run.registry
+    maximum = IDLE_ITEMS if run.trigger == "idle" else MAX_ITEMS
+    if type(limit) is not int or not 1 <= limit <= maximum:
+        raise ValueError(f"每次检查 1～{maximum} 项技能")
     if type(after) is not int or not 0 <= after < 2**63:
         raise ValueError("检查起点无效")
     page = registry._entries(
@@ -169,6 +218,7 @@ def inspect_page(
     signatures = {}
     findings = {}
     for item in page[:limit]:
+        run.note(item)
         try:
             registry._check_file(item)
             doc = registry.snapshot(item.id, version=item.version).document
@@ -210,11 +260,14 @@ def inspect_page(
                 (registry.workspace, item.id, item.version, since),
             ).fetchone()
             reports.append(Inspection(item, *counts, issues))
-    return reports, page[limit - 1].id if len(page) > limit else None
-
-
-def describe_page(reports: list[Inspection], cursor: int | None) -> str:
-    lines = [f"当前项目及全局库 · 已检查 {len(reports)} 项 · 仅统计当前项目、本版"]
+            run.note(item, reports[-1].evidence())
+        cursor = page[limit - 1].id if len(page) > limit else None
+        number = run.save(
+            "issues" if any(r.issues for r in reports) else "ok", cursor=cursor
+        )
+    lines = [
+        f"维护 #{number} · 当前项目及全局库 · 已检查 {len(reports)} 项 · 仅统计当前项目、本版"
+    ]
     lines.extend(result.describe() for result in reports)
     if cursor is not None:
         lines.append(f"继续检查   /skills check --after {cursor}")

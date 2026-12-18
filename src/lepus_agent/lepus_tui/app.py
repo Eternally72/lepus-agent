@@ -109,7 +109,11 @@ class LepusApp(App[None]):
     async def on_mount(self) -> None:
         await self._render_session()
 
+    def on_unmount(self) -> None:
+        self.chat.maintenance.cancel()
+
     def _idle(self) -> None:
+        self.chat.maintenance.schedule()
         self.model_label.update(self.chat.model)
         self._review_count()
         if self.chat.configuration_error:
@@ -211,6 +215,7 @@ class LepusApp(App[None]):
         else:
             self.status.update("正在准备对话…")
             task = self._respond(prompt)
+        self.chat.maintenance.cancel()
         self.editor.load_text("")
         self.send_button.label = "中断"
         self.turn = self.run_worker(task, name="skills" if inspecting else "agent")

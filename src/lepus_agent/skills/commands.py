@@ -6,13 +6,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from lepus_agent.config import environment
-from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.history import open_session
-from lepus_agent.memory.policy import MemoryPolicy
-from lepus_agent.tools import Permission, ToolPolicy, build_tools
+from lepus_agent.tools import Permission
 
-from . import checks, maintenance, management, updates
+from . import audit, checks, maintenance, management, updates
 from .install import install_skill
 from .preview import ReviewInstall, SkillPreview, preview_skill
 from .sources import InstallRequest
@@ -26,6 +23,7 @@ READ_ONLY = {
     "preview",
     "pending",
     "archived",
+    "audit",
     "check",
     "merge-preview",
 }
@@ -67,6 +65,9 @@ def parser(*, slash: bool = False) -> argparse.ArgumentParser:
     )
     command("scan", "扫描托管目录，登记新文件和手动修改，变更后保持停用")
     command("archived", "列出已归档技能")
+    history = command("audit", "查看当前项目的维护记录或一条记录的证据与撤销方式")
+    history.add_argument("number", type=_version, nargs="?")
+    history.add_argument("--before", type=_version)
     check = command("check", "检查重复、失效引用和过期依赖，不修改技能")
     check.add_argument("--limit", type=int, default=checks.MAX_ITEMS)
     check.add_argument("--after", type=int, default=0, help="上一页返回的起点")
@@ -141,25 +142,6 @@ def open_registry(home: Path) -> Iterator[SkillRegistry]:
         yield SkillRegistry(session.db, home, Path.cwd())
 
 
-def available_tools(
-    registry: SkillRegistry,
-    overrides: dict[str, Permission] | None = None,
-    memory_options: dict[str, str] | None = None,
-) -> set[str]:
-    policy = MemoryPolicy.from_values(environment() | (memory_options or {}))
-    workspace = Path(registry.workspace)
-    memory = MemoryEngine(registry.db, registry.home, workspace, "__check__", policy)
-    tools = build_tools(
-        memory=memory.notes, workspace=workspace, home=registry.home, engine=memory
-    )
-    permissions = ToolPolicy(overrides or {}).for_memory(policy)
-    return {
-        t.definition.name
-        for t in tools
-        if permissions.permission_for(t) != Permission.DENY
-    }
-
-
 async def execute(
     home: Path,
     args: argparse.Namespace,
@@ -177,12 +159,15 @@ async def execute(
             registry = SkillRegistry(session.db, home, Path.cwd())
             return (await install_skill(registry, request, review=review)).describe()
     with open_registry(home) as registry:
+        if action == "audit":
+            return audit.history(registry, args.number, before=args.before)
         if action == "check":
-            tools = available_tools(registry, overrides, memory_options)
-            return checks.describe_page(
-                *checks.inspect_page(
-                    registry, tools, limit=args.limit, after=args.after
-                )
+            return checks.inspect_page(
+                registry,
+                overrides=overrides,
+                memory_options=memory_options,
+                limit=args.limit,
+                after=args.after,
             )
         if action == "merge-preview":
             return maintenance.merge_preview(registry, args.ref, args.other)

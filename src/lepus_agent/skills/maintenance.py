@@ -4,8 +4,9 @@ from collections import Counter
 
 from lepus_agent.memory.store import write_transaction
 
+from .audit import recording
 from .management import plain, state_label
-from .store import SkillRegistry
+from .store import SkillInfo, SkillRegistry
 
 ACTIONS = {
     "pin": "固定技能，防止归档",
@@ -16,6 +17,20 @@ ACTIONS = {
 }
 
 
+def _undo(item: SkillInfo, action: str) -> str:
+    reverse = {
+        "pin": "unpin",
+        "unpin": "pin",
+        "archive": "restore",
+        "restore": "archive",
+        "importance": "importance",
+    }
+    cmd = f"/skills {reverse[action]} {item.ref} v{item.version}"
+    if action == "importance":
+        cmd += " " + ("clear" if item.importance is None else str(item.importance))
+    return cmd
+
+
 def change(
     registry: SkillRegistry,
     action: str,
@@ -23,20 +38,23 @@ def change(
     version: int,
     value: str | None = None,
 ) -> str:
-    if "/" not in ref or action not in ACTIONS:
+    if action not in ACTIONS:
         raise ValueError("请指定操作和 project/名称 或 global/名称")
-    with write_transaction(registry.db):
-        item = registry._editable(ref, version)
+    with recording(registry, action) as run, write_transaction(registry.db):
+        if "/" not in ref:
+            raise ValueError("请指定 project/名称 或 global/名称")
+        item = registry.get(ref)
+        run.note(item)
+        registry._editable(ref, version)
         if action == "restore":
             if not item.archived:
                 raise ValueError("技能尚未归档")
             if registry.withdrawn(skill_id=item.id):
                 raise ValueError("来源记忆已纠正或遗忘，不能恢复")
             registry.db.execute("UPDATE skills SET archived=0 WHERE id=?", (item.id,))
-            return f"已恢复 {ref} v{version}（未启用），请核对文件后再启用"
-        if item.archived:
+        elif item.archived:
             raise ValueError("技能已归档，请先恢复")
-        if action == "archive":
+        elif action == "archive":
             if item.pinned:
                 raise ValueError("已固定，请先取消固定再归档")
             registry.db.execute(
@@ -56,14 +74,42 @@ def change(
             registry.db.execute(
                 "UPDATE skills SET pinned=? WHERE id=?", (action == "pin", item.id)
             )
-        return f"{ref} v{version} · {state_label(registry.get(item.id))}"
+        current = registry.get(item.id)
+        run.note(item, "变为 " + state_label(current))
+        if current == item:
+            number = run.save("unchanged")
+        else:
+            number = run.save("ok", undo=_undo(item, action))
+        message = (
+            f"已恢复 {ref} v{version}（未启用），请核对文件后再启用"
+            if action == "restore"
+            else f"{ref} v{version} · {state_label(current)}"
+        )
+        return f"{message} · 维护 #{number}"
 
 
 def merge_preview(registry: SkillRegistry, ref: str, other: str) -> str:
     """Group source rules under their original headings. Never invent an executable merge."""
-    if "/" not in ref or "/" not in other or ref == other:
-        raise ValueError("请指定两个不同的完整技能名称")
-    target, source = registry.get(ref), registry.get(other)
+    with recording(registry, "merge-preview") as run:
+        if "/" not in ref or "/" not in other or ref == other:
+            raise ValueError("请指定两个不同的完整技能名称")
+        target = registry.get(ref)
+        run.note(target, "保留")
+        source = registry.get(other)
+        run.note(source, "参考")
+        summary, preview = _preview(registry, target, source)
+        with write_transaction(registry.db):
+            if registry.get(ref) != target or registry.get(other) != source:
+                raise ValueError("技能状态已变化，请重新预览")
+            run.note(source, "参考 · " + summary)
+            number = run.save("ok")
+        return f"{preview}\n维护 #{number}"
+
+
+def _preview(
+    registry: SkillRegistry, target: SkillInfo, source: SkillInfo
+) -> tuple[str, str]:
+    ref, other = target.ref, source.ref
     for item in (target, source):
         registry._check_file(item)
     base, incoming = (
@@ -86,16 +132,15 @@ def merge_preview(registry: SkillRegistry, ref: str, other: str) -> str:
                 additions.append(
                     f"+ [{section.title[:100] or '正文'} · L{rule.start_line}] {rule.text.rstrip()}"
                 )
-    if registry.get(ref) != target or registry.get(other) != source:
-        raise ValueError("技能状态已变化，请重新预览")
     fields = sorted(
         k
         for k in set(base.frontmatter) | set(incoming.frontmatter)
         if k != "name" and base.frontmatter.get(k) != incoming.frontmatter.get(k)
     )
+    summary = f"同节重复 {common} 条 · 可选补充 {len(additions)} 条"
     lines = [
         f"合并预览 · 保留 {ref} v{target.version} ← 参考 {other} v{source.version}",
-        f"同节重复 {common} 条 · 可选补充 {len(additions)} 条 · 顺序、依赖与冲突需人工核对",
+        summary + " · 顺序、依赖与冲突需人工核对",
         "元数据有差异的字段   " + ("、".join(fields) or "无"),
         "保留的正文",
         base.body.rstrip(),
@@ -103,4 +148,4 @@ def merge_preview(registry: SkillRegistry, ref: str, other: str) -> str:
         *additions,
         "仅预览，未修改或归档技能。请用 /learn edit 逐条处理。",
     ]
-    return plain("\n".join(lines))
+    return summary, plain("\n".join(lines))

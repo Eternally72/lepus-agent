@@ -62,6 +62,7 @@ HELP = """ /new [名称]      开始新会话
  /skills pin|unpin|archive|restore 范围/名称 版本号    固定、归档或恢复
  /skills importance 范围/名称 版本号 0～1|clear    标注重要性
  /skills archived    查看已归档技能
+ /skills audit [编号]    维护历史、证据与撤销方式
  /skills preview 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills install 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
  /skills enable|disable 范围/名称 版本号   启停指定版本，全局技能影响所有项目
@@ -233,10 +234,14 @@ def _interactive(chat: Conversation, trace: bool) -> int:
     else:
         print(chat.memory_status, file=sys.stderr)
     while True:
+        if tty:
+            chat.maintenance.schedule()
         try:
             line = input("你 › " if tty else "").strip()
         except EOFError, KeyboardInterrupt:
             return 0
+        finally:
+            chat.maintenance.cancel()
         if not line:
             continue
         if line in {"/exit", "/quit"}:

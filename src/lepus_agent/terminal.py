@@ -41,6 +41,7 @@ from lepus_agent.skills import (
 from lepus_agent.skills.assessments import Configuration
 from lepus_agent.skills.commands import open_registry
 from lepus_agent.skills.engine import activate
+from lepus_agent.skills.idle import IdleMaintenance
 from lepus_agent.skills.judgment import ReleasePolicy
 from lepus_agent.skills.management import label
 from lepus_agent.skills.policy import SkillPolicy
@@ -171,6 +172,9 @@ class Conversation:
         self.settings: Settings | None = None
         self.configuration_error = ""
         self._load_settings()
+        self.maintenance = IdleMaintenance(
+            self.home, overrides, memory_options, skill_activation
+        )
         self.select(session_id)
 
     def _load_settings(self) -> None:

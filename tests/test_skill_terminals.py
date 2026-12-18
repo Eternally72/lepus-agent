@@ -98,6 +98,8 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已归档", self.cli("/skills archive project/project-guide v1"))
         self.assertIn("未启用", self.cli("/skill restore project/project-guide 1"))
         self.assertFalse(self.registry.get(GUIDE.name).enabled)
+        self.assertIn("必需工具不可用", self.cli("/skills audit 1"))
+        self.assertIn("/skills archive", self.cli("/skills audit 3"))
         self.connect.assert_not_called()
 
     async def test_tui_maintenance_stays_local(self):
@@ -111,6 +113,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
                 ("/skills unpin project/project-guide v1", "已启用"),
                 ("/skills archive project/project-guide v1", "已归档"),
                 ("/skills archived", "project/project-guide"),
+                ("/skills audit 4", "/skills restore project/project-guide v1"),
                 ("/skills restore project/project-guide v1", "未启用"),
             ):
                 app.editor.load_text(prompt)
