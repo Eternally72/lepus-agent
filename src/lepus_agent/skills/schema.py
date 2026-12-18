@@ -227,3 +227,109 @@ SKILL_ADMISSION = (
         kind TEXT NOT NULL CHECK(kind IN ('verified','priority'))
     )""",
 )
+
+# Review decisions contain digests only. Turn provenance already exists on
+# explicit drafts, including those published before this migration.
+SKILL_REVIEWS = (
+    """CREATE TABLE skill_reviews (
+        id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, suggestion TEXT NOT NULL,
+        snapshot TEXT NOT NULL, tasks TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK(decision IN ('accept','reject')),
+        reviewed_at REAL NOT NULL
+    )""",
+    "CREATE INDEX skill_reviews_by_target ON skill_reviews(workspace,suggestion,id)",
+    # A cited version can be corrected or erased independently of the
+    # original conversation. NULL is a durable barrier after deletion.
+    """CREATE TABLE skill_memory_inputs (
+        turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+        version_id INTEGER REFERENCES memory_versions(id) ON DELETE SET NULL,
+        UNIQUE(turn_id, version_id)
+    )""",
+    "CREATE INDEX skill_inputs_by_version ON skill_memory_inputs(version_id)",
+    # A selected answer can itself have been produced by a learned skill.
+    # Follow only actual loads. UNION bounds cycles and shared ancestry.
+    """CREATE VIEW skill_draft_turns AS
+       WITH RECURSIVE direct(draft_id,turn_id) AS (
+           SELECT c.id,json_extract(e.value,'$.turn_id')
+           FROM skill_candidates c, json_each(CASE WHEN c.kind='turns'
+               AND json_valid(c.evidence) THEN c.evidence ELSE '[]' END) e
+           WHERE e.type='object'
+       ), sources(draft_id,turn_id) AS (
+           SELECT * FROM direct
+           UNION
+           SELECT s.draft_id,d.turn_id FROM sources s JOIN skill_usage u USING(turn_id)
+           JOIN skill_releases r ON r.skill_id=u.skill_id AND r.version<=u.skill_version
+           JOIN direct d ON d.draft_id=r.draft_id WHERE u.loaded_step IS NOT NULL
+       ) SELECT * FROM sources""",
+    """CREATE TABLE skill_withdrawals (
+        draft_id INTEGER NOT NULL REFERENCES skill_candidates(id) ON DELETE CASCADE,
+        reason TEXT NOT NULL CHECK(reason IN ('corrected','forgotten')),
+        file_pending INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(draft_id,reason)
+    )""",
+    # A draft always starts a new project skill at v1. Every subsequent
+    # version, including edits and rollbacks, belongs to that same lineage.
+    """CREATE VIEW skill_withdrawn_versions AS
+       SELECT r.skill_id,v.version,w.reason FROM skill_withdrawals w
+       JOIN skill_releases r ON r.draft_id=w.draft_id
+       JOIN skill_versions v ON v.skill_id=r.skill_id AND v.version>=r.version""",
+    """CREATE VIEW skill_invalid_turns AS
+       SELECT turn_id,'forgotten' AS reason FROM memory_forgotten
+       UNION ALL
+       SELECT s.turn_id,'corrected' FROM memory_sources s
+       JOIN memory_versions v ON v.id=s.version_id WHERE v.closed_by='corrected'
+       UNION ALL
+       SELECT i.turn_id,coalesce(v.closed_by,'forgotten') FROM skill_memory_inputs i
+       LEFT JOIN memory_versions v ON v.id=i.version_id
+       WHERE i.version_id IS NULL OR v.closed_by='corrected'
+       UNION ALL
+       SELECT u.turn_id,v.reason FROM skill_usage u JOIN skill_withdrawn_versions v
+         ON v.skill_id=u.skill_id AND v.version=u.skill_version
+       WHERE u.loaded_step IS NOT NULL""",
+    """CREATE TRIGGER skill_withdraw AFTER INSERT ON skill_withdrawals
+       BEGIN
+         UPDATE skills SET enabled=0,status='invalid'
+           WHERE id IN (SELECT skill_id FROM skill_releases WHERE draft_id=new.draft_id);
+         UPDATE skill_patches SET status='superseded'
+           WHERE status IN ('pending','approved') AND NOT EXISTS
+             (SELECT 1 FROM skill_releases WHERE patch_id=skill_patches.id)
+           AND (draft_id=new.draft_id OR skill_id IN
+               (SELECT skill_id FROM skill_releases WHERE draft_id=new.draft_id));
+       END""",
+    """CREATE TRIGGER skill_erase AFTER INSERT ON skill_withdrawals
+       WHEN new.reason='forgotten'
+       BEGIN
+         UPDATE skill_candidates SET source='',evidence='[]',name='[forgotten-'||id||']'
+           WHERE id=new.draft_id;
+         UPDATE skill_patches SET binding='{}',instruction='',edit='{}',reason='',verification=''
+           WHERE draft_id=new.draft_id OR skill_id IN
+             (SELECT skill_id FROM skill_releases WHERE draft_id=new.draft_id);
+         UPDATE skill_versions SET source='',description='',aliases='[]',categories='[]',rule_map='[]'
+           WHERE skill_id IN (SELECT skill_id FROM skill_releases WHERE draft_id=new.draft_id);
+         UPDATE skills SET local_aliases='[]'
+           WHERE id IN (SELECT skill_id FROM skill_releases WHERE draft_id=new.draft_id);
+         UPDATE skill_withdrawals SET file_pending=1 WHERE draft_id=new.draft_id
+           AND reason='forgotten' AND EXISTS (SELECT 1 FROM skill_releases WHERE draft_id=new.draft_id);
+       END""",
+    """CREATE TRIGGER skill_correct_source AFTER UPDATE OF closed_by ON memory_versions
+       WHEN new.closed_by='corrected'
+       BEGIN
+         INSERT OR IGNORE INTO skill_withdrawals(draft_id,reason)
+           SELECT d.draft_id,'corrected' FROM skill_draft_turns d
+           WHERE d.turn_id IN (SELECT turn_id FROM memory_sources WHERE version_id=new.id
+                             UNION ALL SELECT turn_id FROM skill_memory_inputs WHERE version_id=new.id);
+       END""",
+    """CREATE TRIGGER skill_forget_source AFTER INSERT ON memory_forgotten
+       BEGIN
+         INSERT OR IGNORE INTO skill_withdrawals(draft_id,reason)
+           SELECT draft_id,'forgotten' FROM skill_draft_turns WHERE turn_id=new.turn_id;
+       END""",
+    """CREATE TRIGGER skill_forget_input AFTER UPDATE OF version_id ON skill_memory_inputs
+       WHEN new.version_id IS NULL
+       BEGIN
+         INSERT OR IGNORE INTO skill_withdrawals(draft_id,reason)
+           SELECT draft_id,'forgotten' FROM skill_draft_turns WHERE turn_id=new.turn_id;
+       END""",
+    """INSERT OR IGNORE INTO skill_withdrawals(draft_id,reason)
+       SELECT DISTINCT draft_id,reason FROM skill_draft_turns JOIN skill_invalid_turns USING(turn_id)""",
+)

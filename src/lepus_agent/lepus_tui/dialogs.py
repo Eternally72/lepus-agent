@@ -8,6 +8,8 @@ from textual.widgets import Button, Input, OptionList, Static
 from lepus_agent.memory.history import SessionSummary
 from lepus_agent.skills import SkillPreview, management
 from lepus_agent.skills.commands import open_registry
+from lepus_agent.skills.learn_commands import parse_learn
+from lepus_agent.skills.reviews import PendingReview, pending
 from lepus_agent.terminal import TURN_ERRORS, Conversation, SkillEntry, tool_arguments
 from lepus_agent.tools import ToolCall
 
@@ -69,6 +71,85 @@ class SkillDetails(ModalScreen[bool]):
     def action_confirm(self) -> None:
         if self.question:
             self.dismiss(True)
+
+
+class ProposalPanel(ModalScreen[None]):
+    """Only opened on demand. Never hold a session lock awaiting the user."""
+
+    BINDINGS: ClassVar = [
+        ("escape", "dismiss", "关闭"),
+        ("left", "move(-1)", "上一项"),
+        ("right", "move(1)", "下一项"),
+        ("a", "review('accept')", "采纳"),
+        ("r", "review('reject')", "拒绝"),
+    ]
+
+    def __init__(self, chat: Conversation):
+        super().__init__()
+        self.chat = chat
+        self.items: list[PendingReview] = []
+        self.index = 0
+        self.heading = Static(markup=False, classes="title")
+        self.details = Static(markup=False)
+        self.hint = Static(markup=False, classes="hint")
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="panel"):
+            yield self.heading
+            with VerticalScroll():
+                yield self.details
+            yield self.hint
+
+    def on_mount(self) -> None:
+        self.query_one(VerticalScroll).focus()
+        self._reload()
+
+    def _reload(self) -> None:
+        try:
+            with open_registry(self.chat.home) as registry:
+                self.items = pending(registry)
+        except TURN_ERRORS as exc:
+            self.items = []
+            self.heading.update("技能提案 · 无法读取")
+            self.details.update(str(exc))
+            self.hint.update("Esc 返回")
+            return
+        self.action_move(0)
+
+    def action_move(self, delta: int) -> None:
+        total = len(self.items)
+        self.index = max(0, min(self.index + delta, total - 1))
+        position = f"  ·  第 {self.index + 1} 项" if total else ""
+        self.heading.update(f"技能提案 · 当前项目待审 {total} 项{position}")
+        self.details.update(
+            self.items[self.index].details if total else "当前项目暂无待审技能提案"
+        )
+        self.hint.update(
+            "← → 切换   ↑ ↓ 滚动   A 采纳   R 拒绝   Esc 返回" if total else "Esc 返回"
+        )
+        self.query_one(VerticalScroll).scroll_home(animate=False)
+
+    def action_review(self, decision: str) -> None:
+        if not self.items:
+            return
+        item = self.items[self.index]
+        verb = "采纳" if decision == "accept" else "拒绝"
+
+        async def confirm(approved: bool | None) -> None:
+            if not approved:
+                return
+            try:
+                result = await self.chat.learn(
+                    parse_learn(f"/learn review {decision} {item.code}")
+                )
+                self.notify(result, markup=False)
+            except TURN_ERRORS as exc:
+                self.notify(str(exc), severity="error", markup=False)
+            self._reload()
+
+        self.app.push_screen(
+            SkillDetails("确认审核决定", item.details, f"{verb}这项提案？"), confirm
+        )
 
 
 class SkillPanel(ModalScreen[str | None]):

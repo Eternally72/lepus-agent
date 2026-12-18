@@ -58,24 +58,24 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             if history or at is not None:
                 raise ValueError("主题、领域和画像仅支持当前有效记忆")
             if query.startswith("domain:"):
-                return describe_domains(
-                    domains(store, query.removeprefix("domain:") or None),
-                    lifecycle=policy.lifecycle,
-                )
+                groups = domains(store, query.removeprefix("domain:") or None)
+                engine.track(m for group in groups for m in group.members)
+                return describe_domains(groups, lifecycle=policy.lifecycle)
             if query.startswith("profile:"):
                 user = engine.notes.read("user", bounded=True)
                 key = query.removeprefix("profile:").strip().casefold()
+                selected = [
+                    p
+                    for p in profiles(store, user)
+                    if p.active and (not key or p.key == key)
+                ]
+                engine.track(m for p in selected for m in p.sources)
                 return (
-                    "\n".join(
-                        p.reference()
-                        for p in profiles(store, user)
-                        if p.active and (not key or p.key == key)
-                    )
-                    or "暂无生效的结构化画像"
+                    "\n".join(p.reference() for p in selected) or "暂无生效的结构化画像"
                 )
-            return describe_topics(
-                topics(store, query.removeprefix("topic:")), lifecycle=policy.lifecycle
-            )
+            groups = topics(store, query.removeprefix("topic:"))
+            engine.track(m for group in groups for m in group.members)
+            return describe_topics(groups, lifecycle=policy.lifecycle)
         if query in ("USER.md", "MEMORY.md"):
             return (
                 engine.notes.read(
@@ -85,21 +85,19 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             )
         instant = timestamp(at)
         if len(query) == 32 and all(ch in "0123456789abcdef" for ch in query):
-            return describe(
-                store.get(query, history=history, at=instant),
-                at=instant,
-                ratings=policy.lifecycle and not history,
-            )
-        return describe_recall(
-            recall(
-                store,
-                query,
-                history=history,
-                at=instant,
-                graph=policy.graph,
-                lifecycle=policy.lifecycle,
-            )
+            item = store.get(query, history=history, at=instant)
+            engine.track([item])
+            return describe(item, at=instant, ratings=policy.lifecycle and not history)
+        result = recall(
+            store,
+            query,
+            history=history,
+            at=instant,
+            graph=policy.graph,
+            lifecycle=policy.lifecycle,
         )
+        engine.track(hit.memory for hit in result.hits)
+        return describe_recall(result)
 
     if policy.read != "off":
         tools.append(
@@ -160,7 +158,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             if action == "forget":
                 store.forget(memory_id, version)
                 engine.invalidate()
-                return "已删除该结构化记忆及历史版本。原始会话和手写文件仍保留。"
+                return "已删除该结构化记忆及历史版本。关联的技能提案失效，派生技能暂停。原始会话和手写文件仍保留。"
             if action not in ("update", "correct"):
                 raise ValueError("未知写入操作")
             item = store.revise(

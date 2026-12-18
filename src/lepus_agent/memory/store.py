@@ -606,6 +606,11 @@ class AtomicStore:
                 (memory_id,),
             )
             self.db.execute("DELETE FROM memories WHERE id=?", (memory_id,))
+        # The database withdrawal has committed. A failed file replacement
+        # remains queued and never rolls back the user's forget request.
+        from lepus_agent.skills.publication import clean_forgotten
+
+        clean_forgotten(self.db)
 
 
 def _fingerprint(*parts: object) -> str:

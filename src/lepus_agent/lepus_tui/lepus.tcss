@@ -34,6 +34,11 @@ Screen {
     color: $lepus-mint;
     padding-left: 1;
 }
+#review-count {
+    width: auto;
+    color: $lepus-iris;
+    text-wrap: nowrap;
+}
 #messages {
     height: 1fr;
     padding: 0 2;

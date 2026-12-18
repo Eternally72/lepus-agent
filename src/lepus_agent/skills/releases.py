@@ -213,11 +213,14 @@ def preview_release(
 
 
 def _receipt(registry: SkillRegistry, request: str) -> tuple | None:
-    return registry.db.execute(
+    receipt = registry.db.execute(
         """SELECT skill_id,version,confirmation FROM skill_releases
            WHERE workspace=? AND request=?""",
         (registry.workspace, request),
     ).fetchone()
+    if receipt and registry.withdrawn(skill_id=receipt[0]):
+        raise ValueError("来源记忆已纠正或遗忘，原发布版本已暂停")
+    return receipt
 
 
 def publish_release(
@@ -279,7 +282,8 @@ def publish_release(
 
 def release_list(registry: SkillRegistry) -> str:
     rows = registry.db.execute(
-        """SELECT r.request,s.workspace,s.name,r.version,r.reviewer,r.published_at,r.content_hash
+        """SELECT r.request,s.workspace,s.name,r.version,r.reviewer,r.published_at,r.content_hash,
+                  EXISTS(SELECT 1 FROM skill_withdrawn_versions v WHERE v.skill_id=s.id AND v.version=r.version)
            FROM skill_releases r JOIN skills s ON s.id=r.skill_id
            WHERE r.workspace=? AND s.workspace IN ('',?) ORDER BY r.id DESC""",
         (registry.workspace, registry.workspace),
@@ -289,7 +293,8 @@ def release_list(registry: SkillRegistry) -> str:
             "\n".join(
                 f"{datetime.fromtimestamp(ts):%Y-%m-%d %H:%M} · {ref} → "
                 f"{'project' if workspace else 'global'}/{name} v{version} · {digest[:12]} · 确认人 {reviewer}"
-                for ref, workspace, name, version, reviewer, ts, digest in rows
+                + (" · 来源失效，已暂停" if withdrawn else "")
+                for ref, workspace, name, version, reviewer, ts, digest, withdrawn in rows
             )
         )
         or "当前项目暂无学习发布记录"

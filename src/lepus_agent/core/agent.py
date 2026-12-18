@@ -42,8 +42,13 @@ async def run_agent(
         session_id = uuid4().hex
     with open_session(home, session_id, workspace) as session:
 
-        def publish(event: RunEvent, messages: Sequence[Message] | None = None) -> None:
-            if not session.record_event(event, messages):
+        def publish(
+            event: RunEvent,
+            messages: Sequence[Message] | None = None,
+            *,
+            citations: Sequence[tuple[str, int]] = (),
+        ) -> None:
+            if not session.record_event(event, messages, citations=citations):
                 return
             if on_event is not None:
                 try:
@@ -100,7 +105,11 @@ async def run_agent(
                 policy=tool_policy,
             )
             publish(
-                RunEvent("turn.completed", session_id, events.turn_id), result.messages
+                RunEvent("turn.completed", session_id, events.turn_id),
+                result.messages,
+                citations=memory.citations(prompt, result.answer)
+                if skill_policy.learning != "off" and skill_policy.activation != "off"
+                else (),
             )
         except KeyboardInterrupt, asyncio.CancelledError:
             events.emit("turn.cancelled")

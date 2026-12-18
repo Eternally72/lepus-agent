@@ -1,7 +1,8 @@
 """Read-only S33 proposals. Never build a draft, edit a file or grant a tool."""
 
+import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
 
 from lepus_agent.memory.lexical import normalize
@@ -13,7 +14,7 @@ from .edits import check_text, rule_parts
 from .learning import read_draft
 from .loader import parse_skill
 from .management import plain
-from .models import SkillDocument
+from .models import SkillDocument, text_hash
 from .store import SkillInfo, SkillRegistry
 from .versions import RuleRevision
 
@@ -37,6 +38,32 @@ class Proposal:
     rule: RuleRevision | None = None
     number: int | None = None
     change: str = ""
+    decision: str = ""
+
+    @property
+    def suggestion(self) -> str:
+        """A repeated suggestion survives unrelated edits and changing marks."""
+        return text_hash(
+            json.dumps(
+                [
+                    self.procedure.fingerprint,
+                    self.action,
+                    self.ref,
+                    self.rule.id if self.rule else None,
+                ]
+            )
+        )
+
+    def snapshot(self, registry: SkillRegistry) -> str:
+        """Bind confirmation to this profile, exact evidence and target bytes."""
+        digest = registry.get(self.ref).content_hash if self.ref else None
+        return text_hash(
+            json.dumps([str(registry.home), registry.workspace, digest, asdict(self)])
+        )
+
+    @property
+    def tasks(self) -> set[str]:
+        return {e.task_id for e in self.procedure.evidence}
 
 
 @dataclass(frozen=True)
@@ -86,6 +113,8 @@ def _library(registry: SkillRegistry) -> list[_Document]:
     """Compare verified snapshots, including disabled skills and unpublished drafts."""
     docs = []
     for item in registry.list(include_disabled=True):
+        if item.status == "invalid" and registry.withdrawn(skill_id=item.id):
+            continue
         snap = registry.snapshot(item.id, version=item.version)
         rules = tuple(rule for rule in snap.rules if rule.kind == "step")
         # A damaged rule map cannot identify a safe edit, even when the
@@ -100,7 +129,8 @@ def _library(registry: SkillRegistry) -> list[_Document]:
         docs.append(_Document(item.ref, item, _step_bodies(snap.document), rules))
     for (draft_id,) in registry.db.execute(
         """SELECT id FROM skill_candidates c WHERE workspace=? AND NOT EXISTS
-        (SELECT 1 FROM skill_releases r WHERE r.draft_id=c.id) ORDER BY id""",
+        (SELECT 1 FROM skill_releases r WHERE r.draft_id=c.id) AND NOT EXISTS
+        (SELECT 1 FROM skill_withdrawals w WHERE w.draft_id=c.id) ORDER BY id""",
         (registry.workspace,),
     ):
         name, _, _, source = read_draft(registry, draft_id)
@@ -214,16 +244,54 @@ def _plan(registry: SkillRegistry, docs: list[_Document], group: Procedure) -> P
     )
 
 
+def _decision(registry: SkillRegistry, item: Proposal) -> str:
+    rows = registry.db.execute(
+        """SELECT decision,snapshot,tasks FROM skill_reviews WHERE workspace=? AND suggestion=?
+           ORDER BY id DESC""",
+        (registry.workspace, item.suggestion),
+    )
+    unseen = item.tasks
+    current = None
+    for decision, snapshot, tasks in rows:
+        if decision == "accept":
+            # Several independent evidence groups can point at the same rule.
+            current = current or item.snapshot(registry)
+            if current == snapshot:
+                return "accept"
+        else:
+            unseen.difference_update(json.loads(tasks))
+            if not unseen:
+                return "reject"
+    return ""
+
+
 def proposals(
-    registry: SkillRegistry, *, include_waiting: bool = False
+    registry: SkillRegistry,
+    *,
+    include_waiting: bool = False,
+    pending_only: bool = False,
 ) -> list[Proposal]:
     """Derive decisions from current evidence and snapshots, without a stale queue."""
     groups = list(procedures(registry))
+    if pending_only:
+        # Even the cheaper edit threshold must be met. Avoid opening the
+        # skill library on every TUI refresh while evidence is accumulating.
+        groups = [g for g in groups if g.decision(new=False)[0]]
     if not groups:
         return []
     docs = _library(registry)
-    items = [_plan(registry, docs, group) for group in groups]
-    return [item for item in items if include_waiting or item.ready]
+    items = []
+    for group in groups:
+        item = _plan(registry, docs, group)
+        if item.ready and item.action != "reuse":
+            if decision := _decision(registry, item):
+                if pending_only or not include_waiting:
+                    continue
+                item = replace(item, decision=decision)
+        elif pending_only or not (include_waiting or item.ready):
+            continue
+        items.append(item)
+    return items
 
 
 def _summary(proposal: Proposal) -> str:
@@ -234,6 +302,10 @@ def _summary(proposal: Proposal) -> str:
     if proposal.number:
         target += f" · 步骤 #{proposal.number}"
     action = _ACTIONS[proposal.action]
+    if proposal.decision:
+        action = (
+            "已采纳 · " if proposal.decision == "accept" else "已拒绝 · "
+        ) + action
     if not proposal.ready and proposal.action != "hold":
         action = "待积累 · " + action
     return (
@@ -257,7 +329,10 @@ def show_proposal(registry: SkillRegistry, key: str) -> str:
         raise ValueError(
             "当前项目未找到唯一有效的提案，请重新查看 /learn proposals all"
         )
-    item = matches[0]
+    return describe_proposal(matches[0])
+
+
+def describe_proposal(item: Proposal) -> str:
     group = item.procedure
     lines = [_summary(item), "流程摘要（已规范化）", "  →  ".join(group.steps)]
     if item.rule:

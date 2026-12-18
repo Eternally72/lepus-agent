@@ -11,6 +11,7 @@ from filelock import FileLock, Timeout
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.schema import migrate
 from lepus_agent.provider.base import AssistantMessage, Message, TextMessage
+from lepus_agent.skills.publication import clean_forgotten
 from lepus_agent.skills.usage import record_usage
 from lepus_agent.tools.base import ToolCall, ToolResult
 
@@ -152,7 +153,11 @@ class SessionHistory:
             self._insert_turn(messages)
 
     def record_event(
-        self, event: RunEvent, completed_turn: Sequence[Message] | None = None
+        self,
+        event: RunEvent,
+        completed_turn: Sequence[Message] | None = None,
+        *,
+        citations: Sequence[tuple[str, int]] = (),
     ) -> bool:
         """Commit a transition, its usage record and any completed turn together."""
         with self.db:
@@ -173,6 +178,14 @@ class SessionHistory:
                 return False
             if completed_turn is not None:
                 self._insert_turn(completed_turn, event.turn_id)
+                if citations:
+                    # A source forgotten during the model await must resolve to
+                    # NULL, even if SQLite has already reused its integer rowid.
+                    self.db.executemany(
+                        """INSERT INTO skill_memory_inputs(turn_id,version_id)
+                           VALUES(?,(SELECT id FROM memory_versions WHERE memory_id=? AND version=?))""",
+                        ((event.turn_id, key, version) for key, version in citations),
+                    )
             if self.workspace is not None:
                 record_usage(self.db, str(self.workspace), event)
             return True
@@ -194,6 +207,8 @@ def open_session(
         raise ValueError("该会话正在运行，请在完成后续聊") from exc
     try:
         with closing(sqlite3.connect(home / "state.db")) as db:
-            yield SessionHistory(db, session_id, workspace)
+            history = SessionHistory(db, session_id, workspace)
+            clean_forgotten(db)
+            yield history
     finally:
         lock.release()

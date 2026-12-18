@@ -17,6 +17,7 @@ from lepus_agent.skills.engine import split_selector
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.learning import show_draft
 from lepus_agent.skills.patches import show_patch
+from lepus_agent.skills.proposals import proposals
 from lepus_agent.skills.releases import ReleasePreview
 from lepus_agent.skills.updates import pending_update
 from lepus_agent.terminal import (
@@ -30,6 +31,7 @@ from lepus_agent.tools import ToolCall
 from .dialogs import (
     Approval,
     MemoryPanel,
+    ProposalPanel,
     Sessions,
     SkillDetails,
     SkillPanel,
@@ -68,6 +70,7 @@ class LepusApp(App[None]):
         Binding("ctrl+s", "sessions", "会话", priority=True),
         Binding("ctrl+t", "tools", "工具", priority=True),
         Binding("ctrl+k", "skills", "技能", priority=True),
+        Binding("ctrl+p", "proposals", "提案", priority=True),
         Binding("ctrl+r", "memory", "记忆", priority=True),
         Binding("escape", "cancel", "中断"),
         Binding("ctrl+q", "quit", "退出", priority=True),
@@ -85,6 +88,7 @@ class LepusApp(App[None]):
         )
         self.status = Static(markup=False, id="status")
         self.session_label = Static(markup=False, id="session")
+        self.review_label = Static(markup=False, id="review-count")
         self.model_label = Static(markup=False, id="model")
         self.send_button = Button("发送 ↵", id="send")
 
@@ -92,6 +96,7 @@ class LepusApp(App[None]):
         with Horizontal(id="top"):
             yield Static("LEPUS", id="brand")
             yield self.session_label
+            yield self.review_label
             yield self.model_label
         yield self.transcript
         yield self.status
@@ -105,6 +110,7 @@ class LepusApp(App[None]):
 
     def _idle(self) -> None:
         self.model_label.update(self.chat.model)
+        self._review_count()
         if self.chat.configuration_error:
             self.status.update(f"{self.chat.configuration_error} · 保存后重新发送")
         else:
@@ -114,6 +120,19 @@ class LepusApp(App[None]):
         self.send_button.label = "发送 ↵"
         self.refresh_bindings()
         self.editor.focus()
+
+    def _review_count(self) -> None:
+        try:
+            if not self.chat.learning_policy().observing:
+                self.review_label.update("")
+                return
+            count = 0
+            if (self.chat.home / "state.db").is_file():
+                with open_registry(self.chat.home) as registry:
+                    count = len(proposals(registry, pending_only=True))
+            self.review_label.update(f"待审 {count} · Ctrl+P")
+        except TURN_ERRORS:
+            self.review_label.update("待审 ? · Ctrl+P")
 
     async def _render_session(self) -> None:
         self.session_label.update(self.chat.session_id)
@@ -167,6 +186,10 @@ class LepusApp(App[None]):
             if args.action == "list":
                 self.editor.load_text("")
                 self.action_skills(args.query, include_disabled=prompt != "/skills")
+                return
+            if args.action == "learn" and args.operation == "review":
+                self.editor.load_text("")
+                self.action_proposals()
                 return
             if args.action not in READ_ONLY | {
                 "install",
@@ -312,7 +335,7 @@ class LepusApp(App[None]):
         if action == "cancel":
             return self.turn is not None
         if (
-            action in {"new", "sessions", "tools", "memory", "skills"}
+            action in {"new", "sessions", "tools", "memory", "skills", "proposals"}
             and self.turn is not None
         ):
             return None
@@ -347,7 +370,10 @@ class LepusApp(App[None]):
             self.status.update(str(exc))
 
     def action_memory(self) -> None:
-        self.push_screen(MemoryPanel(self.chat))
+        self.push_screen(MemoryPanel(self.chat), lambda _: self._review_count())
+
+    def action_proposals(self) -> None:
+        self.push_screen(ProposalPanel(self.chat), lambda _: self._review_count())
 
     def action_skills(self, query: str = "", *, include_disabled: bool = True) -> None:
         try:
@@ -359,6 +385,7 @@ class LepusApp(App[None]):
             self.status.update(str(exc))
 
     def _choose_skill(self, ref: str | None) -> None:
+        self._review_count()
         if ref is not None:
             _, task = split_selector(self.editor.text)
             self.editor.load_text(f"${ref} {task}")

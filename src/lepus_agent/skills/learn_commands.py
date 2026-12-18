@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lepus_agent.memory.history import open_session
 
-from . import admission, learning, patches, proposals, releases
+from . import admission, learning, patches, proposals, releases, reviews
 from .classification import CATEGORIES
 from .commands import open_registry
 from .observations import SkillObservationStore, describe_observations
@@ -20,8 +20,10 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn --file 路径      从项目内的 UTF-8 文本整理
  /learn turns           查看本会话最近 20 轮的编号
  /learn observations [here] [skill|memory|development|observe]   按分类查看，here 限本会话
- /learn proposals [all]  查看准入和复用建议，all 包含待积累和暂缓项
+ /learn proposals [all]  查看准入和复用建议，all 包含待积累、暂缓和已审项
  /learn proposal 标识     核对流程、规则位置与证据来源
+ /learn review           集中查看待审提案、依据和审核码
+ /learn review accept|reject 审核码   采纳或拒绝提案，不生成或发布技能
  /learn mark 轮次 verified|priority|clear   标记已核验、高价值或撤销，可用 last
  /learn feedback 轮次 helpful|unhelpful|clear   评价已加载的技能，可用 last
  /learn --turns 1,3-4   选取最多 8 轮，last 表示最近一轮
@@ -55,6 +57,7 @@ READ_ONLY = {
     "observations",
     "proposals",
     "proposal",
+    "review",
 }
 
 
@@ -73,6 +76,15 @@ def parse_learn(line: str) -> argparse.Namespace:
         )
     first, *rest = raw.split(maxsplit=1)
     value = rest[0] if rest else ""
+    if first == "review":
+        if not value:
+            return argparse.Namespace(action="learn", operation="review")
+        match = re.fullmatch(r"(accept|reject)\s+([a-f0-9]{20})", value)
+        if not match:
+            raise ValueError("用法 /learn review [accept|reject 审核码]")
+        return argparse.Namespace(
+            action="learn", operation="decide", decision=match[1], code=match[2]
+        )
     if first == "observations":
         options = value.split()
         here = options[:1] == ["here"]
@@ -233,6 +245,12 @@ async def execute(
     if operation not in {"edit", "create"}:
         with open_registry(home) as registry:
             match operation:
+                case "review":
+                    return reviews.review_list(registry)
+                case "decide":
+                    return reviews.decide(
+                        registry, args.code, args.decision, policy=load_policy()
+                    )
                 case "observations":
                     store = SkillObservationStore(registry.db, Path(registry.workspace))
                     return describe_observations(

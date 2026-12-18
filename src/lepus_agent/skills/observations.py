@@ -79,7 +79,7 @@ def _previous(db: sqlite3.Connection, workspace: str, session: str, event_id: in
             SELECT id FROM run_events WHERE session_id=? AND id<?
             AND kind IN ('turn.completed','turn.failed','turn.cancelled')
             ORDER BY id DESC LIMIT 1)
-        AND NOT EXISTS (SELECT 1 FROM memory_forgotten f WHERE f.turn_id IN (t.turn_id,a.turn_id))""",
+        AND NOT EXISTS (SELECT 1 FROM skill_invalid_turns f WHERE f.turn_id IN (t.turn_id,a.turn_id))""",
         (workspace, session, session, event_id),
     ).fetchone()
 
@@ -193,7 +193,7 @@ def _reserve(
             db.execute(
                 """UPDATE skill_observations SET analysis='requested'
             WHERE id=? AND analysis='local' AND NOT EXISTS(
-                SELECT 1 FROM memory_forgotten f WHERE f.turn_id IN (skill_observations.turn_id,target_turn_id))""",
+                SELECT 1 FROM skill_invalid_turns f WHERE f.turn_id IN (skill_observations.turn_id,target_turn_id))""",
                 (entry,),
             ).rowcount
         )
@@ -238,7 +238,7 @@ async def _locate(
             db.execute(
                 """UPDATE skill_observations SET analysis=?,quote_start=?,quote_end=?
                 WHERE id=? AND analysis='requested' AND NOT EXISTS(
-                    SELECT 1 FROM memory_forgotten f WHERE f.turn_id IN (skill_observations.turn_id,target_turn_id))""",
+                    SELECT 1 FROM skill_invalid_turns f WHERE f.turn_id IN (skill_observations.turn_id,target_turn_id))""",
                 (state, start, end, entry),
             )
     events.emit(
@@ -319,7 +319,7 @@ class SkillObservation:
 SCOPED_EVIDENCE = """WITH scope AS (
     SELECT * FROM skill_observed_turns t
     WHERE workspace=:workspace AND (:session IS NULL OR session_id=:session)
-      AND NOT EXISTS(SELECT 1 FROM memory_forgotten f WHERE f.turn_id IN (t.turn_id,t.anchor_turn_id))
+      AND NOT EXISTS(SELECT 1 FROM skill_invalid_turns f WHERE f.turn_id IN (t.turn_id,t.anchor_turn_id))
 ), ratings AS (
     SELECT t.turn_id,u.feedback,u.feedback_at,
            row_number() OVER (PARTITION BY t.task_id,t.skill_id,t.skill_version

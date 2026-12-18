@@ -304,7 +304,8 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
     if cmd == "forget":
         store.forget(args.id, args.version, allow_global=args.shared)
         return (
-            "已删除该 ID 的所有结构化版本、索引和关系。会话历史、手写文件与备份仍保留。"
+            "已删除该 ID 的所有结构化版本、索引和关系。关联的技能提案失效，派生技能暂停。"
+            "会话历史、手写文件与备份仍保留。"
         )
     if cmd in ("archive", "restore"):
         store.archive(

@@ -1,7 +1,9 @@
 """Per-turn memory snapshot. No model calls or database transactions across awaits."""
 
 import logging
+import re
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
 from .domains import Domain, domains
@@ -32,6 +34,28 @@ class MemoryEngine:
         self.snapshot = Recall(())
         self.group: Topic | None = None
         self.profile_ids: list[str] = []
+        self._retrieved: dict[tuple[str, int], Memory] = {}
+
+    def track(self, items: Iterable[Memory]) -> None:
+        """Keep retrieval provenance in this turn only, including explicit searches."""
+        for item in items:
+            self._retrieved[item.id, item.version] = item
+
+    def citations(self, *texts: str) -> list[tuple[str, int]]:
+        """An incidental search hit or a shared keyword is insufficient attribution."""
+        cited = {
+            ref for text in texts for ref in re.findall(r"[a-f0-9]{32} v[0-9]+", text)
+        }
+        return [
+            key
+            for key, item in self._retrieved.items()
+            if f"{item.id} v{item.version}" in cited
+            or any(
+                item.content == text
+                or (len(item.content) >= 8 and item.content in text)
+                for text in texts
+            )
+        ]
 
     def prepare(self, prompt: str) -> None:
         if self.policy.read != "auto":
@@ -121,6 +145,7 @@ class MemoryEngine:
         for key in self.profile_ids:
             if p := active.get(key):
                 result.append(p.reference())
+                self.track(p.sources)
                 covered.update(m.id for m in p.sources)
 
         def eligible(m: Memory) -> bool:
@@ -145,6 +170,7 @@ class MemoryEngine:
         if hits and len(covered) < 8:
             first = hits.pop(0)
             result.append(first.reference())
+            self.track([first.memory])
             covered.add(first.memory.id)
         if self.group and len(covered) < 8:
             lookup = domains if isinstance(self.group, Domain) else topics
@@ -155,6 +181,7 @@ class MemoryEngine:
                     : 8 - len(covered)
                 ]
                 if members:
+                    self.track(members)
                     result.append(
                         matches[0].describe(
                             exclude=excluded,
@@ -166,5 +193,6 @@ class MemoryEngine:
         for hit in hits:
             if hit.memory.id not in covered and len(covered) < 8:
                 result.append(hit.reference())
+                self.track([hit.memory])
                 covered.add(hit.memory.id)
         return result

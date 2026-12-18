@@ -128,6 +128,9 @@ def local_draft(material: Material, name: str | None) -> SkillDocument:
         sections["适用条件"].append(sections["步骤"].pop(0))
     trigger = " ".join(sections["适用条件"]) or material.request.split("\n")[0] or first
     description = trigger.lstrip("# ").strip()[:120] or "按指定步骤完成任务"
+    if not name and material.kind == "turns":
+        # Directory names survive withdrawal. Do not derive them from the prompt.
+        name = "guide-" + material.digest[:10]
     if not name:
         slug = re.sub(r"[\W_]+", "-", description.lower())[:40].strip("-")
         name = slug or "guide-" + material.digest[:10]

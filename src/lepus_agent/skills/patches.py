@@ -150,6 +150,8 @@ def _row(registry: SkillRegistry, patch_id: int) -> sqlite3.Row:
     ).fetchone()
     if row is None:
         raise ValueError("当前项目未找到该补丁")
+    if registry.withdrawn(skill_id=row["skill_id"], draft_id=row["draft_id"]):
+        raise ValueError("补丁的来源记忆已纠正或遗忘，候选已失效")
     return row
 
 

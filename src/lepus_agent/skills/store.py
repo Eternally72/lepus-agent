@@ -109,6 +109,20 @@ class SkillRegistry:
         where = "" if include_disabled else " AND s.enabled=1"
         return self._entries(where + " ORDER BY s.name,s.workspace")
 
+    def withdrawn(
+        self, *, skill_id: int | None = None, draft_id: int | None = None
+    ) -> bool:
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 18:
+            return False
+        return (
+            self.db.execute(
+                """SELECT 1 FROM skill_withdrawals w LEFT JOIN skill_releases r USING(draft_id)
+               WHERE w.draft_id=? OR r.skill_id=? LIMIT 1""",
+                (draft_id, skill_id),
+            ).fetchone()
+            is not None
+        )
+
     def get(self, ref: str | int) -> SkillInfo:
         """Management lookup includes disabled entries, always scoped to this workspace."""
         if type(ref) is int:
@@ -142,6 +156,8 @@ class SkillRegistry:
         ).fetchone()
         if row is None:
             raise ValueError("技能快照缺失")
+        if not row[4]:
+            raise ValueError("来源记忆已遗忘，不能查看或恢复该版本")
         doc = parse_skill(row[4], directory_name=item.name)
         if doc.content_hash != row[5]:
             raise ValueError("技能快照校验失败")
@@ -149,6 +165,8 @@ class SkillRegistry:
         return SkillVersion(item.id, version, *row[:4], doc, rules)
 
     def _check_file(self, item: SkillInfo) -> None:
+        if item.status == "invalid" and self.withdrawn(skill_id=item.id):
+            raise ValueError("来源记忆已纠正或遗忘，技能已暂停")
         if item.status != "ready":
             raise ValueError("技能文件不可用，请重新扫描")
         directory = "bundled" if item.origin == "bundled" else item.ref.split("/")[0]
@@ -303,6 +321,8 @@ class SkillRegistry:
         workspace = self.workspace if scope == "project" else ""
         existing = self._entries(" AND s.workspace=? AND s.name=?", workspace, doc.name)
         old = existing[0] if existing else None
+        if old and self.withdrawn(skill_id=old.id):
+            raise ValueError("来源记忆已纠正或遗忘，不能恢复该技能")
         if old and origin and old.origin != origin:
             raise ValueError("不能更换已登记技能的来源")
         if old and not upstream and old.content_hash == doc.content_hash:
@@ -387,6 +407,9 @@ class SkillRegistry:
         for ref in sorted(existing.keys() | found.keys()):
             directory = found.get(ref)
             old = existing.get(ref)
+            if old and old.status == "invalid" and self.withdrawn(skill_id=old.id):
+                issues.append(ScanIssue(ref, "来源记忆已纠正或遗忘，技能已暂停"))
+                continue
             if directory is None:
                 status = "missing"
             elif directory == "conflict" or (

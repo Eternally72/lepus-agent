@@ -41,6 +41,7 @@ from lepus_agent.skills import (
 from lepus_agent.skills.commands import open_registry
 from lepus_agent.skills.engine import activate
 from lepus_agent.skills.management import label
+from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import ReviewRelease
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 
@@ -205,7 +206,10 @@ class Conversation:
     def skill_mode(self) -> str:
         if self.settings:
             return self.settings.skills.activation
-        return skill_policy(environment(), self.skill_activation).activation
+        return self.learning_policy().activation
+
+    def learning_policy(self) -> SkillPolicy:
+        return skill_policy(environment(), self.skill_activation)
 
     async def learn(
         self, args: argparse.Namespace, *, review: ReviewRelease | None = None
@@ -230,7 +234,7 @@ class Conversation:
             self.home,
             self.session_id,
             args,
-            load_policy=lambda: skill_policy(environment(), self.skill_activation),
+            load_policy=self.learning_policy,
             allow_file=self.overrides.get("read_file") != Permission.DENY,
             draft=generate,
             rewrite=rewrite,

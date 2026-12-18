@@ -11,6 +11,7 @@ from lepus_agent.lepus_cli.skills import main as skill_main
 from lepus_agent.lepus_tui.app import LepusApp
 from lepus_agent.lepus_tui.dialogs import (
     Approval,
+    ProposalPanel,
     SkillDetails,
     SkillPanel,
     SkillReview,
@@ -20,6 +21,7 @@ from lepus_agent.memory.history import list_sessions, open_session, read_history
 from lepus_agent.provider.base import AssistantMessage, TextMessage
 from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill, load_skill
 from lepus_agent.skills.evaluation import evaluate
+from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.patches import patch_list, propose_edit
 from lepus_agent.terminal import Conversation
 from lepus_agent.tools import ToolCall, ToolResult
@@ -297,6 +299,111 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("记录行号", app.screen.text)
             self.assertIn("来源依据", app.screen.text)
         self.assertEqual(len(chat.history), 2)
+        self.connect.assert_not_called()
+
+    def test_review_cli_is_local_revalidates_and_never_accepts_piped_decisions(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        session = ("--session", "demo")
+        self.cli(*session, "每次统计清单时，先按标签分组，再核对数量")
+        self.cli(*session, "/learn mark last priority")
+        self.connect.reset_mock()
+        review = self.cli(stdin="/learn review\n/exit\n")
+        self.assertIn("1 个任务", review)
+        self.assertIn("按标签分组", review)
+        code = review.split("审核码 ")[1].split()[0]
+        command = f"/learn review accept {code}"
+        self.cli(stdin=command + "\n/exit\n")
+        self.cli("--skills", "off", command, code=1)
+        for invalid in (
+            "accept",
+            "unknown " + code,
+            "reject 1",
+            "accept " + code + " extra",
+        ):
+            self.cli("/learn review " + invalid, code=1)
+        self.assertIn("已采纳", self.cli(command))
+        self.cli(command, code=1)
+        self.assertIn("暂无", self.cli("/learn review"))
+        self.assertIn("已采纳", self.cli("/learn proposals all"))
+        self.assertIn("暂无", self.cli("/learn list"))
+        self.assertEqual(len(read_history(self.home, "demo", self.root)), 2)
+        self.connect.assert_not_called()
+
+    async def test_tui_review_count_paging_cancel_and_decisions_without_dialog_on_turn(
+        self,
+    ):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        chat = Conversation("demo", {})
+        app = LepusApp(chat)
+        async with app.run_test(size=(62, 19)) as pilot:
+            self.assertIn("待审 0", str(app.review_label.content))
+            for prompt in (
+                "以后先核对文件名，再记录行号",
+                "以后先按标签分组，再核对数量",
+            ):
+                app.editor.load_text(prompt)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(len(app.screen_stack), 1)
+                app.editor.load_text("/learn mark last priority")
+                await pilot.press("enter", "escape")
+                await pilot.pause()
+            self.assertIn("待审 2", str(app.review_label.content))
+            app.editor.load_text("保留未发送的问题")
+            await pilot.press("ctrl+p")
+            self.assertIsInstance(app.screen, ProposalPanel)
+            panel = app.screen
+            self.assertIn("按标签分组", str(panel.details.content))
+            self.assertIn("1 个任务", str(panel.details.content))
+            await pilot.press("right")
+            self.assertIn("核对文件名", str(panel.details.content))
+            await pilot.press("r", "n")
+            self.assertEqual(len(panel.items), 2)
+            await pilot.press("r", "y")
+            await pilot.pause()
+            self.assertEqual(len(panel.items), 1)
+            self.assertIn("按标签分组", str(panel.details.content))
+            await pilot.press("a", "y")
+            await pilot.pause()
+            self.assertIn("暂无", str(panel.details.content))
+            await pilot.press("escape")
+            self.assertIn("待审 0", str(app.review_label.content))
+            self.assertEqual(app.editor.text, "保留未发送的问题")
+            app.editor.load_text("/learn review")
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, ProposalPanel)
+            self.assertFalse(app.screen.items)
+        self.assertEqual(self.complete.await_count, 2)
+        self.assertEqual(len(chat.history), 4)
+        self.assertFalse(self.registry.list(include_disabled=True))
+
+    async def test_offline_review_discards_a_confirmation_when_evidence_changes(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        chat = Conversation("demo", {})
+        await chat.send("以后先核对文件名，再记录行号", AsyncMock(), lambda event: None)
+        await chat.learn(parse_learn("/learn mark last priority"))
+        self.connect.reset_mock()
+        del os.environ["LEPUS_API_KEY"]
+        app = LepusApp(Conversation("demo", {}))
+        async with app.run_test(size=(48, 16)) as pilot:
+            self.assertIn("待审 1", str(app.review_label.content))
+            await pilot.press("ctrl+p", "a")
+            self.assertIsInstance(app.screen, SkillDetails)
+            await chat.learn(parse_learn("/learn mark last clear"))
+            await pilot.press("y")
+            await pilot.pause()
+            self.assertFalse(app.screen.items)
+            self.assertFalse(
+                self.registry.db.execute("SELECT 1 FROM skill_reviews").fetchone()
+            )
+            await pilot.press("escape")
+            self.assertIn("待审 0", str(app.review_label.content))
         self.connect.assert_not_called()
 
     async def test_tui_observation_is_local_and_renders_no_private_material(self):

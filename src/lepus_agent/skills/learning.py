@@ -103,6 +103,7 @@ def from_turns(registry: SkillRegistry, session_id: str, selector: str) -> Mater
     ):
         raise ValueError("所选轮次缺少用户问题或最终回答")
     evidence = json.dumps([{"id": row, "turn_id": turn} for _, row, turn, _, _ in rows])
+    _check_turns(registry, evidence)
     return Material(
         "\n".join(
             f"用户要求  {question}\n最终回答  {answer}"
@@ -114,9 +115,21 @@ def from_turns(registry: SkillRegistry, session_id: str, selector: str) -> Mater
     )
 
 
+def _check_turns(registry: SkillRegistry, evidence: str) -> None:
+    if registry.db.execute("PRAGMA user_version").fetchone()[0] < 18:
+        return
+    if registry.db.execute(
+        """SELECT 1 FROM json_each(?) e JOIN skill_invalid_turns i
+           ON i.turn_id=json_extract(e.value,'$.turn_id') LIMIT 1""",
+        (evidence,),
+    ).fetchone():
+        raise ValueError("所选轮次的来源记忆已纠正或遗忘，请重新选择")
+
+
 def draft_list(registry: SkillRegistry) -> str:
     rows = registry.db.execute(
         """SELECT id,name,kind,method FROM skill_candidates c WHERE workspace=? AND
+           NOT EXISTS(SELECT 1 FROM skill_withdrawals w WHERE w.draft_id=c.id) AND
            NOT EXISTS(SELECT 1 FROM skill_releases r WHERE r.draft_id=c.id) ORDER BY id DESC""",
         (registry.workspace,),
     )
@@ -136,6 +149,8 @@ def read_draft(registry: SkillRegistry, draft_id: int) -> tuple[str, str, str, s
     if not row:
         raise ValueError("当前项目未找到该草稿")
     name, kind, method, source, digest = row
+    if kind == "turns" and registry.withdrawn(draft_id=draft_id):
+        raise ValueError("草稿的来源记忆已纠正或遗忘，候选已失效")
     if text_hash(source) != digest:
         raise ValueError("草稿校验失败")
     return name, kind, method, source
@@ -197,6 +212,8 @@ def _existing(
     requested = normalize(query)
     digest = text_hash(material.text)
     for item in registry.list(include_disabled=True):
+        if item.status == "invalid" and registry.withdrawn(skill_id=item.id):
+            continue
         if (
             item.name == name
             or requested
@@ -232,6 +249,8 @@ async def create_draft(
     policy: SkillPolicy = DEFAULT_SKILL_POLICY,
 ) -> str:
     policy.require_learning()
+    if material.kind == "turns":
+        _check_turns(registry, material.evidence)
     if name is not None:
         validate_name(name)
     if existing := _existing(registry, material, name):
@@ -245,6 +264,8 @@ async def create_draft(
     doc = await generate(material, name) if generate else local_draft(material, name)
     validate_draft(doc)
     with write_transaction(registry.db):
+        if material.kind == "turns":
+            _check_turns(registry, material.evidence)
         if existing := _existing(registry, material, doc.name, doc):
             return existing
         draft_id = registry.db.execute(

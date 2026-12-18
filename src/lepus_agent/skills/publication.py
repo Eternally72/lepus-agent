@@ -1,6 +1,7 @@
 """Bridge a short SQLite publication and a single managed file replacement."""
 
 import logging
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,6 +13,7 @@ from filelock import FileLock, Timeout
 
 from lepus_agent.memory.store import write_transaction
 
+from .discovery import directories
 from .frontmatter import validate_name
 from .models import SkillDocument, text_hash
 
@@ -19,6 +21,7 @@ if TYPE_CHECKING:
     from .store import SkillInfo, SkillRegistry
 
 logger = logging.getLogger(__name__)
+_ERASED = "该技能的来源记忆已遗忘，正文已清除。\n"
 
 
 @contextmanager
@@ -34,6 +37,65 @@ def _lock(home: Path) -> Iterator[None]:
             yield
     except Timeout as exc:
         raise ValueError("技能正在发布，请稍后重试") from exc
+
+
+def clean_forgotten(db: sqlite3.Connection) -> None:
+    """Finish committed erasures, also after a crash or a v17 migration."""
+    if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] < 18:
+        return
+    if not db.execute(
+        "SELECT 1 FROM skill_withdrawals WHERE file_pending=1"
+    ).fetchone():
+        return
+    path = Path(db.execute("PRAGMA database_list").fetchone()[2])
+    if path.name != "state.db":
+        return
+    try:
+        with _lock(path.parent), write_transaction(db):
+            rows = db.execute(
+                """SELECT w.draft_id,s.id,s.workspace,s.name,p.token,p.new_hash
+                   FROM skill_withdrawals w JOIN skill_releases r USING(draft_id)
+                   JOIN skills s ON s.id=r.skill_id
+                   LEFT JOIN skill_publications p ON p.skill_id=s.id
+                   WHERE w.file_pending=1 AND s.workspace=r.workspace AND s.origin='learned'"""
+            ).fetchall()
+            for draft, skill, workspace, name, token, pending in rows:
+                directory = directories(path.parent, workspace)["project"]
+                try:
+                    validate_name(name)
+                    folder = directory.path / name
+                    if folder.resolve() != folder:
+                        raise ValueError("技能目录已变化")
+                    if token and UUID(token).hex == token:
+                        (folder / f".pending-{token}").unlink(missing_ok=True)
+                    try:
+                        digest = text_hash(directory.read(name))
+                    except FileNotFoundError:
+                        digest = None
+                    if digest and digest != text_hash(_ERASED):
+                        if (
+                            digest != pending
+                            and not db.execute(
+                                "SELECT 1 FROM skill_versions WHERE skill_id=? AND content_hash=?",
+                                (skill, digest),
+                            ).fetchone()
+                        ):
+                            raise ValueError("保留用户改动")
+                        directory.write(
+                            name, _ERASED, expected=digest, token=uuid4().hex
+                        )
+                except OSError, ValueError:
+                    logger.warning(
+                        "已暂停技能 #%s，托管文件无法安全清理，请手动核对", skill
+                    )
+                    continue
+                db.execute("DELETE FROM skill_publications WHERE token=?", (token,))
+                db.execute(
+                    "UPDATE skill_withdrawals SET file_pending=0 WHERE draft_id=?",
+                    (draft,),
+                )
+    except OSError, ValueError, sqlite3.Error:
+        logger.warning("技能文件清理尚未完成，下次打开资料库时重试")
 
 
 def _recover(registry: SkillRegistry) -> None:
@@ -89,7 +151,11 @@ def _recover(registry: SkillRegistry) -> None:
                     or item.version != version
                 ):
                     actual = "conflict"
-                elif actual == digest and actual != item.content_hash:
+                elif (
+                    actual == digest
+                    and actual != item.content_hash
+                    and not registry.withdrawn(skill_id=skill_id)
+                ):
                     original = registry.snapshot(skill_id, version=version).document
                     directory.write(name, original.source, expected=digest, token=token)
                 conflict = actual not in (item.content_hash, digest)
