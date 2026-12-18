@@ -113,8 +113,18 @@ def _learn(chat: Conversation, line: str, *, interactive: bool = False) -> None:
         and args.operation not in learn_commands.READ_ONLY
     ):
         raise ValueError("请在交互终端输入，或通过 lepus '/learn ...' 单次执行")
+
+    def progress(message: str) -> None:
+        print(message, file=sys.stderr, flush=True)
+
     print(
-        asyncio.run(chat.learn(args, review=_review_release if interactive else None))
+        asyncio.run(
+            chat.learn(
+                args,
+                review=_review_release if interactive else None,
+                progress=progress if sys.stderr.isatty() else None,
+            )
+        )
     )
 
 

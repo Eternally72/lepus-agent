@@ -27,6 +27,7 @@ from lepus_agent.terminal import Conversation
 from lepus_agent.tools import ToolCall, ToolResult
 
 GUIDE = load_skill(Path(__file__).parent / "fixtures/skills/project-guide/SKILL.md")
+EXAMPLES = (Path(__file__).parent / "fixtures/skill-evaluation.json").read_text()
 TASK = "请阅读 README.md"
 PROMPT = "$project/project-guide " + TASK
 
@@ -482,6 +483,90 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             self.assertEqual(preview, app.screen.text)
         self.assertFalse(self.registry.list(include_disabled=True))
+        self.assertEqual(len(chat.history), 2)
+        self.connect.assert_not_called()
+
+    def test_cli_assessment_is_offline_by_default_and_model_is_explicit(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        self.cli("--session", "demo", "每次整理清单时，先按标签分组，再核对数量。")
+        self.cli("--session", "demo", "/learn mark last priority")
+        key = self.cli("/learn proposals").split()[0]
+        code = self.cli("/learn review").split("审核码 ")[1].split()[0]
+        self.cli("/learn review accept " + code)
+        self.cli("/learn generate " + key)
+        self.connect.reset_mock()
+        del os.environ["LEPUS_API_KEY"]
+        Path("cases example.json").write_text(EXAMPLES)
+        cmd = '/learn evaluate 1 --file "cases example.json"'
+        for bad in (
+            "evaluate",
+            "evaluate 0 --file x",
+            "evaluate 1 --file",
+            "evaluate 1 --turns last",
+            "evaluate 1 --file x --other",
+            "evaluation foo",
+            "evaluation -2",
+            "evaluations extra",
+        ):
+            self.cli("/learn " + bad, code=1)
+        self.cli("--tool-permission", "read_file=deny", cmd, code=1)
+        self.cli("--skills", "off", cmd, code=1)
+        self.cli(stdin=cmd + "\n/exit\n")
+        self.assertIn("暂无", self.cli("/learn evaluations"))
+        report = self.cli(cmd)
+        self.assertIn("离线回放", report)
+        self.assertIn("候选 #1", report)
+        self.assertIn("相邻技能", report)
+        self.assertEqual(report, self.cli("/learn evaluation 1"))
+        self.assertIn("评估 #1", self.cli(stdin="/learn evaluations\n/exit\n"))
+        self.cli(cmd + " --model", code=1)
+        self.connect.assert_not_called()
+        os.environ["LEPUS_API_KEY"] = "offline"
+        self.complete.reset_mock()
+        second = self.cli(cmd + " --model")
+        self.assertIn("评估 #2", second)
+        self.assertIn("模型 test", second)
+        self.connect.assert_called_once()
+        self.assertEqual(self.complete.await_count, 15)
+        self.assertEqual(len(read_history(self.home, "demo", self.root)), 2)
+        self.assertFalse(self.registry.list(include_disabled=True))
+
+    async def test_tui_assessment_report_is_not_a_chat_turn(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        chat = Conversation("demo", {})
+        await chat.send(
+            "每次整理清单时，先按标签分组，再核对数量。",
+            AsyncMock(),
+            lambda event: None,
+        )
+        await chat.learn(parse_learn("/learn mark last priority"))
+        key = (await chat.learn(parse_learn("/learn proposals"))).split()[0]
+        code = (
+            (await chat.learn(parse_learn("/learn review")))
+            .split("审核码 ")[1]
+            .split()[0]
+        )
+        await chat.learn(parse_learn("/learn review accept " + code))
+        await chat.learn(parse_learn("/learn generate " + key))
+        self.connect.reset_mock()
+        Path("cases.json").write_text(EXAMPLES)
+        app = LepusApp(chat)
+        async with app.run_test(size=(64, 20)) as pilot:
+            for command in [
+                "/learn evaluate 1 --file cases.json",
+                "/learn evaluation 1",
+            ]:
+                app.editor.load_text(command)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, SkillDetails)
+                self.assertIn("评估 #1", app.screen.text)
+                self.assertIn("离线回放", app.screen.text)
+                await pilot.press("escape")
         self.assertEqual(len(chat.history), 2)
         self.connect.assert_not_called()
 

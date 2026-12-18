@@ -25,6 +25,7 @@ from lepus_agent.provider.base import (
     ProviderError,
     ProviderTimeout,
     TextMessage,
+    TokenUsage,
 )
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 
@@ -98,7 +99,15 @@ def _decode_response(response: ChatCompletion) -> AssistantMessage:
     reasoning = getattr(message, "reasoning_content", None)
     if reasoning is not None and not isinstance(reasoning, str):
         raise ProviderError("模型返回了无效的 reasoning_content")
-    return AssistantMessage(content, calls, reasoning)
+    usage = getattr(response, "usage", None)
+    prompt = getattr(usage, "prompt_tokens", None)
+    output = getattr(usage, "completion_tokens", None)
+    counts = (
+        TokenUsage(prompt, output)
+        if all(type(count) is int and count >= 0 for count in (prompt, output))
+        else None
+    )
+    return AssistantMessage(content, calls, reasoning, usage=counts)
 
 
 class OpenAIProvider:

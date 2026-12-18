@@ -497,7 +497,8 @@ Do not upload files.
         with open_session(home, "migrated") as session:
             registry = SkillRegistry(session.db, home, self.root)
             self.assertEqual(
-                session.db.execute("PRAGMA user_version").fetchone(), (19,)
+                session.db.execute("PRAGMA user_version").fetchone(),
+                (len(schema._MIGRATIONS),),
             )
             self.assertIn("暂无", candidate_list(registry))
             session.db.execute("""CREATE TRIGGER fail BEFORE INSERT ON skill_generations

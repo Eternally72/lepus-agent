@@ -7,9 +7,11 @@ from lepus_agent.config import Settings
 from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvent
 from lepus_agent.provider.openai import openai_provider
+from lepus_agent.skills import assessments
 from lepus_agent.skills.drafting import Material, model_draft
 from lepus_agent.skills.edits import Suggestion, model_edit
 from lepus_agent.skills.models import SkillDocument
+from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.tools import ToolPolicy
 
 
@@ -46,6 +48,25 @@ async def draft_from_model(
 async def edit_from_model(material: Material, settings: Settings) -> Suggestion:
     async with openai_provider(settings) as provider:
         return await model_edit(material, provider, settings.budget)
+
+
+async def assess_from_model(
+    number: int,
+    path: str,
+    settings: Settings,
+    load_policy: Callable[[], SkillPolicy],
+    progress: Callable[[str], None] | None,
+) -> assessments.Report:
+    async with openai_provider(settings) as provider:
+        return await assessments.evaluate(
+            settings.home,
+            number,
+            path,
+            load_policy=load_policy,
+            provider=provider,
+            settings=settings,
+            progress=progress,
+        )
 
 
 def main() -> int:

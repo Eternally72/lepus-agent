@@ -344,3 +344,16 @@ SKILL_GENERATIONS = (
         created_at REAL NOT NULL, UNIQUE(workspace,snapshots)
     )""",
 )
+
+# Only comparisons and cost counters survive a trial. No inputs, model answers,
+# tool payloads, paths, credentials or real session IDs belong in the report.
+SKILL_EVALUATIONS = (
+    """CREATE TABLE skill_evaluations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        generation_id INTEGER NOT NULL REFERENCES skill_generations(id),
+        binding TEXT NOT NULL, suite_version INTEGER NOT NULL, suite_hash TEXT NOT NULL,
+        settings TEXT NOT NULL, results TEXT NOT NULL, digest TEXT NOT NULL,
+        created_at REAL NOT NULL
+    )""",
+    "CREATE INDEX evaluations_by_candidate ON skill_evaluations(generation_id,id)",
+)

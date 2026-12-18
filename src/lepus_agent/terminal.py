@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from rich.markdown import Markdown
 
-from lepus_agent.cli import ask, draft_from_model, edit_from_model
+from lepus_agent.cli import ask, assess_from_model, draft_from_model, edit_from_model
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
@@ -212,7 +212,11 @@ class Conversation:
         return skill_policy(environment(), self.skill_activation)
 
     async def learn(
-        self, args: argparse.Namespace, *, review: ReviewRelease | None = None
+        self,
+        args: argparse.Namespace,
+        *,
+        review: ReviewRelease | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> str:
         if args.operation == "help":
             return learn_commands.HELP
@@ -230,6 +234,11 @@ class Conversation:
         async def rewrite(material: learning.Material):
             return await edit_from_model(material, configured())
 
+        async def assess(number: int, path: str):
+            return await assess_from_model(
+                number, path, configured(), self.learning_policy, progress
+            )
+
         return await learn_commands.execute(
             self.home,
             self.session_id,
@@ -238,6 +247,7 @@ class Conversation:
             allow_file=self.overrides.get("read_file") != Permission.DENY,
             draft=generate,
             rewrite=rewrite,
+            model_assessment=assess,
             review=review,
         )
 

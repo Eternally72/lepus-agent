@@ -255,7 +255,9 @@ class LepusApp(App[None]):
                         )
                     ):
                         return
-                result = await self.chat.learn(args, review=self._review_release)
+                result = await self.chat.learn(
+                    args, review=self._review_release, progress=self.status.update
+                )
                 await self.push_screen_wait(SkillDetails("技能学习 · 当前项目", result))
                 return
             if args.action in {"apply", "discard"}:

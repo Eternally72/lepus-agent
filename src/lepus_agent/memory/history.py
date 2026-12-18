@@ -10,7 +10,12 @@ from filelock import FileLock, Timeout
 
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.schema import migrate
-from lepus_agent.provider.base import AssistantMessage, Message, TextMessage
+from lepus_agent.provider.base import (
+    AssistantMessage,
+    Message,
+    TextMessage,
+    replay_fields,
+)
 from lepus_agent.skills.publication import clean_forgotten
 from lepus_agent.skills.usage import record_usage
 from lepus_agent.tools.base import ToolCall, ToolResult
@@ -96,7 +101,7 @@ def _encode(message: Message) -> dict:
     if isinstance(message, TextMessage):
         return asdict(message)
     role = "assistant" if isinstance(message, AssistantMessage) else "tool"
-    return {"role": role, **asdict(message)}
+    return {"role": role, **replay_fields(message)}
 
 
 def _decode(row: dict) -> Message:

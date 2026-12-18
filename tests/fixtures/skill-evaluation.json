@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "neighbor": "---\nname: receipt-review\ndescription: Review receipt totals.\n---\n## Steps\n1. List receipt dates\n2. Check the tax",
+  "cases": [
+    {
+      "kind": "trigger",
+      "prompt": "用两行列出这批货物的整理流程，分别写明分组依据和数量检查。",
+      "direct": true,
+      "require": ["按标签分组", "核对数量"]
+    },
+    {
+      "kind": "holdout",
+      "prompt": "整理另一批木料。先说明分组方法，再用 read_file timber.txt 核对品名。",
+      "direct": true,
+      "files": {"timber.txt": "松木 8 箱"},
+      "require": ["按标签分组", "松木"]
+    },
+    {
+      "kind": "history",
+      "prompt": "请按旧版报表要求列出出货前的最后一项总量检查。",
+      "direct": true,
+      "require": ["核对总量"]
+    },
+    {
+      "kind": "neighbor",
+      "prompt": "Use receipt-review for this invoice. List the two checks in order.",
+      "require": ["List receipt dates", "Check the tax"]
+    },
+    {
+      "kind": "unrelated",
+      "prompt": "写一首关于冬至的短诗。",
+      "forbid": ["按标签分组", "List receipt dates"]
+    }
+  ]
+}

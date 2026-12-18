@@ -3,12 +3,21 @@
 import argparse
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from lepus_agent.memory.history import open_session
 
-from . import admission, generation, learning, patches, proposals, releases, reviews
+from . import (
+    admission,
+    assessments,
+    generation,
+    learning,
+    patches,
+    proposals,
+    releases,
+    reviews,
+)
 from .classification import CATEGORIES
 from .commands import open_registry
 from .frontmatter import validate_name
@@ -29,6 +38,9 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn generate project/名称 或 global/名称   合并该技能已采纳的变更
  /learn candidates       列出当前项目已生成的候选
  /learn candidate 编号    复查候选依据、差异和完整文档
+ /learn evaluate 编号 --file 样例.json [--model]   隔离评估候选，默认离线
+ /learn evaluations       查看当前项目的评估报告
+ /learn evaluation 编号   复查三组结果、成本和退化项
  /learn mark 轮次 verified|priority|clear   标记已核验、高价值或撤销，可用 last
  /learn feedback 轮次 helpful|unhelpful|clear   评价已加载的技能，可用 last
  /learn --turns 1,3-4   选取最多 8 轮，last 表示最近一轮
@@ -46,7 +58,7 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn publish draft/编号 或 patch/编号    预览并确认发布为停用版本
  /learn releases         查看当前项目的学习发布记录
  目标用 project/名称、global/名称 或 draft/草稿编号。
- 仅显式加 --model 才会发送所选材料或目标规则和修改要求。
+ 仅显式加 --model 才会发送所选材料。模型评估可发送样例问题、模拟摘录和相关技能指令。
  普通对话的观察单独由 LEPUS_SKILL_LEARNING=review 开启。
  草稿和补丁不会自动发布或启用。"""
 
@@ -65,6 +77,8 @@ READ_ONLY = {
     "review",
     "candidates",
     "candidate",
+    "evaluations",
+    "evaluation",
 }
 
 
@@ -94,13 +108,34 @@ def parse_learn(line: str) -> argparse.Namespace:
                 "用法 /learn generate 标识 [标识 ...] 或 /learn generate project/名称、global/名称"
             )
         return argparse.Namespace(action="learn", operation=first, selectors=selectors)
-    if first == "candidates":
+    if first == "evaluate":
+        values = shlex.split(value)
+        model = len(values) == 4 and values[-1] == "--model"
+        if model:
+            values.pop()
+        if (
+            len(values) != 3
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", values[0])
+            or int(values[0]) >= 2**63
+            or values[1] != "--file"
+            or not values[2]
+            or values[2].startswith("--")
+        ):
+            raise ValueError("用法 /learn evaluate 候选编号 --file 样例.json [--model]")
+        return argparse.Namespace(
+            action="learn",
+            operation=first,
+            number=int(values[0]),
+            file=values[2],
+            model=model,
+        )
+    if first in {"candidates", "evaluations"}:
         if value:
-            raise ValueError("用法 /learn candidates")
+            raise ValueError(f"用法 /learn {first}")
         return argparse.Namespace(action="learn", operation=first)
-    if first == "candidate":
+    if first in {"candidate", "evaluation"}:
         if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) >= 2**63:
-            raise ValueError("用法 /learn candidate 候选编号")
+            raise ValueError(f"用法 /learn {first} 编号")
         return argparse.Namespace(action="learn", operation=first, number=int(value))
     if first == "review":
         if not value:
@@ -244,10 +279,21 @@ async def execute(
     allow_file: bool,
     draft: learning.Generator,
     rewrite: patches.Generator,
+    model_assessment: Callable[[int, str], Awaitable[assessments.Report]],
     review: releases.ReviewRelease | None = None,
 ) -> str:
     """CLI and TUI share the same authority checks and storage paths."""
     operation = args.operation
+    if operation == "evaluate":
+        if not allow_file:
+            raise ValueError("当前权限禁止读取评测样例")
+        if args.model:
+            report = await model_assessment(args.number, args.file)
+        else:
+            report = await assessments.evaluate(
+                home, args.number, args.file, load_policy=load_policy
+            )
+        return report.describe()
     if operation == "publish":
         with open_registry(home) as registry:
             if review is None and args.confirm:
@@ -279,6 +325,10 @@ async def execute(
                     return generation.candidate_list(registry)
                 case "candidate":
                     return generation.load_candidate(registry, args.number).describe()
+                case "evaluations":
+                    return assessments.evaluation_list(registry)
+                case "evaluation":
+                    return assessments.load_evaluation(registry, args.number).describe()
                 case "review":
                     return reviews.review_list(registry)
                 case "decide":
