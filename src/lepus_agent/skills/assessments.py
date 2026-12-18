@@ -52,7 +52,7 @@ class Configuration:
     output_parameter: str | None
     window: int
     output: int
-    protocol: int = 1
+    protocol: int = 2
     steps: int = MAX_STEPS
     tool_calls: int = MAX_TOOL_CALLS
     timeout: int = TIMEOUT
@@ -134,12 +134,18 @@ class Report:
             )
             mode = "点名" if row.direct else "自动"
             lines.append(f"\n#{i} {GROUPS[row.kind]} · {mode}{delta}")
+            if row.current.missed_steps:
+                lines.append(
+                    "当前版未包含验收要求的新步骤内容，原步骤 "
+                    + "、".join(f"#{n}" for n in row.current.missed_steps)
+                )
             lines.append(
                 "  ".join(
                     f"{label} {_status(getattr(row, attr))}"
                     for attr, label in ARMS.items()
                 )
             )
+        lines.append(f"\n汇总该候选的全部有效报告   /learn judge {self.generation_id}")
         return plain("\n".join(lines))
 
 
@@ -174,6 +180,8 @@ async def evaluate(
 ) -> Report:
     if (provider is None) != (settings is None):
         raise ValueError("模型评估需要同时提供固定配置和模型服务")
+    if settings is not None and isinstance(provider, Replay):
+        raise ValueError("离线回放不能作为模型评估，请省略模型服务和配置")
     _require_review(load_policy())
     config = Configuration.freeze(settings)
     with open_registry(home) as registry:
@@ -223,25 +231,21 @@ async def evaluate(
     return Report(report_id, number, suite.version, suite.digest, config, rows)
 
 
-def load_evaluation(registry: SkillRegistry, number: int) -> Report:
-    row = registry.db.execute(
-        """SELECT e.generation_id,e.binding,e.suite_version,e.suite_hash,e.settings,e.results,e.digest
-           FROM skill_evaluations e JOIN skill_generations g ON g.id=e.generation_id
-           WHERE e.id=? AND g.workspace=?""",
-        (number, registry.workspace),
-    ).fetchone()
-    if not row:
-        raise ValueError("当前项目未找到该评估")
-    candidate, binding, version, digest, config, results, checksum = row
-    if (
-        text_hash(json.dumps(row[:-1])) != checksum
-        or _inputs(registry, candidate)[2] != binding
-    ):
+_REPORTS = """SELECT e.id,e.generation_id,e.binding,e.suite_version,e.suite_hash,
+                     e.settings,e.results,e.digest
+              FROM skill_evaluations e JOIN skill_generations g ON g.id=e.generation_id
+              WHERE g.workspace=?"""
+
+
+def _decode(row: tuple) -> Report:
+    number, candidate, _, version, digest, config, results, checksum = row
+    if text_hash(json.dumps(row[1:-1])) != checksum:
         raise ValueError("候选依据或评估结果已变化，报告失效")
     comparisons = []
     for data in json.loads(results):
         for arm in ARMS:
             data[arm]["issues"] = tuple(data[arm]["issues"])
+            data[arm]["missed_steps"] = tuple(data[arm].get("missed_steps", ()))
             data[arm] = Trial(**data[arm])
         comparisons.append(Comparison(**data))
     return Report(
@@ -252,6 +256,36 @@ def load_evaluation(registry: SkillRegistry, number: int) -> Report:
         Configuration(**json.loads(config)),
         tuple(comparisons),
     )
+
+
+def load_evaluation(registry: SkillRegistry, number: int) -> Report:
+    row = registry.db.execute(
+        _REPORTS + " AND e.id=?", (registry.workspace, number)
+    ).fetchone()
+    if not row:
+        raise ValueError("当前项目未找到该评估")
+    if _inputs(registry, row[1])[2] != row[2]:
+        raise ValueError("候选依据或评估结果已变化，报告失效")
+    return _decode(row)
+
+
+def evaluation_evidence(
+    registry: SkillRegistry,
+    number: int,
+) -> tuple[SkillCandidate, tuple[Report, ...], str]:
+    """Verify the S41 snapshot once, and bind every matching trial, including failures."""
+    candidate, _, binding = _inputs(registry, number)
+    rows = registry.db.execute(
+        _REPORTS + " AND e.generation_id=? ORDER BY e.id", (registry.workspace, number)
+    )
+    reports = []
+    proofs = []
+    for row in rows:
+        report = _decode(row)
+        if row[2] == binding:
+            reports.append(report)
+            proofs.append((report.id, row[-1]))
+    return candidate, tuple(reports), text_hash(json.dumps([binding, proofs]))
 
 
 def evaluation_list(registry: SkillRegistry) -> str:

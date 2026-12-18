@@ -44,6 +44,7 @@ def skill_policy(values: dict[str, str | None], override: str | None) -> SkillPo
         override or values.get("LEPUS_SKILL_ACTIVATION") or "explicit",
         values.get("LEPUS_SKILL_LEARNING") or "explicit",
         calls,
+        values.get("LEPUS_SKILL_APPROVAL") or "manual",
     )
 
 

@@ -112,6 +112,9 @@ class Trial:
     reported: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    # Original step numbers explicitly required by this task but absent from
+    # the answer. Do not persist the answer or the expected fragments.
+    missed_steps: tuple[int, ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -191,6 +194,7 @@ async def _run(
     target: str | None,
     meter: _Meter,
     budget: ContextBudget,
+    targets: dict[int, str],
 ) -> Trial:
     events: list[RunEvent] = []
     log = RunEvents(sink=events.append)
@@ -198,6 +202,7 @@ async def _run(
     tools = (fixture_reader(dict(case.files), reads),)
     policy = ToolPolicy()
     issues = []
+    missed = ()
     skill = None
     try:
         if library:
@@ -225,6 +230,9 @@ async def _run(
         issues.append("invalid")
     else:
         issues.extend(_grade(case, result.answer))
+        if targets:
+            text = normalize(result.answer)
+            missed = tuple(n for n, part in targets.items() if part not in text)
         if reads != set(dict(case.files)):
             issues.append("files")
 
@@ -255,6 +263,7 @@ async def _run(
         meter.reported,
         meter.input_tokens,
         meter.output_tokens,
+        missed,
     )
 
 
@@ -284,6 +293,11 @@ async def compare(
             arms.append((library, candidate.target if doc else None))
         comparisons = []
         for index, case in enumerate(suite.cases, 1):
+            targets = {
+                edit.number: normalize(edit.text)
+                for edit in candidate.edits
+                if case.kind == "trigger" and normalize(edit.text) in case.require
+            }
             trials = []
             for label, (library, target) in zip(ARMS.values(), arms, strict=True):
                 await asyncio.sleep(0)
@@ -292,7 +306,9 @@ async def compare(
                         f"隔离评估 {index}/{len(suite.cases)} · {GROUPS[case.kind]} · {label}"
                     )
                 trials.append(
-                    await _run(case, library, target, _Meter(provider, check), budget)
+                    await _run(
+                        case, library, target, _Meter(provider, check), budget, targets
+                    )
                 )
             comparisons.append(Comparison(case.kind, case.direct, *trials))
         return tuple(comparisons)

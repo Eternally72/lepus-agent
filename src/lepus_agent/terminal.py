@@ -38,8 +38,10 @@ from lepus_agent.skills import (
     learn_commands,
     learning,
 )
+from lepus_agent.skills.assessments import Configuration
 from lepus_agent.skills.commands import open_registry
 from lepus_agent.skills.engine import activate
+from lepus_agent.skills.judgment import ReleasePolicy
 from lepus_agent.skills.management import label
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import ReviewRelease
@@ -211,6 +213,26 @@ class Conversation:
     def learning_policy(self) -> SkillPolicy:
         return skill_policy(environment(), self.skill_activation)
 
+    def release_policy(self) -> ReleasePolicy:
+        # A long-lived terminal may have started before the user changed .env.
+        try:
+            settings = Settings.load(
+                memory_options=self.memory_options,
+                skill_activation=self.skill_activation,
+            )
+        except ValueError:
+            skills, model = self.learning_policy(), None
+        else:
+            if settings.home != self.home:
+                raise ValueError("资料目录已变更，请重新打开终端")
+            skills, model = settings.skills, Configuration.freeze(settings)
+        return ReleasePolicy(
+            skills,
+            model,
+            self.overrides.get("read_file", Permission.ALLOW),
+            self.overrides.get("skill_view", Permission.ALLOW),
+        )
+
     async def learn(
         self,
         args: argparse.Namespace,
@@ -244,6 +266,7 @@ class Conversation:
             self.session_id,
             args,
             load_policy=self.learning_policy,
+            load_release_policy=self.release_policy,
             allow_file=self.overrides.get("read_file") != Permission.DENY,
             draft=generate,
             rewrite=rewrite,

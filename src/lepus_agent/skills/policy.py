@@ -13,6 +13,7 @@ class SkillPolicy:
     activation: str = "explicit"
     learning: str = "explicit"
     observation_calls: int = 1
+    approval: str = "manual"
 
     def __post_init__(self) -> None:
         if self.learning not in ("off", "explicit", "review"):
@@ -21,6 +22,8 @@ class SkillPolicy:
             raise ValueError("LEPUS_SKILL_OBSERVATION_CALLS 应为非负整数")
         if self.activation not in ("off", "explicit", "auto"):
             raise ValueError("LEPUS_SKILL_ACTIVATION 应为 off、explicit 或 auto")
+        if self.approval not in ("manual", "assisted", "auto"):
+            raise ValueError("LEPUS_SKILL_APPROVAL 应为 manual、assisted 或 auto")
 
     def require_learning(self) -> None:
         if self.learning == "off" or self.activation == "off":

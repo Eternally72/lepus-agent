@@ -35,10 +35,13 @@ class SkillCandidate:
             if self.base
             else "新建项目技能草稿"
         )
-        return f"候选 #{self.id} · {self.target} · {action} · 待评测"
+        return f"候选 #{self.id} · {self.target} · {action}"
 
-    def describe(self) -> str:
-        lines = [self.label, "仅供核对，尚未评测、发布或启用。"]
+    def describe(self, registry: SkillRegistry | None = None) -> str:
+        lines = [
+            _summary(registry, self) if registry else self.label,
+            "仅预览生成快照。用 /learn evaluations 和 /learn decisions 核对记录是否有效。",
+        ]
         for item in self.proposals:
             group = item.procedure
             target = "新建"
@@ -211,6 +214,19 @@ def load_candidate(registry: SkillRegistry, number: int) -> SkillCandidate:
     return _restore(registry, _inputs(registry), row)
 
 
+def _summary(registry: SkillRegistry, candidate: SkillCandidate) -> str:
+    # Point to the audit records without implying that a previous verdict is still valid.
+    report, decision = registry.db.execute(
+        """SELECT (SELECT MAX(id) FROM skill_evaluations WHERE generation_id=?),
+                  (SELECT MAX(id) FROM skill_release_decisions WHERE generation_id=?)""",
+        (candidate.id, candidate.id),
+    ).fetchone()
+    status = f"最近评估记录 #{report}" if report else "待评测"
+    if decision:
+        status += f" · 最近判定记录 #{decision}"
+    return f"{candidate.label} · {status}"
+
+
 def candidate_list(registry: SkillRegistry) -> str:
     rows = registry.db.execute(
         """SELECT id,snapshots,base_hash,candidate_hash FROM skill_generations
@@ -223,7 +239,7 @@ def candidate_list(registry: SkillRegistry) -> str:
     lines = []
     for row in rows:
         try:
-            lines.append(_restore(registry, active, row).label)
+            lines.append(_summary(registry, _restore(registry, active, row)))
         except ValueError:
             lines.append(f"候选 #{row[0]} · 已失效")
     return plain("\n".join(lines))

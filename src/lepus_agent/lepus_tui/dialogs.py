@@ -161,7 +161,7 @@ class ProposalPanel(ModalScreen[None]):
             self.notify(str(exc), severity="error", markup=False)
             self._reload()
             return
-        self.app.push_screen(SkillDetails("技能候选 · 待评测", result))
+        self.app.push_screen(SkillDetails("技能候选 · 生成快照", result))
 
     def action_review(self, decision: str) -> None:
         if not self.items:

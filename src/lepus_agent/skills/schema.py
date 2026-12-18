@@ -357,3 +357,16 @@ SKILL_EVALUATIONS = (
     )""",
     "CREATE INDEX evaluations_by_candidate ON skill_evaluations(generation_id,id)",
 )
+
+# A verdict is evidence for a future publication check, never a write grant.
+SKILL_DECISIONS = (
+    """CREATE TABLE skill_release_decisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        generation_id INTEGER NOT NULL REFERENCES skill_generations(id),
+        fingerprint TEXT NOT NULL, verdict TEXT NOT NULL
+            CHECK(verdict IN ('eligible','review','blocked')),
+        reports TEXT NOT NULL, reasons TEXT NOT NULL,
+        policy TEXT NOT NULL, created_at REAL NOT NULL,
+        UNIQUE(generation_id,fingerprint)
+    )""",
+)

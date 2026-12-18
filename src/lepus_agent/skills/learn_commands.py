@@ -11,6 +11,7 @@ from lepus_agent.memory.history import open_session
 from . import (
     admission,
     assessments,
+    decisions,
     generation,
     learning,
     patches,
@@ -21,6 +22,7 @@ from . import (
 from .classification import CATEGORIES
 from .commands import open_registry
 from .frontmatter import validate_name
+from .judgment import ReleasePolicy
 from .observations import SkillObservationStore, describe_observations
 from .policy import SkillPolicy
 from .store import SkillRegistry
@@ -41,6 +43,9 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn evaluate 编号 --file 样例.json [--model]   隔离评估候选，默认离线
  /learn evaluations       查看当前项目的评估报告
  /learn evaluation 编号   复查三组结果、成本和退化项
+ /learn judge 候选编号    汇总有效报告，判定发布资格，不执行发布
+ /learn decisions         列出当前项目的发布判定
+ /learn decision 判定编号  复核判定、依据和原因
  /learn mark 轮次 verified|priority|clear   标记已核验、高价值或撤销，可用 last
  /learn feedback 轮次 helpful|unhelpful|clear   评价已加载的技能，可用 last
  /learn --turns 1,3-4   选取最多 8 轮，last 表示最近一轮
@@ -79,6 +84,8 @@ READ_ONLY = {
     "candidate",
     "evaluations",
     "evaluation",
+    "decisions",
+    "decision",
 }
 
 
@@ -129,11 +136,11 @@ def parse_learn(line: str) -> argparse.Namespace:
             file=values[2],
             model=model,
         )
-    if first in {"candidates", "evaluations"}:
+    if first in {"candidates", "evaluations", "decisions"}:
         if value:
             raise ValueError(f"用法 /learn {first}")
         return argparse.Namespace(action="learn", operation=first)
-    if first in {"candidate", "evaluation"}:
+    if first in {"candidate", "evaluation", "judge", "decision"}:
         if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) >= 2**63:
             raise ValueError(f"用法 /learn {first} 编号")
         return argparse.Namespace(action="learn", operation=first, number=int(value))
@@ -276,6 +283,7 @@ async def execute(
     args: argparse.Namespace,
     *,
     load_policy: Callable[[], SkillPolicy],
+    load_release_policy: Callable[[], ReleasePolicy],
     allow_file: bool,
     draft: learning.Generator,
     rewrite: patches.Generator,
@@ -320,15 +328,29 @@ async def execute(
                 case "generate":
                     return generation.generate(
                         registry, *args.selectors, policy=load_policy()
-                    ).describe()
+                    ).describe(registry)
                 case "candidates":
                     return generation.candidate_list(registry)
                 case "candidate":
-                    return generation.load_candidate(registry, args.number).describe()
+                    return generation.load_candidate(registry, args.number).describe(
+                        registry
+                    )
                 case "evaluations":
                     return assessments.evaluation_list(registry)
                 case "evaluation":
                     return assessments.load_evaluation(registry, args.number).describe()
+                case "judge":
+                    return decisions.judge_release(
+                        registry, args.number, policy=load_release_policy()
+                    ).describe()
+                case "decisions":
+                    return decisions.decision_list(
+                        registry, policy=load_release_policy()
+                    )
+                case "decision":
+                    return decisions.load_decision(
+                        registry, args.number, policy=load_release_policy()
+                    ).describe()
                 case "review":
                     return reviews.review_list(registry)
                 case "decide":

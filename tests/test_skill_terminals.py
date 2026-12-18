@@ -509,6 +509,13 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             "evaluation foo",
             "evaluation -2",
             "evaluations extra",
+            "judge",
+            "judge 0",
+            "judge 1 --model",
+            "judge 9223372036854775808",
+            "decisions extra",
+            "decision -1",
+            "publish decision/1",
         ):
             self.cli("/learn " + bad, code=1)
         self.cli("--tool-permission", "read_file=deny", cmd, code=1)
@@ -521,6 +528,14 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("相邻技能", report)
         self.assertEqual(report, self.cli("/learn evaluation 1"))
         self.assertIn("评估 #1", self.cli(stdin="/learn evaluations\n/exit\n"))
+        self.cli(stdin="/learn judge 1\n/exit\n")
+        self.cli("--skills", "off", "/learn judge 1", code=1)
+        self.assertIn("暂无", self.cli("/learn decisions"))
+        verdict = self.cli("/learn judge 1")
+        self.assertIn("待人工审核", verdict)
+        self.assertIn("manual", verdict)
+        self.assertEqual(verdict, self.cli("/learn decision 1"))
+        self.assertIn("判定 #1", self.cli(stdin="/learn decisions\n/exit\n"))
         self.cli(cmd + " --model", code=1)
         self.connect.assert_not_called()
         os.environ["LEPUS_API_KEY"] = "offline"
@@ -528,6 +543,15 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         second = self.cli(cmd + " --model")
         self.assertIn("评估 #2", second)
         self.assertIn("模型 test", second)
+        self.assertIn("已失效", self.cli("/learn decisions"))
+        self.cli("/learn decision 1", code=1)
+        self.assertIn(
+            "最近评估记录 #2 · 最近判定记录 #1", self.cli("/learn candidates")
+        )
+        self.assertIn("判定 #2", self.cli("/learn judge 1"))
+        candidate = self.cli("/learn candidate 1")
+        self.assertIn("最近判定记录 #2", candidate)
+        self.assertNotIn("待评测", candidate)
         self.connect.assert_called_once()
         self.assertEqual(self.complete.await_count, 15)
         self.assertEqual(len(read_history(self.home, "demo", self.root)), 2)
@@ -567,6 +591,17 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("评估 #1", app.screen.text)
                 self.assertIn("离线回放", app.screen.text)
                 await pilot.press("escape")
+            for command in ["/learn judge 1", "/learn decisions", "/learn decision 1"]:
+                app.editor.load_text(command)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, SkillDetails)
+                self.assertIn("判定 #1", app.screen.text)
+                self.assertIn("待人工审核", app.screen.text)
+                await pilot.press("escape")
+            os.environ["LEPUS_SKILL_APPROVAL"] = "assisted"
+            self.assertIn("已失效", await chat.learn(parse_learn("/learn decisions")))
+            self.assertIn("assisted", await chat.learn(parse_learn("/learn judge 1")))
         self.assertEqual(len(chat.history), 2)
         self.connect.assert_not_called()
 
