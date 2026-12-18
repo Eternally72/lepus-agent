@@ -14,7 +14,6 @@ from lepus_agent.core.loop import StepLimitExceeded, run_turn
 from lepus_agent.core.prompt import DEFAULT_IDENTITY
 from lepus_agent.events import RunEvent, RunEvents
 from lepus_agent.memory.history import SessionHistory
-from lepus_agent.memory.lexical import normalize
 from lepus_agent.provider.base import (
     AssistantMessage,
     Message,
@@ -23,6 +22,7 @@ from lepus_agent.provider.base import (
     TextMessage,
     replay_fields,
 )
+from lepus_agent.shared.lexical import normalize
 from lepus_agent.tools import ToolCall, ToolDefinition, ToolPolicy, ToolResult
 from lepus_agent.tools.read_file import fixture_reader
 

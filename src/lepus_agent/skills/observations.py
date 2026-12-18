@@ -11,9 +11,9 @@ from lepus_agent.events import RunEvents
 from lepus_agent.learning.analysis import analyze
 from lepus_agent.learning.observation import Observation
 from lepus_agent.learning.sources import UserSource, locate_quote, sensitive
-from lepus_agent.memory.lexical import normalize
-from lepus_agent.memory.store import write_transaction
 from lepus_agent.provider.base import ModelProvider, TextMessage
+from lepus_agent.shared.lexical import normalize
+from lepus_agent.storage.transaction import write_transaction
 
 from .classification import CATEGORIES, REASONS, classify_turn
 from .drafting import parse_fields

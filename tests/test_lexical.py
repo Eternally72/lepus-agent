@@ -1,6 +1,6 @@
 import unittest
 
-from lepus_agent.memory.lexical import match_query, normalize, query_terms, terms
+from lepus_agent.shared.lexical import match_query, normalize, query_terms, terms
 
 
 class LexicalTests(unittest.TestCase):

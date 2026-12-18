@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from lepus_agent.events import NO_EVENTS, RunEvents
-from lepus_agent.memory.lexical import normalize
+from lepus_agent.shared.lexical import normalize
 from lepus_agent.tools import Tool, ToolPolicy
 
 from .frontmatter import SkillFormatError, validate_name

@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 from .audit import recording
 from .management import plain, state_label

@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 
 from lepus_agent.learning.observation import classify_user, procedure_steps
 from lepus_agent.learning.sources import sensitive
-from lepus_agent.memory.lexical import normalize
+from lepus_agent.shared.lexical import normalize
 
 from .admission import Procedure, procedures
 from .edits import check_text, rule_parts

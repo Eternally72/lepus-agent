@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from time import time
 
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 from . import preview
 from .install import checked_source, finish

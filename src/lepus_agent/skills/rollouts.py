@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from time import time
 
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 from .decisions import require_eligible
 from .generation import SkillCandidate

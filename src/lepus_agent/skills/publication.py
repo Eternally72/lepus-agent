@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from filelock import FileLock, Timeout
 
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 from .discovery import directories
 from .frontmatter import validate_name

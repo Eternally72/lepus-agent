@@ -4,7 +4,7 @@ from datetime import datetime
 from difflib import unified_diff
 from io import StringIO
 
-from lepus_agent.memory.lexical import normalize
+from lepus_agent.shared.lexical import normalize
 
 from .store import SkillInfo, SkillRegistry
 

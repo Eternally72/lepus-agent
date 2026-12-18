@@ -2,7 +2,7 @@
 
 import re
 
-from lepus_agent.memory.lexical import normalize
+from lepus_agent.shared.lexical import normalize
 
 from .drafting import build_document, validate_draft
 from .edits import Edit, apply_edit, check_text, rule_parts

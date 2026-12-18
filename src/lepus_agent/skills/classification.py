@@ -8,7 +8,7 @@ from lepus_agent.learning.observation import (
     classify_user,
     procedure_steps,
 )
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 from .models import text_hash
 

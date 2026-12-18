@@ -15,9 +15,10 @@ from lepus_agent.learning.analysis import analyze
 from lepus_agent.learning.review import review_one
 from lepus_agent.learning.sources import UserSource, locate_quote, sensitive
 from lepus_agent.provider.base import ModelProvider
+from lepus_agent.storage.transaction import write_transaction
 
 from .policy import MemoryPolicy
-from .store import KINDS, AtomicStore, Memory, classify, write_transaction
+from .store import KINDS, AtomicStore, Memory, classify
 
 logger = logging.getLogger(__name__)
 

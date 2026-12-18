@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from lepus_agent.memory.lexical import normalize, query_terms, terms
+from lepus_agent.shared.lexical import normalize, query_terms, terms
 
 from .store import SkillInfo, SkillRegistry
 

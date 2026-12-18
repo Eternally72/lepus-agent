@@ -4,8 +4,11 @@ import sqlite3
 from dataclasses import dataclass
 from time import monotonic, time
 
+from lepus_agent.shared.lexical import match_query, normalize, query_terms
+from lepus_agent.storage.transaction import new_transaction
+
 from .graph import pagerank
-from .lexical import match_query, normalize, query_terms, weak_overlap
+from .lexical import weak_overlap
 from .lifecycle import Signals, assess
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
 
@@ -119,8 +122,7 @@ def recall(
     now = time()
     view = View(store.workspace, history, now if at is None and not history else at)
     db = store.db
-    with db:
-        db.execute("BEGIN")
+    with new_transaction(db, write=False):
         direct = _lexical(db, query.strip(), view)
         if automatic and not history and at is None:
             words = set(query_terms(query))

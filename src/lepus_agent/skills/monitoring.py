@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from lepus_agent.events import RunEvents
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 from .management import plain
 from .observations import SCOPED_EVIDENCE

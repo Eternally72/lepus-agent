@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, replace
 from time import time
 
 from lepus_agent.learning.sources import sensitive
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 from .drafting import Material
 from .edits import ACTIONS, LABELS, Edit, Suggestion, apply_edit, parse_edit, rule_parts

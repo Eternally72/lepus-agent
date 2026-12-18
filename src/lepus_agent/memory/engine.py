@@ -6,8 +6,9 @@ import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
+from lepus_agent.shared.lexical import match_query, normalize
+
 from .domains import Domain, domains
-from .lexical import match_query, normalize
 from .notes import MemoryStore
 from .policy import MemoryPolicy
 from .profiles import profiles

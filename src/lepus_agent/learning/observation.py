@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from hashlib import sha256
 
-from lepus_agent.memory.lexical import normalize
+from lepus_agent.shared.lexical import normalize
 
 from .sources import sensitive
 

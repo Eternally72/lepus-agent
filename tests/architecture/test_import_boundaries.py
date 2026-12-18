@@ -35,32 +35,30 @@ def dependencies(source: str, target: str) -> set[tuple[str, str]]:
 class ImportBoundaries(unittest.TestCase):
     def test_skills_to_memory(self):
         allowed = {
-            "store": {
-                "admission", "assessments", "audit", "checks", "classification",
-                "decisions", "generation", "learning", "maintenance", "monitoring",
-                "observations", "patches", "preview", "publication", "rollouts",
-                "store", "updates", "usage",
-            },
-            "lexical": {
-                "composition", "engine", "fixtures", "learning", "management",
-                "observations", "proposals", "retrieval", "store", "trials",
-            },
-            "history": {"commands", "evaluation", "idle", "learn_commands", "trials"},
-            "engine": {"checks"},
-            "policy": {"checks"},
+            ("commands.py", "history"),
+            ("evaluation.py", "history"),
+            ("idle.py", "history"),
+            ("learn_commands.py", "history"),
+            ("trials.py", "history"),
+            ("checks.py", "engine"),
+            ("checks.py", "policy"),
         }
-        self.assertLessEqual(
-            dependencies("skills", "memory"),
-            {(f"{file}.py", module) for module, files in allowed.items() for file in files},
-        )
+        self.assertFalse(dependencies("skills", "memory") - allowed)
 
     def test_memory_to_skills(self):
-        self.assertLessEqual(
-            dependencies("memory", "skills"),
-            {
-                ("history.py", "publication"),
-                ("history.py", "usage"),
-                ("schema.py", "schema"),
-                ("store.py", "publication"),
-            },
-        )
+        allowed = {
+            ("history.py", "publication"),
+            ("history.py", "usage"),
+            ("schema.py", "schema"),
+            ("store.py", "publication"),
+        }
+        self.assertFalse(dependencies("memory", "skills") - allowed)
+
+    def test_infrastructure_is_independent(self):
+        for package in ("storage", "shared"):
+            for path in (PACKAGE / package).rglob("*.py"):
+                for name in imports(path):
+                    if name.startswith("lepus_agent."):
+                        self.assertTrue(
+                            name.startswith(f"lepus_agent.{package}."), (path, name)
+                        )

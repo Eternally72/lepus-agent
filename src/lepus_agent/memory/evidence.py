@@ -2,7 +2,8 @@
 
 from collections.abc import Iterable
 
-from .lexical import normalize
+from lepus_agent.shared.lexical import normalize
+
 from .store import Memory
 
 

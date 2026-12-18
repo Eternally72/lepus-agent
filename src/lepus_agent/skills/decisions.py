@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict, dataclass, replace
 from time import time
 
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 from .assessments import evaluation_evidence
 from .generation import SkillCandidate

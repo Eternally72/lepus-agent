@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import asdict, dataclass, field
 
 from lepus_agent.learning.sources import sensitive
+from lepus_agent.storage.transaction import new_transaction
 
 from .history import SessionHistory
 
@@ -95,8 +96,7 @@ def summarize_prefix(session: SessionHistory, replayed: int) -> str:
     if not cutoff:
         return ""
     end = cutoff[0]
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with new_transaction(db, write=True):
         digest = load_digest(db, *key)
         if end == digest.through_id:
             return digest.render()

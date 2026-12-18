@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lepus_agent.memory.history import list_sessions, open_session, read_history
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import new_transaction, write_transaction
 
 
 class TransactionTests(unittest.TestCase):
@@ -40,6 +40,17 @@ class TransactionTests(unittest.TestCase):
             self.db.execute("INSERT INTO entries VALUES ('first')")
         with write_transaction(self.other):
             self.assertEqual(self.other.execute("SELECT * FROM entries").fetchall(), [])
+
+    def test_operation_requiring_its_own_commit_cannot_end_an_outer_write(self):
+        with write_transaction(self.db):
+            self.db.execute("INSERT INTO entries VALUES ('outer')")
+            with self.assertRaises(sqlite3.OperationalError), new_transaction(
+                self.db, write=True
+            ):
+                self.fail("A second transaction cannot own the same connection")
+            self.assertTrue(self.db.in_transaction)
+            self.assertEqual(self.other.execute("SELECT * FROM entries").fetchall(), [])
+        self.assertEqual(self.other.execute("SELECT * FROM entries").fetchone(), ("outer",))
 
 
 class ProfileTests(unittest.TestCase):

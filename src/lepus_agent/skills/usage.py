@@ -7,7 +7,7 @@ from time import time
 from typing import Literal
 
 from lepus_agent.events import RunEvent
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 
 type Feedback = Literal["helpful", "unhelpful"]
 

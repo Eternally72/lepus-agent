@@ -13,7 +13,7 @@ from markdown_it import MarkdownIt
 from lepus_agent.config import environment
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.policy import MemoryPolicy
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.storage.transaction import write_transaction
 from lepus_agent.tools import Permission, ToolPolicy, build_tools
 
 from .audit import MaintenanceRun, recording

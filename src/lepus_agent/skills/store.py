@@ -8,8 +8,8 @@ from pathlib import Path
 from time import time
 from typing import TYPE_CHECKING, Literal
 
-from lepus_agent.memory.lexical import normalize, terms
-from lepus_agent.memory.store import write_transaction
+from lepus_agent.shared.lexical import normalize, terms
+from lepus_agent.storage.transaction import write_transaction
 
 from .discovery import directories
 from .frontmatter import validate_name

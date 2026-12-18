@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from itertools import groupby
 
+from lepus_agent.shared.lexical import normalize
+
 from .evidence import independent
-from .lexical import normalize
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
 from .topics import Topic
 
