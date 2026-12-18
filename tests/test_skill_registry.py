@@ -5,12 +5,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from lepus_agent.memory import schema
+from lepus_agent.application import migrations
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import TextMessage
 from lepus_agent.skills import SkillFormatError, SkillRegistry
 from lepus_agent.skills.discovery import SkillDirectory
+from tests.legacy import schema_at
 
 
 def place(directory: Path, name: str, body="Read the guide.", extra="") -> Path:
@@ -368,7 +369,7 @@ class SkillMigrationTests(unittest.TestCase):
         home = Path(self.enterContext(TemporaryDirectory()))
         old = TextMessage("user", "existing conversation")
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:6]),
+            schema_at(6),
             open_session(home, "s", home) as session,
         ):
             session.append_turn([old])
@@ -381,10 +382,11 @@ class SkillMigrationTests(unittest.TestCase):
             self.assertEqual(session.load(), [old])
             self.assertEqual(AtomicStore(db, home, "test").get(memory.id), memory)
             self.assertEqual(
-                db.execute("PRAGMA user_version").fetchone()[0], len(schema._MIGRATIONS)
+                db.execute("PRAGMA user_version").fetchone()[0],
+                len(migrations.MIGRATIONS),
             )
             registry = SkillRegistry(db, home, home)
             self.assertEqual(registry.scan(), ())
             self.assertFalse(registry.list())
-            schema.migrate(db)
+            migrations.migrate(db)
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())

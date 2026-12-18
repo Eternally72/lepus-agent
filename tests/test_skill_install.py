@@ -11,14 +11,15 @@ from zipfile import ZipFile, ZipInfo
 
 import httpx2
 
+from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import AssistantMessage, TextMessage
 from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.retrieval import search_skills
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy
+from tests.legacy import schema_at
 
 DOC = "---\nname: sample\ndescription: original metadata\n---\nPRIVATE BODY\r\n"
 REPO = "https://github.com/example/library"
@@ -454,7 +455,7 @@ class SourceMigrationTests(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         home = root / ".lepus"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:9]),
+            schema_at(9),
             open_session(home, "s", root) as session,
         ):
             registry = SkillRegistry(session.db, home, root)
@@ -467,9 +468,10 @@ class SourceMigrationTests(unittest.TestCase):
             self.assertEqual(session.db.execute("PRAGMA user_version").fetchone(), (9,))
         with open_session(home, "s", root) as session:
             db = session.db
-            schema.migrate(db)
+            migrations.migrate(db)
             self.assertEqual(
-                db.execute("PRAGMA user_version").fetchone(), (len(schema._MIGRATIONS),)
+                db.execute("PRAGMA user_version").fetchone(),
+                (len(migrations.MIGRATIONS),),
             )
             self.assertEqual(session.load(), [TextMessage("user", "old")])
             self.assertEqual(SkillRegistry(db, home, root).list(), [existing])

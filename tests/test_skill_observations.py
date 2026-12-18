@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
+from lepus_agent.application import migrations
 from lepus_agent.config import skill_policy
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import (
@@ -12,7 +13,6 @@ from lepus_agent.core.context import (
     ContextBudgetExceeded,
 )
 from lepus_agent.events import RunEvents
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session, read_history
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout, TextMessage
 from lepus_agent.skills import SkillRegistry, SkillUsageStore
@@ -23,6 +23,7 @@ from lepus_agent.skills.observations import (
 )
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy
+from tests.legacy import schema_at
 
 REVIEW = SkillPolicy(learning="review")
 LOCAL = SkillPolicy(learning="review", observation_calls=0)
@@ -435,7 +436,7 @@ class SkillObservationTests(unittest.IsolatedAsyncioTestCase):
             )
             return events[0].turn_id
 
-        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:25]):
+        with schema_at(25):
             with open_session(home, "setup") as session:
                 registry = SkillRegistry(session.db, home, self.root)
                 path = registry.global_dir / "guide" / "SKILL.md"
@@ -459,7 +460,7 @@ class SkillObservationTests(unittest.IsolatedAsyncioTestCase):
     def test_upgrade_from_v14_keeps_history_and_does_not_backfill(self):
         home = self.root / "older"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:14]),
+            schema_at(14),
             open_session(home, "old", self.root) as session,
         ):
             session.append_turn([TextMessage("user", FIX)])
@@ -468,7 +469,7 @@ class SkillObservationTests(unittest.IsolatedAsyncioTestCase):
                     "INSERT INTO run_events(session_id,turn_id,kind,timestamp) VALUES('old','t','turn.completed',1)"
                 )
         with open_session(home, "old", self.root) as session:
-            schema.migrate(session.db)
+            migrations.migrate(session.db)
             self.assertEqual(session.load(), [TextMessage("user", FIX)])
             self.assertFalse(
                 session.db.execute("SELECT * FROM skill_observed_turns").fetchall()

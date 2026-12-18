@@ -7,8 +7,8 @@ import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
 
+from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory import schema
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout
 from lepus_agent.skills import SkillRegistry, SkillUsageStore
@@ -35,6 +35,7 @@ from lepus_agent.skills.rollouts import (
     rollout,
 )
 from lepus_agent.tools import Permission
+from tests.legacy import schema_at
 from tests.test_skill_decisions import REF, SOURCE, CandidateFixture, suite
 
 
@@ -342,13 +343,13 @@ class RolloutTests(CandidateFixture, unittest.IsolatedAsyncioTestCase):
         self.policy = replace(
             self.policy, skills=replace(self.policy.skills, learning="review")
         )
-        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:21]):
+        with schema_at(21):
             await self.ready()
             self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (21,))
         with open_registry(self.home) as registry:
             self.assertEqual(
                 registry.db.execute("PRAGMA user_version").fetchone(),
-                (len(schema._MIGRATIONS),),
+                (len(migrations.MIGRATIONS),),
             )
             self.assertEqual(judge_release(registry, 1, policy=self.policy).id, 1)
             self.assertIn("暂无", rollout_list(registry))

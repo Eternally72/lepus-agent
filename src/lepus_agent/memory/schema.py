@@ -1,30 +1,6 @@
-"""Versioned additions to the original Lepus session database."""
+"""Memory tables and historical changes to the shared state database."""
 
-import sqlite3
-
-from lepus_agent.skills.schema import (
-    SKILL_ADMISSION,
-    SKILL_ALIASES,
-    SKILL_AUDIT,
-    SKILL_CANDIDATES,
-    SKILL_CLASSIFICATIONS,
-    SKILL_DECISIONS,
-    SKILL_EVALUATIONS,
-    SKILL_GENERATIONS,
-    SKILL_INSTALLS,
-    SKILL_LIBRARY,
-    SKILL_OBSERVATIONS,
-    SKILL_PATCHES,
-    SKILL_RELEASES,
-    SKILL_REVIEWS,
-    SKILL_REVOCATIONS,
-    SKILL_ROLLOUTS,
-    SKILL_SCHEMA,
-    SKILL_UPDATES,
-    SKILL_USAGE,
-)
-
-_V1 = (
+MEMORY_SCHEMA = (
     "ALTER TABLE turns ADD COLUMN turn_id TEXT",
     "ALTER TABLE turns ADD COLUMN workspace TEXT",
     "CREATE UNIQUE INDEX turns_by_run ON turns(turn_id)",
@@ -66,7 +42,7 @@ _V1 = (
 )
 
 
-_V2 = (
+SESSION_SUMMARIES = (
     """CREATE TABLE session_summaries (
         workspace TEXT NOT NULL, session_id TEXT NOT NULL,
         first_id INTEGER NOT NULL, through_id INTEGER NOT NULL,
@@ -80,7 +56,7 @@ _V2 = (
     "CREATE INDEX turns_by_workspace ON turns(session_id,workspace,id)",
 )
 
-_V3 = (
+MEMORY_CANDIDATES = (
     """CREATE TABLE memory_candidates (
         id TEXT PRIMARY KEY, turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
         fingerprint TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
@@ -93,7 +69,7 @@ _V3 = (
         BEGIN DELETE FROM memory_candidates WHERE turn_id=new.turn_id; END""",
 )
 
-_V4 = (
+MEMORY_PROFILES = (
     "ALTER TABLE memory_versions ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE memory_versions ADD COLUMN signal TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE memory_versions ADD COLUMN declared INTEGER NOT NULL DEFAULT 0",
@@ -115,83 +91,17 @@ _V4 = (
     )""",
 )
 
-_V5 = (
+MEMORY_IMPORT_BLOCKS = (
     """CREATE TABLE memory_import_blocks (
         workspace TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(workspace, digest)
     )""",
     "CREATE INDEX sources_by_version ON memory_sources(version_id)",
 )
 
-_V6 = (
+MEMORY_RATINGS = (
     "ALTER TABLE memory_versions ADD COLUMN importance REAL CHECK(importance BETWEEN 0 AND 1)",
     "ALTER TABLE memory_versions ADD COLUMN confidence REAL CHECK(confidence BETWEEN 0 AND 1)",
     "ALTER TABLE memory_versions ADD COLUMN confirmed_at REAL",
 )
 
-_V25 = ("ALTER TABLE memory_candidates ADD COLUMN review_digest TEXT",)
-
-_V27 = (
-    "ALTER TABLE run_events ADD COLUMN workspace TEXT",
-    # Keep unattributable legacy events as boundaries between observations.
-    """UPDATE run_events AS e SET workspace=coalesce(
-          (SELECT t.workspace FROM turns t WHERE t.turn_id=e.turn_id),
-          (SELECT o.workspace FROM skill_observed_turns o WHERE o.event_id=e.id))
-       WHERE kind IN ('turn.completed','turn.failed','turn.cancelled')""",
-)
-
-_MIGRATIONS = (
-    _V1,
-    _V2,
-    _V3,
-    _V4,
-    _V5,
-    _V6,
-    SKILL_SCHEMA,
-    SKILL_ALIASES,
-    SKILL_USAGE,
-    SKILL_INSTALLS,
-    SKILL_UPDATES,
-    SKILL_CANDIDATES,
-    SKILL_PATCHES,
-    SKILL_RELEASES,
-    SKILL_OBSERVATIONS,
-    SKILL_CLASSIFICATIONS,
-    SKILL_ADMISSION,
-    SKILL_REVIEWS,
-    SKILL_GENERATIONS,
-    SKILL_EVALUATIONS,
-    SKILL_DECISIONS,
-    SKILL_ROLLOUTS,
-    SKILL_LIBRARY,
-    SKILL_AUDIT,
-    _V25,
-    SKILL_REVOCATIONS,
-    _V27,
-)
-
-
-def migrate(db: sqlite3.Connection) -> None:
-    db.execute("PRAGMA foreign_keys=ON")
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > len(_MIGRATIONS):
-        raise ValueError("资料库版本较新，请先升级 Lepus")
-    # Legacy profiles can predate the event stream, even with existing turns.
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS run_events (
-            id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
-            kind TEXT NOT NULL, timestamp REAL NOT NULL, step INTEGER,
-            tool_name TEXT, tool_call_id TEXT, detail TEXT
-        )
-    """)
-    db.execute(
-        "CREATE INDEX IF NOT EXISTS events_by_session ON run_events(session_id, id)"
-    )
-    if version < len(_MIGRATIONS):
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            for migration in _MIGRATIONS[version:]:
-                for statement in migration:
-                    db.execute(statement)
-                version += 1
-                db.execute(f"PRAGMA user_version={version}")
+MEMORY_REVIEWS = ("ALTER TABLE memory_candidates ADD COLUMN review_digest TEXT",)

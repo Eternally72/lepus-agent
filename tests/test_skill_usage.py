@@ -5,12 +5,12 @@ import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
+from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.events import RunEvent
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import (
     AssistantMessage,
@@ -21,6 +21,7 @@ from lepus_agent.provider.base import (
 from lepus_agent.skills import SkillRegistry, SkillUsageStore
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy
+from tests.legacy import schema_at
 
 AUTO = SkillPolicy("auto")
 QUERY = "提取研究报告中的表格"
@@ -381,7 +382,7 @@ class UsageMigrationTests(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         home = root / ".lepus"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:8]),
+            schema_at(8),
             open_session(home, "s", root) as session,
         ):
             item = install(SkillRegistry(session.db, home, root))
@@ -392,9 +393,10 @@ class UsageMigrationTests(unittest.TestCase):
             self.assertEqual(session.db.execute("PRAGMA user_version").fetchone()[0], 8)
         with open_session(home, "s", root) as session:
             db = session.db
-            schema.migrate(db)
+            migrations.migrate(db)
             self.assertEqual(
-                db.execute("PRAGMA user_version").fetchone()[0], len(schema._MIGRATIONS)
+                db.execute("PRAGMA user_version").fetchone()[0],
+                len(migrations.MIGRATIONS),
             )
             self.assertEqual(session.load(), [TextMessage("user", "history")])
             self.assertEqual(SkillRegistry(db, home, root).get(item.id), item)

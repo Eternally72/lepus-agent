@@ -9,11 +9,11 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from lepus_agent.application.migrations import open_state
 from lepus_agent.core.context import ContextBudget, ContextBudgetExceeded
 from lepus_agent.core.loop import StepLimitExceeded, run_turn
 from lepus_agent.core.prompt import DEFAULT_IDENTITY
 from lepus_agent.events import RunEvent, RunEvents
-from lepus_agent.memory.history import SessionHistory
 from lepus_agent.provider.base import (
     AssistantMessage,
     Message,
@@ -43,7 +43,6 @@ class _Library(SkillRegistry):
     """A separate, read-only FTS corpus per arm. No managed skill files."""
 
     def __init__(self, db: sqlite3.Connection):
-        SessionHistory(db, "trial")
         super().__init__(db, Path.cwd(), Path.cwd())
         self.pinned: dict[int, str] = {}
 
@@ -283,8 +282,7 @@ async def compare(
     with ExitStack() as stack:
         arms = [(None, None)]
         for doc in (base, candidate.document):
-            db = sqlite3.connect(":memory:")
-            stack.callback(db.close)
+            db = stack.enter_context(open_state(None))
             library = _Library(db)
             library.add("project", suite.neighbor)
             if doc:

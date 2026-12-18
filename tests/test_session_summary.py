@@ -1,17 +1,18 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
+from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget, TurnContext, _message_cost
 from lepus_agent.events import RunEvent
 from lepus_agent.memory.history import REPLAY_TURNS, open_session
-from lepus_agent.memory.schema import _V1, migrate
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.summary import load_digest, summarize_prefix
 from lepus_agent.provider.base import AssistantMessage, TextMessage
 from lepus_agent.tools import ToolCall, ToolResult
+from tests.legacy import schema_at
 
 
 class SummaryTests(unittest.IsolatedAsyncioTestCase):
@@ -109,7 +110,7 @@ class SummaryTests(unittest.IsolatedAsyncioTestCase):
 
     def test_upgrade_v1_preserves_data(self):
         with (
-            patch("lepus_agent.memory.schema._MIGRATIONS", (_V1,)),
+            schema_at(1),
             open_session(self.home, "s", self.root) as session,
         ):
             db = session.db
@@ -128,7 +129,7 @@ class SummaryTests(unittest.IsolatedAsyncioTestCase):
         with open_session(self.home, "s", self.root) as session:
             db = session.db
             store = AtomicStore(db, self.root, "run")
-            migrate(db)
+            migrations.migrate(db)
             item = store.get("id")
             self.assertEqual(item.content, "old")
             self.assertEqual(store.sources(item), ["run"])

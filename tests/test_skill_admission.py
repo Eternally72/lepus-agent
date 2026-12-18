@@ -2,10 +2,10 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
+from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import AssistantMessage
 from lepus_agent.skills import SkillRegistry, SkillUsageStore
@@ -16,6 +16,7 @@ from lepus_agent.skills.patches import propose_edit, review_patch
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.proposals import proposal_list, proposals, show_proposal
 from lepus_agent.skills.retrieval import search_skills
+from tests.legacy import schema_at
 
 LOCAL = SkillPolicy(learning="review", observation_calls=0)
 STEPS = "先按标签分组，再核对数量"
@@ -381,11 +382,11 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         home = self.root / "old"
-        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:16]):
+        with schema_at(16):
             await self.turn(home=home)
         with open_session(home, "demo", self.root) as session:
             db = session.db
-            schema.migrate(db)
+            migrations.migrate(db)
             registry = SkillRegistry(db, home, self.root)
             [item] = proposals(registry, include_waiting=True)
             self.assertFalse(item.ready)

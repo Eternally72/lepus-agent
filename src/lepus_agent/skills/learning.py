@@ -9,6 +9,7 @@ from time import time
 
 from lepus_agent.learning.sources import sensitive
 from lepus_agent.shared.lexical import normalize, query_terms, terms
+from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import write_transaction
 from lepus_agent.workspace import open_workspace_file
 
@@ -116,7 +117,7 @@ def from_turns(registry: SkillRegistry, session_id: str, selector: str) -> Mater
 
 
 def _check_turns(registry: SkillRegistry, evidence: str) -> None:
-    if registry.db.execute("PRAGMA user_version").fetchone()[0] < 18:
+    if schema_version(registry.db) < 18:
         return
     if registry.db.execute(
         """SELECT 1 FROM json_each(?) e JOIN skill_invalid_turns i
@@ -157,7 +158,7 @@ def read_draft(registry: SkillRegistry, draft_id: int) -> tuple[str, str, str, s
 
 
 def draft_version(registry: SkillRegistry, draft_id: int) -> int | None:
-    if registry.db.execute("PRAGMA user_version").fetchone()[0] < 14:
+    if schema_version(registry.db) < 14:
         return None
     row = registry.db.execute(
         "SELECT version FROM skill_releases WHERE workspace=? AND draft_id=?",

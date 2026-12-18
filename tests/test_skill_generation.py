@@ -7,8 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
+from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage
@@ -24,6 +24,7 @@ from lepus_agent.skills.proposals import proposals, step_bodies
 from lepus_agent.skills.releases import preview_release
 from lepus_agent.skills.retrieval import search_skills
 from lepus_agent.skills.reviews import decide, pending
+from tests.legacy import schema_at
 
 REVIEW = SkillPolicy(learning="review", observation_calls=0)
 REF = "project/checklist"
@@ -486,7 +487,7 @@ Do not upload files.
         self,
     ):
         home = self.root / "old"
-        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:18]):
+        with schema_at(18):
             turn = await self.evidence(home=home)
             with open_session(home, "approve") as session:
                 registry = SkillRegistry(session.db, home, self.root)
@@ -498,7 +499,7 @@ Do not upload files.
             registry = SkillRegistry(session.db, home, self.root)
             self.assertEqual(
                 session.db.execute("PRAGMA user_version").fetchone(),
-                (len(schema._MIGRATIONS),),
+                (len(migrations.MIGRATIONS),),
             )
             self.assertIn("暂无", candidate_list(registry))
             session.db.execute("""CREATE TRIGGER fail BEFORE INSERT ON skill_generations

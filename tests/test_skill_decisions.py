@@ -9,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
+from lepus_agent.application import migrations
 from lepus_agent.config import Settings, skill_policy
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import AssistantMessage
 from lepus_agent.skills import SkillRegistry
@@ -32,6 +32,7 @@ from lepus_agent.skills.releases import preview_release
 from lepus_agent.skills.reviews import decide, pending
 from lepus_agent.skills.trials import Replay
 from lepus_agent.tools import Permission
+from tests.legacy import schema_at
 
 FIXTURE = (Path(__file__).parent / "fixtures/skill-evaluation.json").read_text()
 REF = "project/checklist"
@@ -570,7 +571,7 @@ class DecisionTests(CandidateFixture, unittest.IsolatedAsyncioTestCase):
             self.outcome()
 
     async def test_v20_reports_remain_readable_but_need_new_step_evidence(self):
-        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:20]):
+        with schema_at(20):
             await self.seed()
             await self.report()
             self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (20,))
@@ -594,7 +595,7 @@ class DecisionTests(CandidateFixture, unittest.IsolatedAsyncioTestCase):
         with open_registry(self.home) as upgraded:
             self.assertEqual(
                 upgraded.db.execute("PRAGMA user_version").fetchone(),
-                (len(schema._MIGRATIONS),),
+                (len(migrations.MIGRATIONS),),
             )
             self.assertIn("暂无", decision_list(upgraded, policy=self.policy))
             report = load_evaluation(upgraded, 1)

@@ -11,6 +11,8 @@ from uuid import UUID, uuid4
 
 from filelock import FileLock, Timeout
 
+from lepus_agent.storage.database import STATE_FILE
+from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import write_transaction
 
 from .discovery import directories
@@ -41,7 +43,7 @@ def _lock(home: Path) -> Iterator[None]:
 
 def clean_forgotten(db: sqlite3.Connection) -> None:
     """Finish committed erasures, also after a crash or a v17 migration."""
-    version = db.execute("PRAGMA user_version").fetchone()[0]
+    version = schema_version(db)
     if db.in_transaction or version < 18:
         return
     if not db.execute(
@@ -54,7 +56,7 @@ def clean_forgotten(db: sqlite3.Connection) -> None:
     ):
         return
     path = Path(db.execute("PRAGMA database_list").fetchone()[2])
-    if path.name != "state.db":
+    if path.name != STATE_FILE:
         return
     try:
         with _lock(path.parent), write_transaction(db):
@@ -188,7 +190,7 @@ def _recover(registry: SkillRegistry) -> None:
 
 def recover(registry: SkillRegistry) -> None:
     db = registry.db
-    if db.in_transaction or db.execute("PRAGMA user_version").fetchone()[0] < 11:
+    if db.in_transaction or schema_version(db) < 11:
         return
     if db.execute(
         "SELECT 1 FROM skill_publications WHERE workspace IN ('',?) LIMIT 1",

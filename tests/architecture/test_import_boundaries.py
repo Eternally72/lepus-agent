@@ -36,10 +36,8 @@ class ImportBoundaries(unittest.TestCase):
     def test_skills_to_memory(self):
         allowed = {
             ("commands.py", "history"),
-            ("evaluation.py", "history"),
             ("idle.py", "history"),
             ("learn_commands.py", "history"),
-            ("trials.py", "history"),
             ("checks.py", "engine"),
             ("checks.py", "policy"),
         }
@@ -49,7 +47,6 @@ class ImportBoundaries(unittest.TestCase):
         allowed = {
             ("history.py", "publication"),
             ("history.py", "usage"),
-            ("schema.py", "schema"),
             ("store.py", "publication"),
         }
         self.assertFalse(dependencies("memory", "skills") - allowed)
@@ -62,3 +59,25 @@ class ImportBoundaries(unittest.TestCase):
                         self.assertTrue(
                             name.startswith(f"lepus_agent.{package}."), (path, name)
                         )
+
+    def test_sqlite_connections_open_only_in_storage(self):
+        for path in PACKAGE.rglob("*.py"):
+            if path.parent == PACKAGE / "storage":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            aliases = {
+                alias.asname or alias.name
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Import)
+                for alias in node.names
+                if alias.name == "sqlite3"
+            }
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
+                    self.assertNotIn("connect", {a.name for a in node.names}, path)
+                if (
+                    isinstance(node, ast.Attribute)
+                    and node.attr == "connect"
+                    and isinstance(node.value, ast.Name)
+                ):
+                    self.assertNotIn(node.value.id, aliases, path)

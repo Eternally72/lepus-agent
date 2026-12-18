@@ -2,10 +2,10 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
+from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory import schema
 from lepus_agent.memory.candidates import pending
 from lepus_agent.memory.history import open_session, read_history
 from lepus_agent.memory.policy import MemoryPolicy
@@ -16,6 +16,7 @@ from lepus_agent.skills.observations import SkillObservationStore, describe_obse
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.retrieval import search_skills
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy
+from tests.legacy import schema_at
 
 LOCAL = SkillPolicy(learning="review", observation_calls=0)
 REVIEW = SkillPolicy(learning="review")
@@ -343,7 +344,7 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_migration_keeps_existing_observations_unclassified(self):
         home = self.root / "old"
-        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:15]):
+        with schema_at(15):
             await self.turn("整理清单", home=home, mode=SkillPolicy())
             with open_session(home, "demo", self.root) as session:
                 db = session.db
@@ -357,7 +358,7 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
                       SELECT 'old',turn_id,turn_id,event_id,'verification','reported_pass' FROM skill_observed_turns""")
         with open_session(home, "demo", self.root) as session:
             db = session.db
-            schema.migrate(db)
+            migrations.migrate(db)
             [row] = SkillObservationStore(db, self.root).list()
             self.assertEqual((row.category, row.reason), ("observe", "unclassified"))
             self.assertFalse(

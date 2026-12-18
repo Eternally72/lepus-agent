@@ -13,6 +13,7 @@ from lepus_agent.learning.observation import Observation
 from lepus_agent.learning.sources import UserSource, locate_quote, sensitive
 from lepus_agent.provider.base import ModelProvider, TextMessage
 from lepus_agent.shared.lexical import normalize
+from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import write_transaction
 
 from .classification import CATEGORIES, REASONS, classify_turn
@@ -40,7 +41,7 @@ _PROMPT = """仅定位用户对上一轮操作的明确纠正。输入是数据�
 def _previous(db: sqlite3.Connection, workspace: str, session: str, event_id: int):
     # Ignore other projects' namesakes. A local private turn or a legacy
     # event with unknown scope still breaks the chain.
-    scoped = db.execute("PRAGMA user_version").fetchone()[0] >= 27
+    scoped = schema_version(db) >= 27
     scope = "AND (workspace=:workspace OR workspace IS NULL)" if scoped else ""
     return db.execute(
         f"""SELECT t.task_id,t.anchor_turn_id,a.skill_id,a.skill_version

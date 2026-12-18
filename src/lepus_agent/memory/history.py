@@ -1,15 +1,15 @@
 import json
 import sqlite3
 from collections.abc import Iterator, Sequence
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from filelock import FileLock, Timeout
 
+from lepus_agent.application.migrations import open_state
 from lepus_agent.events import RunEvent
-from lepus_agent.memory.schema import migrate
 from lepus_agent.provider.base import (
     AssistantMessage,
     Message,
@@ -18,6 +18,8 @@ from lepus_agent.provider.base import (
 )
 from lepus_agent.skills.publication import clean_forgotten
 from lepus_agent.skills.usage import record_usage
+from lepus_agent.storage.database import open_readonly
+from lepus_agent.storage.migration import schema_version
 from lepus_agent.tools.base import ToolCall, ToolResult
 
 REPLAY_TURNS = 20
@@ -33,11 +35,10 @@ class SessionSummary:
 @contextmanager
 def _reader(home: Path) -> Iterator[sqlite3.Connection | None]:
     """Browse committed turns without acquiring a writer's session lock."""
-    path = home / "state.db"
-    if not path.is_file():
-        yield None
-        return
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    with open_readonly(home) as db:
+        if db is None:
+            yield None
+            return
         exists = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='turns'"
         ).fetchone()
@@ -118,22 +119,15 @@ def _decode(row: dict) -> Message:
 
 
 class SessionHistory:
+    """Store turns on an initialized connection owned by the caller."""
+
     def __init__(
         self, db: sqlite3.Connection, session_id: str, workspace: Path | None = None
     ):
         self.db = db
         self.session_id = session_id
         self.workspace = workspace.resolve() if workspace else None
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS turns (
-                id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, messages TEXT NOT NULL
-            )
-        """)
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS turns_by_session ON turns(session_id, id)"
-        )
-        migrate(db)
-        self._scoped_events = db.execute("PRAGMA user_version").fetchone()[0] >= 27
+        self._scoped_events = schema_version(db) >= 27
 
     def load(self) -> list[Message]:
         return _load(self.db, self.session_id, self.workspace)
@@ -249,7 +243,7 @@ def open_session(
     except Timeout as exc:
         raise ValueError("该会话正在运行，请在完成后续聊") from exc
     try:
-        with closing(sqlite3.connect(home / "state.db")) as db:
+        with open_state(home) as db:
             history = SessionHistory(db, session_id, workspace)
             clean_forgotten(db)
             yield history

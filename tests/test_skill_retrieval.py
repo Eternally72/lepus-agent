@@ -2,12 +2,11 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.core.loop import run_turn
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import AssistantMessage
 from lepus_agent.skills import SkillRegistry
@@ -15,6 +14,7 @@ from lepus_agent.skills.engine import suggest
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.retrieval import category_paths, search_skills
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
+from tests.legacy import schema_at
 
 AUTO = SkillPolicy("auto")
 QUERY = "请从扫描版论文提取表格"
@@ -157,7 +157,7 @@ class RetrievalTests(Library, unittest.TestCase):
     def test_v7_upgrade_keeps_enabled_snapshots_and_existing_index(self):
         home = self.root / "old"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:7]),
+            schema_at(7),
             open_session(home, "old") as session,
         ):
             # Copy the existing catalog as it would have been stored before local aliases.

@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvents
@@ -11,10 +11,10 @@ from lepus_agent.memory.candidates import decide, extract_candidates, pending
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.retrieval import recall
-from lepus_agent.memory.schema import _V1, _V2, _V3
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError
 from lepus_agent.tools import Permission, ToolPolicy
+from tests.legacy import schema_at
 
 REVIEW = MemoryPolicy(write="review")
 PROPOSAL = {
@@ -204,7 +204,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
     def test_v3_pending_candidate_survives_upgrade_without_invented_signals(self):
         home = self.root / "legacy"
         with (
-            patch("lepus_agent.memory.schema._MIGRATIONS", (_V1, _V2, _V3)),
+            schema_at(3),
             open_session(home, "before", self.root) as old,
             old.db,
         ):

@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
-from lepus_agent.memory import schema
+from lepus_agent.application import migrations
 from lepus_agent.memory.history import open_session
 from lepus_agent.skills import (
     InstallRequest,
@@ -26,6 +26,7 @@ from lepus_agent.skills.updates import (
     pending_update,
     stage_update,
 )
+from tests.legacy import schema_at
 
 REF = "project/guide"
 DOC = (
@@ -472,7 +473,7 @@ class UpdateMigrationTests(unittest.IsolatedAsyncioTestCase):
         source = root / "SKILL.md"
         source.write_text(DOC)
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:10]),
+            schema_at(10),
             open_session(home, "legacy") as session,
         ):
             registry = SkillRegistry(session.db, home, root)
@@ -494,7 +495,7 @@ class UpdateMigrationTests(unittest.IsolatedAsyncioTestCase):
             )
         with open_session(home, "legacy") as session:
             db = session.db
-            schema.migrate(db)
+            migrations.migrate(db)
             registry = SkillRegistry(db, home, root)
             self.assertEqual(registry.get(REF), enabled)
             self.assertEqual(

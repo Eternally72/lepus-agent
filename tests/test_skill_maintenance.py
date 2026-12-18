@@ -9,6 +9,7 @@ from lepus_agent.memory.history import open_session
 from lepus_agent.skills import SkillRegistry, management
 from lepus_agent.skills.commands import execute, parse_slash
 from lepus_agent.skills.retrieval import search_skills
+from tests.legacy import schema_at
 
 
 class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
@@ -228,13 +229,9 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.registry.get("first").status, "ready")
 
     async def test_database_upgrade_preserves_v22_library(self):
-        from unittest.mock import patch
-
-        from lepus_agent.memory import schema
-
         home = self.root / "legacy"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:22]),
+            schema_at(22),
             open_session(home, "v22") as session,
         ):
             old = SkillRegistry(session.db, home, self.root)

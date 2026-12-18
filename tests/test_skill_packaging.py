@@ -50,7 +50,10 @@ class SkillPackagingTests(unittest.TestCase):
             files = {name.partition("/")[2] for name in source.getnames()}
             for path in (
                 "lepus_agent/lepus_tui/lepus.tcss",
+                "lepus_agent/application/migrations.py",
                 "lepus_agent/shared/lexical.py",
+                "lepus_agent/storage/database.py",
+                "lepus_agent/storage/migration.py",
                 "lepus_agent/storage/transaction.py",
                 "lepus_agent/skills/evaluation.py",
                 "lepus_agent/skills/management.py",

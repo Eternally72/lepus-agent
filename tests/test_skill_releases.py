@@ -7,7 +7,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout
 from lepus_agent.skills import InstallRequest, SkillRegistry, install_skill
@@ -28,6 +27,7 @@ from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import preview_release, publish_release, release_list
 from lepus_agent.skills.retrieval import search_skills
 from lepus_agent.skills.updates import apply_update, stage_update
+from tests.legacy import schema_at
 
 SOURCE = """---
 name: guide
@@ -405,7 +405,7 @@ class SkillReleaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_v13_migration_preserves_unpublished_approval(self):
         home = self.root / "old"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:13]),
+            schema_at(13),
             open_session(home, "v13") as session,
         ):
             reg = SkillRegistry(session.db, home, self.root)

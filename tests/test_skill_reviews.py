@@ -6,8 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
+from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session, read_history
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage
@@ -23,6 +23,7 @@ from lepus_agent.skills.releases import preview_release, publish_release, releas
 from lepus_agent.skills.retrieval import search_skills
 from lepus_agent.skills.reviews import decide, pending, review_list
 from lepus_agent.tools import ToolCall
+from tests.legacy import schema_at
 
 LOCAL = SkillPolicy(learning="review", observation_calls=0)
 OFF = SkillPolicy(learning="off")
@@ -500,7 +501,7 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upgrade_scrubs_already_forgotten_v17_draft_and_version(self):
         home = self.root / "legacy"
-        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:17]):
+        with schema_at(17):
             turn = await self.turn(home=home)
             with open_session(home, "old") as old:
                 registry = SkillRegistry(old.db, home, self.root)
@@ -514,7 +515,7 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         with open_session(home, "after") as session:
             self.assertEqual(
                 session.db.execute("PRAGMA user_version").fetchone(),
-                (len(schema._MIGRATIONS),),
+                (len(migrations.MIGRATIONS),),
             )
             self.assertNotIn(
                 PRIVATE, (registry.project_dir / "guide/SKILL.md").read_text()

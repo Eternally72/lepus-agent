@@ -8,6 +8,7 @@ from difflib import SequenceMatcher
 from lepus_agent.learning.observation import classify_user, procedure_steps
 from lepus_agent.learning.sources import sensitive
 from lepus_agent.shared.lexical import normalize
+from lepus_agent.storage.migration import schema_version
 
 from .admission import Procedure, procedures
 from .edits import check_text, rule_parts
@@ -64,7 +65,7 @@ class Proposal:
         if (
             target
             and target.origin == "learned"
-            and registry.db.execute("PRAGMA user_version").fetchone()[0] >= 22
+            and schema_version(registry.db) >= 22
         ):
             change = registry.db.execute(
                 "SELECT max(id) FROM skill_maintenance WHERE skill_id=?", (target.id,)

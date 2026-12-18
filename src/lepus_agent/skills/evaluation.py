@@ -3,17 +3,15 @@
 import asyncio
 import json
 import math
-import sqlite3
 from collections.abc import Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
+from lepus_agent.application.migrations import open_state
 from lepus_agent.config import profile_home
 from lepus_agent.core.loop import run_turn
-from lepus_agent.memory.history import SessionHistory
 from lepus_agent.provider.base import AssistantMessage, Message
 from lepus_agent.tools import ToolCall, ToolDefinition, ToolPolicy
 
@@ -162,8 +160,7 @@ async def evaluate() -> list[str]:
     rows = []
     with TemporaryDirectory(dir=parent, prefix="skills-eval-") as tmp:
         for stage, variant in enumerate(_VARIANTS):
-            with closing(sqlite3.connect(":memory:")) as db:
-                SessionHistory(db, "benchmark")
+            with open_state(None) as db:
                 registry = SkillRegistry(db, Path(tmp), Path(tmp) / str(stage))
                 _populate(registry, stage)
                 rows.append(await _measure(registry, variant))

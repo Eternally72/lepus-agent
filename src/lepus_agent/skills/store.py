@@ -9,6 +9,7 @@ from time import time
 from typing import TYPE_CHECKING, Literal
 
 from lepus_agent.shared.lexical import normalize, terms
+from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import write_transaction
 
 from .discovery import directories
@@ -94,7 +95,7 @@ class SkillRegistry:
         self._dirs = directories(home, self.workspace)
         self.project_dir = self._dirs["project"].path
         self.global_dir = self._dirs["global"].path
-        version = db.execute("PRAGMA user_version").fetchone()[0]
+        version = schema_version(db)
         columns = {
             "flags": "s.pinned,s.importance,s.archived"
             if version >= 23
@@ -151,7 +152,7 @@ class SkillRegistry:
     def withdrawn(
         self, *, skill_id: int | None = None, draft_id: int | None = None
     ) -> bool:
-        if self.db.execute("PRAGMA user_version").fetchone()[0] < 18:
+        if schema_version(self.db) < 18:
             return False
         return (
             self.db.execute(
@@ -461,7 +462,7 @@ class SkillRegistry:
                 time(),
             ),
         )
-        if old and self.db.execute("PRAGMA user_version").fetchone()[0] >= 22:
+        if old and schema_version(self.db) >= 22:
             parent = rollback_from or old.version
             if self.db.execute(
                 "SELECT 1 FROM skill_withdrawn_versions WHERE skill_id=? AND version=?",

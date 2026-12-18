@@ -13,11 +13,11 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx2
 from openai import AsyncOpenAI
 
+from lepus_agent.application import migrations
 from lepus_agent.cli import assess_from_model
 from lepus_agent.config import Settings
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import (
@@ -38,6 +38,7 @@ from lepus_agent.skills.releases import preview_release
 from lepus_agent.skills.reviews import decide, pending
 from lepus_agent.skills.trials import Replay
 from lepus_agent.tools import ToolCall
+from tests.legacy import schema_at
 
 FIXTURE = (Path(__file__).parent / "fixtures/skill-evaluation.json").read_text()
 POLICY = SkillPolicy(learning="review", observation_calls=0)
@@ -639,13 +640,13 @@ class AssessmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_migration_preserves_v19_candidate_without_backfilling_and_write_failure_rolls_back(
         self,
     ):
-        with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:19]):
+        with schema_at(19):
             await self.seed()
             self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (19,))
         with open_registry(self.home) as upgraded:
             self.assertEqual(
                 upgraded.db.execute("PRAGMA user_version").fetchone(),
-                (len(schema._MIGRATIONS),),
+                (len(migrations.MIGRATIONS),),
             )
             self.assertIn("暂无", evaluation_list(upgraded))
         self.db.execute("""CREATE TRIGGER fail BEFORE INSERT ON skill_evaluations

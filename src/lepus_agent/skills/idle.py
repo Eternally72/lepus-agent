@@ -7,6 +7,7 @@ from time import time
 
 from lepus_agent.config import environment, profile_home, skill_policy
 from lepus_agent.memory.history import open_session
+from lepus_agent.storage.database import STATE_FILE
 from lepus_agent.tools import Permission
 
 from .checks import IDLE_ITEMS, inspect_page
@@ -42,7 +43,7 @@ class IdleMaintenance:
             and policy.learning != "off"
             and self.home == profile_home()
             and Path.cwd() == self.workspace
-            and (self.home / "state.db").is_file()
+            and (self.home / STATE_FILE).is_file()
         )
 
     def schedule(self) -> None:

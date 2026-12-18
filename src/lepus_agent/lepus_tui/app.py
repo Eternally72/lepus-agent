@@ -21,6 +21,7 @@ from lepus_agent.skills.patches import show_patch
 from lepus_agent.skills.proposals import proposals
 from lepus_agent.skills.releases import ReleasePreview
 from lepus_agent.skills.updates import pending_update
+from lepus_agent.storage.database import STATE_FILE
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -133,7 +134,7 @@ class LepusApp(App[None]):
                 self.review_label.update("")
                 return
             count = 0
-            if (self.chat.home / "state.db").is_file():
+            if (self.chat.home / STATE_FILE).is_file():
                 with open_registry(self.chat.home) as registry:
                     count = len(proposals(registry, pending_only=True))
             self.review_label.update(f"待审 {count} · Ctrl+P")

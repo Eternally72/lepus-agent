@@ -10,6 +10,7 @@ from unittest.mock import patch
 from lepus_agent.memory.history import list_sessions, open_session
 from lepus_agent.skills import SkillRegistry
 from lepus_agent.skills.commands import execute, parse_slash
+from tests.legacy import schema_at
 
 
 class AuditTests(unittest.IsolatedAsyncioTestCase):
@@ -217,11 +218,9 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list_sessions(self.home), [])
 
     async def test_v23_migration_preserves_archive_without_inventing_history(self):
-        from lepus_agent.memory import schema
-
         home = self.root / "v23"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:23]),
+            schema_at(23),
             open_session(home, "legacy") as session,
         ):
             library = SkillRegistry(session.db, home, self.root)

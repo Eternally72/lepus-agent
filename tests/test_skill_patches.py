@@ -5,9 +5,8 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout
 from lepus_agent.skills import SkillRegistry, parse_skill
@@ -24,6 +23,7 @@ from lepus_agent.skills.patches import (
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.retrieval import search_skills
 from lepus_agent.tools import ToolCall
+from tests.legacy import schema_at
 
 SOURCE = """---
 name: review
@@ -367,7 +367,7 @@ class PatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_v12_upgrade_keeps_existing_draft(self):
         home = self.root / "old-profile"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:12]),
+            schema_at(12),
             open_session(home, "old") as old,
         ):
             registry = SkillRegistry(old.db, home, self.root)

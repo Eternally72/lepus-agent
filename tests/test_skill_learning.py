@@ -6,10 +6,9 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from lepus_agent.core.context import ContextBudget, ContextBudgetExceeded
-from lepus_agent.memory import schema
 from lepus_agent.memory.history import open_session
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout, TextMessage
 from lepus_agent.skills import SkillRegistry, parse_skill
@@ -26,6 +25,7 @@ from lepus_agent.skills.learning import (
 )
 from lepus_agent.skills.retrieval import search_skills
 from lepus_agent.tools import ToolCall, ToolResult
+from tests.legacy import schema_at
 
 FLOW = "检查发布包，先核对文件名，再验证校验和，最后记录结果。"
 MODEL = {
@@ -297,7 +297,7 @@ class SkillLearningTests(unittest.IsolatedAsyncioTestCase):
     def test_v11_upgrade_preserves_existing_history(self):
         home = self.root / "old"
         with (
-            patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:11]),
+            schema_at(11),
             open_session(home, "old", self.root) as session,
         ):
             session.append_turn(

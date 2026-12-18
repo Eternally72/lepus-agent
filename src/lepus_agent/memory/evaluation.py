@@ -1,15 +1,13 @@
 """Reproducible retrieval checks on fictional facts in a fresh in-memory database."""
 
 import math
-import sqlite3
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter, time
 
+from lepus_agent.application.migrations import open_state
 from lepus_agent.provider.base import ModelProvider, TextMessage
 
-from .history import SessionHistory
 from .retrieval import recall
 from .store import AtomicStore, Memory
 
@@ -244,8 +242,7 @@ async def evaluate(k: int = 3, provider: ModelProvider | None = None) -> Evaluat
     if type(k) is not int or not 1 <= k <= 20:
         raise ValueError("K 必须在 1 到 20 之间")
     checks = []
-    with closing(sqlite3.connect(":memory:")) as db:
-        SessionHistory(db, "synthetic")
+    with open_state(None) as db:
         store = AtomicStore(db, Path("fixture"), "seed")
         cases, forgotten = _corpus(store)
         report = Evaluation(k, len(cases), [], [])

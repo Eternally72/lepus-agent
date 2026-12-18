@@ -840,6 +840,7 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 
 ## 代码入口
 
+- `src/lepus_agent/storage/` 管理 SQLite 连接、事务和迁移执行。`application/migrations.py` 注册全库迁移并提供 `open_state(home)`，`shared/lexical.py` 提供 Memory、Skills 和 Learning 共用的文本处理。详见[存储重构与验证](docs/storage-refactor.md)。
 - `src/lepus_agent/lepus_cli/main.py` 处理行式对话、斜杠命令和单次问答。
 - `src/lepus_agent/lepus_tui/` 使用 Textual 实现全屏对话、快捷键、工具审批和会话选择。
 - `src/lepus_agent/terminal.py` 为两个界面提供会话切换、历史读取、事件展示和工具详情。`src/lepus_agent/cli.py` 保留 `lepus` 命令入口和调用 Agent 的 `ask()`。
