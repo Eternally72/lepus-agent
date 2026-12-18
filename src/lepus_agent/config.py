@@ -7,6 +7,8 @@ from dotenv import dotenv_values
 
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
+from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
+from lepus_agent.storage.database import STATE_FILE
 
 # Source launches keep the calling directory as the agent workspace. A wheel
 # has no checkout, so its launch directory serves as the project root.
@@ -16,15 +18,20 @@ PROJECT_ROOT = (
 )
 
 
-def environment(env_file: Path | None = None) -> dict[str, str | None]:
-    return dotenv_values(env_file or PROJECT_ROOT / ".env") | os.environ
+def environment(
+    env_file: Path | None = None, *, expected_home: Path | None = None
+) -> dict[str, str | None]:
+    values = dotenv_values(env_file or PROJECT_ROOT / ".env") | os.environ
+    if expected_home is not None and _home(values.get("LEPUS_HOME")) != expected_home:
+        raise ValueError("资料目录已变更，请重新打开终端")
+    return values
 
 
 def _home(value: str | None) -> Path:
     home = (PROJECT_ROOT / Path(value or ".lepus").expanduser()).resolve()
     if home == PROJECT_ROOT or not home.is_relative_to(PROJECT_ROOT):
         raise ValueError("LEPUS_HOME 必须位于 Lepus 项目根目录内的子目录")
-    for name in ("state.db", "memories", "locks"):
+    for name in (STATE_FILE, "memories", "locks"):
         if (home / name).is_symlink():
             raise ValueError(f"资料目录中的 {name} 不能使用符号链接")
     return home
@@ -32,6 +39,19 @@ def _home(value: str | None) -> Path:
 
 def profile_home(env_file: Path | None = None) -> Path:
     return _home(environment(env_file).get("LEPUS_HOME"))
+
+
+def skill_policy(values: dict[str, str | None], override: str | None) -> SkillPolicy:
+    try:
+        calls = int(values.get("LEPUS_SKILL_OBSERVATION_CALLS") or "1")
+    except ValueError as exc:
+        raise ValueError("LEPUS_SKILL_OBSERVATION_CALLS 应为非负整数") from exc
+    return SkillPolicy(
+        override or values.get("LEPUS_SKILL_ACTIVATION") or "explicit",
+        values.get("LEPUS_SKILL_LEARNING") or "explicit",
+        calls,
+        values.get("LEPUS_SKILL_APPROVAL") or "manual",
+    )
 
 
 @dataclass(frozen=True)
@@ -43,6 +63,7 @@ class Settings:
     budget: ContextBudget = DEFAULT_BUDGET
     output_parameter: str = "max_completion_tokens"
     memory: MemoryPolicy = DEFAULT_POLICY
+    skills: SkillPolicy = DEFAULT_SKILL_POLICY
 
     @classmethod
     def load(
@@ -50,6 +71,7 @@ class Settings:
         env_file: Path | None = None,
         *,
         memory_options: dict[str, str] | None = None,
+        skill_activation: str | None = None,
     ) -> Settings:
         values = environment(env_file)
 
@@ -85,4 +107,5 @@ class Settings:
             budget,
             parameter,
             MemoryPolicy.from_values(values | (memory_options or {})),
+            skill_policy(values, skill_activation),
         )

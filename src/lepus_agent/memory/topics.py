@@ -3,7 +3,9 @@
 import hashlib
 from dataclasses import dataclass
 
-from .lexical import normalize
+from lepus_agent.shared.lexical import normalize
+from lepus_agent.storage.transaction import new_transaction
+
 from .lifecycle import assess
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
 
@@ -77,8 +79,7 @@ def topics(
     where, params = View(store.workspace).predicate()
     tables = f"{TABLES} JOIN memory_aliases a ON a.version_id=v.id"
     result = []
-    with db:
-        db.execute("BEGIN")
+    with new_transaction(db, write=False):
         groups = db.execute(
             f"""SELECT a.alias,m.workspace,count(DISTINCT v.content)
             FROM {tables} WHERE {where} AND (? IS NULL OR a.alias=?)

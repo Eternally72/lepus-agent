@@ -4,14 +4,15 @@ import hashlib
 import json
 import math
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
+from typing import Protocol, runtime_checkable
 from uuid import uuid4
 
-from .lexical import normalize, terms
+from lepus_agent.shared.lexical import normalize, terms
+from lepus_agent.storage.transaction import new_transaction, write_transaction
+
 from .lifecycle import assess, validate_ratings
 
 KINDS = ("fact", "event", "preference", "decision", "plan", "experience", "constraint")
@@ -26,6 +27,13 @@ COLUMNS = """v.id, m.id, m.version, v.version, v.content, m.kind, m.workspace, m
     v.recorded_at, v.occurred_at, v.valid_from, v.valid_until, v.closed_by, v.aliases,
     v.domain, v.signal, v.declared, v.importance, v.confidence, v.confirmed_at"""
 TABLES = "memory_versions v JOIN memories m ON m.id=v.memory_id"
+
+
+@runtime_checkable
+class ForgetObserver(Protocol):
+    """Optional capability of a host-managed connection."""
+
+    def finish_forget(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -135,17 +143,6 @@ def classify(domain: str, signal: str) -> tuple[str, str]:
 
 def content_digest(text: str) -> str:
     return _fingerprint("text", normalize(" ".join(text.split())))
-
-
-@contextmanager
-def write_transaction(db: sqlite3.Connection) -> Iterator[None]:
-    """Join an enclosing approval transaction so record and decision commit together."""
-    if db.in_transaction:
-        yield
-        return
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        yield
 
 
 class AtomicStore:
@@ -571,8 +568,7 @@ class AtomicStore:
         restore: bool = False,
         allow_global: bool = False,
     ) -> None:
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with new_transaction(self.db, write=True):
             self._editable(memory_id, version, allow_global=allow_global)
             self.db.execute(
                 "UPDATE memories SET archived=? WHERE id=?",
@@ -583,8 +579,7 @@ class AtomicStore:
         self, memory_id: str, version: int, *, allow_global: bool = False
     ) -> None:
         """Erase structured copies only. The user's transcript remains a separate record."""
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with new_transaction(self.db, write=True):
             item = self._editable(memory_id, version, allow_global=allow_global)
             # Old exports may refer to a different version or a remapped ID.
             digests = {_fingerprint("id", memory_id)}
@@ -606,6 +601,8 @@ class AtomicStore:
                 (memory_id,),
             )
             self.db.execute("DELETE FROM memories WHERE id=?", (memory_id,))
+        if isinstance(self.db, ForgetObserver):
+            self.db.finish_forget()
 
 
 def _fingerprint(*parts: object) -> str:

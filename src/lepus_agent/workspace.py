@@ -33,6 +33,15 @@ def open_workspace_file(
 ) -> Iterator[tuple[Path, BinaryIO]]:
     """Open a regular file under the resolved workspace and profile boundaries."""
     relative = _relative_path(root, profile, path)
+    with open_regular_file(root, relative) as file:
+        yield relative, file
+
+
+@contextmanager
+def open_regular_file(root: Path, relative: Path) -> Iterator[BinaryIO]:
+    """Open a caller-authorized path without following replacement links."""
+    if not relative.parts or relative.anchor or ".." in relative.parts:
+        raise ValueError("文件路径必须位于指定目录内")
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with ExitStack() as stack:
         if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
@@ -53,4 +62,4 @@ def open_workspace_file(
             raise ValueError("读取时文件路径发生变化")
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("只能读取普通文本文件")
-        yield relative, source
+        yield source

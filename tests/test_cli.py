@@ -1,3 +1,4 @@
+import asyncio
 import io
 import os
 import unittest
@@ -69,6 +70,46 @@ class CliTests(unittest.TestCase):
         self.assertEqual(complete.await_count, 2)
         self.assertEqual(complete.await_args.kwargs["tools"][0].name, "echo")
         self.assertEqual(complete.await_args.args[0][-1], ToolResult("abc", "hello"))
+
+    def test_cancel_during_learning_keeps_single_committed_cli_answer(self):
+        os.environ["LEPUS_MEMORY_WRITE"] = "review"
+        with (
+            patch("lepus_agent.cli.openai_provider") as connect,
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            connect.return_value.__aenter__.return_value.complete = AsyncMock(
+                side_effect=[AssistantMessage("已记录"), asyncio.CancelledError()]
+            )
+            self.assertEqual(main(), 0)
+        self.assertEqual(out.getvalue(), "已记录\n")
+        self.assertIn("学习已中止", err.getvalue())
+
+    def test_skill_mode_is_applied_from_dotenv_and_environment(self):
+        prompt = "$missing 请阅读 README.md"
+        with Path(".env").open("a") as env:
+            env.write("LEPUS_SKILL_ACTIVATION=off\n")
+        complete = AsyncMock(return_value=AssistantMessage("ok"))
+        with (
+            patch("sys.argv", ["lepus", prompt]),
+            patch("lepus_agent.cli.openai_provider") as connect,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            connect.return_value.__aenter__.return_value.complete = complete
+            self.assertEqual(main(), 0)
+            self.assertEqual(
+                complete.await_args.args[0][-1], TextMessage("user", prompt)
+            )
+            os.environ["LEPUS_SKILL_ACTIVATION"] = "explicit"
+            with self.assertLogs("lepus", level="ERROR") as logs:
+                self.assertEqual(main(), 1)
+            self.assertIn("未找到", logs.output[0])
+            os.environ["LEPUS_SKILL_ACTIVATION"] = "unsupported"
+            with self.assertLogs("lepus", level="ERROR") as logs:
+                self.assertEqual(main(), 1)
+            self.assertIn("LEPUS_SKILL_ACTIVATION", logs.output[0])
+        complete.assert_awaited_once()
 
     def test_missing_setting_reports_its_name(self):
         os.environ["LEPUS_MODEL"] = ""

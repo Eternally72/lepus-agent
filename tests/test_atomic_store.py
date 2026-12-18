@@ -5,9 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 
-from lepus_agent.memory.history import list_sessions, open_session, read_history
+from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import TextMessage
+from lepus_agent.sessions.history import list_sessions, read_history
 
 
 class MigrationTests(unittest.TestCase):

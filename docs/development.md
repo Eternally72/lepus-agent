@@ -1,0 +1,46 @@
+# 开发指南
+
+[项目首页](../README.md) · [终端](usage.md) · [记忆](memory.md) · [技能](skills.md) · [学习与审核](skill-learning.md) · **开发**
+
+[代码入口](#代码入口) · [工具调度](#工具如何执行) · [离线测试](#离线测试) · [存储和事务边界](storage-refactor.md)
+
+## 代码入口
+
+- `src/lepus_agent/storage/` 管理 SQLite 连接、事务和迁移执行。`application/migrations.py` 注册全库迁移并提供 `open_state(home)`，`shared/lexical.py` 提供 Memory、Skills 和 Learning 共用的文本处理。详见[存储重构与验证](storage-refactor.md)。
+- `src/lepus_agent/sessions/` 负责会话历史、事件、摘要和会话锁。使用 `application.runtime.open_session()` 打开对话，用 `sessions.history.list_sessions()` 和 `read_history()` 只读浏览。
+- `src/lepus_agent/application/runtime.py` 管理操作锁和数据库连接。管理技能用 `open_registry(home)`，管理记忆用 `open_local_memory(home)`，都无需会话名称。
+- `src/lepus_agent/application/lifecycle.py` 在遗忘提交后处理托管文件并在下次运行时重试。`src/lepus_agent/application/inspection.py` 为手动和空闲巡检提供同一套工具权限。
+- `src/lepus_agent/lepus_cli/main.py` 处理行式对话、斜杠命令和单次问答。
+- `src/lepus_agent/lepus_tui/` 使用 Textual 实现全屏对话、快捷键、工具审批和会话选择。
+- [终端标识](../src/lepus_agent/branding/)随安装包分发。仓库首页、社交分享和图标资源见[品牌指南](../assets/README.md)。
+- `src/lepus_agent/terminal.py` 为两个界面提供会话切换、历史读取、事件展示和工具详情。`src/lepus_agent/cli.py` 保留 `lepus` 命令入口和调用 Agent 的 `ask()`。
+- `src/lepus_agent/core/agent.py` 的 `run_agent()` 负责打开会话、准备提示和工具。
+- `src/lepus_agent/application/turns.py` 读取历史和来源快照，由 `application/session.py` 一次提交完成事件、消息、引用和技能使用状态，随后通知监听器。
+- `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。
+- `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
+- `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
+- `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁，`releases.py` 核对发布授权并保留发布记录。
+- `src/lepus_agent/learning/` 负责轮次结束后的分流、原话校验、受限分析请求和审核时的复核。`memory/candidates.py` 管记忆候选，`skills/observations.py` 记录技能证据，`skills/classification.py` 分类工具事件，`skills/admission.py` 归并独立任务，`skills/proposals.py` 生成提案。
+- `skills/checks.py` 检查本地技能，`skills/maintenance.py` 处理合并预览和归档，`skills/audit.py` 记录依据，`skills/idle.py` 在用户开启后安排空闲检查。
+- `src/lepus_agent/provider/base.py` 定义 `ModelProvider.complete(messages, *, tools=())` 和消息类型。它返回一条 `AssistantMessage`，包含文本和模型请求的工具调用。
+- `src/lepus_agent/provider/openai.py` 负责 OpenAI 协议转换和 SDK 客户端的生命周期。更换兼容服务只需调整配置。
+
+## 工具如何执行
+
+1. `tools/builtins.py` 的 `build_tools()` 组装内置工具，绑定资料目录和工作目录。`tools/registry.py` 建立名称索引，并从同一批工具生成发给模型的定义。重复名称会在首次模型请求前报错。
+2. 模型返回工具调用时，循环保留原始助手消息，把整批调用交给 `tools/executor.py`。同一批出现空白或重复调用 ID 时，整批会在执行前被拒绝。通过检查后，执行器按名称找到处理函数，解析参数并检查权限，然后依次执行获准的调用。同步函数直接调用，异步函数会被 `await`。
+3. 每个调用生成一个带原始调用 ID 的 `ToolResult`。未知工具、参数错误或处理函数异常都会得到对应的错误结果，同批的后续工具仍可执行。循环将整批结果加入消息历史，再请求模型。
+
+新增内置工具时，可参照 `src/lepus_agent/tools/echo.py`，在同一模块定义参数 schema 和返回字符串的处理函数，用 `Tool` 绑定两者，再将它加入 `BUILTIN_TOOLS`。
+
+## 离线测试
+
+```bash
+uv run python -m unittest discover -s tests -v
+uv run lepus-memory evaluate --k 3
+uv run lepus-memory evaluate --k 3 --json
+```
+
+评测在 SQLite 内存库中建立 15 个虚构问题的样例，不读取个人记忆和会话。结果包含证据召回率、首条命中率、无关占比、多跳完整率、时序正确率、空查误中数、耗时和引用字节数。`life` 启用生命周期排序，`ppr` 启用图扩散，`auto` 增加自动召回的通用词过滤。
+
+如需实测模型，运行 `uv run lepus-memory evaluate --live`。通过隔离检查后，程序会向配置的模型服务发送 4 次请求，用两个虚构问题对比纯 BM25 和 BM25 加图扩散、生命周期排序，可能产生费用。结果仅用于小样本回归。

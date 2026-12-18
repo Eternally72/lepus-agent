@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import NAMESPACE_URL, uuid5
 
+from lepus_agent.storage.transaction import new_transaction
+
 from .policy import MemoryPolicy
 from .snapshot import MAX_BYTES, Edge, Snapshot, Version, capture, decode
 from .store import COLUMNS, TABLES, AtomicStore, Memory, _fingerprint, content_digest
@@ -41,8 +43,7 @@ def export_file(
     if policy.read == "off":
         raise ValueError("已关闭长期记忆读取")
     path = _path(home, name)
-    with store.db:
-        store.db.execute("BEGIN")
+    with new_transaction(store.db, write=False):
         snapshot, skipped = capture(
             store, shared=shared, history=history, declarations=declarations
         )
@@ -290,8 +291,7 @@ def import_file(
             raise ValueError("只能导入普通文件")
         raw = source.read(MAX_BYTES + 1)
     snapshot = decode(raw, shared=shared, declarations=declarations)
-    with store.db:
-        store.db.execute("BEGIN" if apply is None else "BEGIN IMMEDIATE")
+    with new_transaction(store.db, write=apply is not None):
         plan = _plan(store, snapshot)
         token = _fingerprint(
             str(home.resolve()),

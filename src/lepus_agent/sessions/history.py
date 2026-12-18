@@ -1,0 +1,144 @@
+"""Stored conversations and read-only browsing scoped to one workspace."""
+
+import json
+import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from lepus_agent.provider.base import (
+    AssistantMessage,
+    Message,
+    TextMessage,
+    replay_fields,
+)
+from lepus_agent.storage.database import open_readonly
+from lepus_agent.storage.transaction import write_transaction
+from lepus_agent.tools.base import ToolCall, ToolResult
+
+REPLAY_TURNS = 20
+
+
+@dataclass(frozen=True)
+class SessionSummary:
+    session_id: str
+    title: str
+    turns: int
+
+
+@contextmanager
+def _reader(home: Path) -> Iterator[sqlite3.Connection | None]:
+    """Browse committed turns without acquiring a writer's session lock."""
+    with open_readonly(home) as db:
+        if db is None:
+            yield None
+            return
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='turns'"
+        ).fetchone()
+        yield db if exists else None
+
+
+def _scope(db: sqlite3.Connection, workspace: Path | None) -> tuple[str, tuple]:
+    # Read-only clients can open a pre-migration database before the first turn.
+    if (
+        workspace is None
+        or not db.execute(
+            "SELECT 1 FROM pragma_table_info('turns') WHERE name='workspace'"
+        ).fetchone()
+    ):
+        return "", ()
+    return " AND (workspace IS NULL OR workspace=?)", (str(workspace.resolve()),)
+
+
+def list_sessions(home: Path, workspace: Path | None = None) -> list[SessionSummary]:
+    """List completed conversations, newest first, without creating a profile."""
+    with _reader(home) as db:
+        if db is None:
+            return []
+        scope, params = _scope(db, workspace)
+        rows = db.execute(
+            f"""
+            SELECT s.session_id, substr(json_extract(t.messages, '$[0].content'), 1, 80), s.turns
+            FROM (
+                SELECT session_id, MIN(id) AS first_id, MAX(id) AS last_id, COUNT(*) AS turns
+                FROM turns WHERE 1 {scope} GROUP BY session_id
+            ) AS s JOIN turns AS t ON t.id = s.first_id
+            ORDER BY s.last_id DESC
+        """,
+            params,
+        )
+        return [
+            SessionSummary(sid, " ".join((title or "").split()), count)
+            for sid, title, count in rows
+        ]
+
+
+def _load(
+    db: sqlite3.Connection, session_id: str, workspace: Path | None
+) -> list[Message]:
+    scope, params = _scope(db, workspace)
+    rows = db.execute(
+        f"SELECT messages FROM turns WHERE session_id = ? {scope} ORDER BY id DESC LIMIT ?",
+        (session_id, *params, REPLAY_TURNS),
+    ).fetchall()
+    return [_decode(item) for (turn,) in reversed(rows) for item in json.loads(turn)]
+
+
+def read_history(
+    home: Path, session_id: str, workspace: Path | None = None
+) -> list[Message]:
+    with _reader(home) as db:
+        return _load(db, session_id, workspace) if db is not None else []
+
+
+def _encode(message: Message) -> dict:
+    if isinstance(message, TextMessage):
+        return asdict(message)
+    role = "assistant" if isinstance(message, AssistantMessage) else "tool"
+    return {"role": role, **replay_fields(message)}
+
+
+def _decode(row: dict) -> Message:
+    match row["role"]:
+        case "user":
+            return TextMessage("user", row["content"])
+        case "tool":
+            return ToolResult(row["tool_call_id"], row["content"])
+        case "assistant":
+            calls = tuple(ToolCall(**call) for call in row["tool_calls"])
+            return AssistantMessage(row["content"], calls, row.get("reasoning_content"))
+        case role:
+            raise ValueError(f"会话中出现未知消息角色 {role!r}")
+
+
+class SessionHistory:
+    """Store turns on an initialized connection owned by the caller."""
+
+    def __init__(
+        self, db: sqlite3.Connection, session_id: str, workspace: Path | None = None
+    ):
+        self.db = db
+        self.session_id = session_id
+        self.workspace = workspace.resolve() if workspace else None
+
+    def load(self) -> list[Message]:
+        return _load(self.db, self.session_id, self.workspace)
+
+    def append_turn(
+        self, messages: Sequence[Message], *, turn_id: str | None = None
+    ) -> None:
+        payload = json.dumps(
+            [_encode(message) for message in messages], ensure_ascii=False
+        )
+        with write_transaction(self.db):
+            self.db.execute(
+                "INSERT INTO turns(session_id, messages, turn_id, workspace) VALUES (?, ?, ?, ?)",
+                (
+                    self.session_id,
+                    payload,
+                    turn_id,
+                    str(self.workspace) if self.workspace else None,
+                ),
+            )

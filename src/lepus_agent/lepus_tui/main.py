@@ -21,7 +21,7 @@ def main() -> int:
 
     try:
         chat = Conversation(
-            args.session, dict(args.tool_permission), memory_options(args)
+            args.session, dict(args.tool_permission), memory_options(args), args.skills
         )
         app = LepusApp(chat)
         app.run()

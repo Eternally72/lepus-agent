@@ -5,32 +5,44 @@ import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from rich.markdown import Markdown
 
-from lepus_agent.cli import ask
-from lepus_agent.config import Settings, environment, profile_home
+from lepus_agent.application.runtime import open_local_memory, open_registry
+from lepus_agent.cli import ask, assess_from_model, draft_from_model, edit_from_model
+from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
+from lepus_agent.learning.inbox import describe_inbox
 from lepus_agent.memory.candidates import Candidate, decide, pending
 from lepus_agent.memory.display import describe_due
 from lepus_agent.memory.domains import describe_domains, domains
-from lepus_agent.memory.history import (
-    SessionSummary,
-    list_sessions,
-    open_session,
-    read_history,
-)
+from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import Profile, declare, profiles, review_profile
 from lepus_agent.memory.store import AtomicStore
-from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
-from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
+from lepus_agent.sessions.history import SessionSummary, list_sessions, read_history
+from lepus_agent.sessions.summary import read_digest
+from lepus_agent.skills import (
+    ReviewInstall,
+    SkillInfo,
+    learn_commands,
+    learning,
+)
+from lepus_agent.skills.assessments import Configuration
+from lepus_agent.skills.engine import activate
+from lepus_agent.skills.idle import IdleMaintenance
+from lepus_agent.skills.judgment import ReleasePolicy
+from lepus_agent.skills.management import label
+from lepus_agent.skills.policy import SkillPolicy
+from lepus_agent.skills.releases import ReviewRelease
+from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
 
@@ -45,6 +57,11 @@ def _permission(value: str) -> tuple[str, Permission]:
 def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
+    parser.add_argument(
+        "--skills",
+        choices=("off", "explicit", "auto"),
+        help="本次启动的技能模式，覆盖 LEPUS_SKILL_ACTIVATION",
+    )
     parser.add_argument(
         "--memory-read", choices=("auto", "manual", "off"), help="长期记忆读取模式"
     )
@@ -96,6 +113,14 @@ def render_answer(text: str) -> Markdown:
 
 
 def describe_event(event: RunEvent) -> str:
+    if event.kind == "skill.paused":
+        return (
+            f"两项任务收到负面反馈，已停用代批版本 · /learn rollout-info {event.detail}"
+        )
+    if event.kind == "skill.observing":
+        return "回答已保存，正在核对纠正片段…"
+    if event.kind == "skill.observation_failed":
+        return "未能核对纠正片段，本轮回答已保存"
     if event.kind == "memory.extracting":
         return "回答已保存，正在提取待审记忆…"
     if event.kind == "memory.proposed":
@@ -115,6 +140,16 @@ def describe_event(event: RunEvent) -> str:
     return f"{event.tool_name} · {label}" if label else ""
 
 
+@dataclass(frozen=True)
+class SkillEntry:
+    item: SkillInfo
+    problem: str = ""
+
+    @property
+    def label(self) -> str:
+        return label(self.item, self.problem)
+
+
 class Conversation:
     """Keep UI state per session. The agent owns persistence and context replay."""
 
@@ -123,25 +158,42 @@ class Conversation:
         session_id: str | None,
         overrides: dict[str, Permission],
         memory_options: dict[str, str] | None = None,
+        skill_activation: str | None = None,
     ):
-        self.home: Path
+        self.home = profile_home()
         self.memory_options = memory_options
+        self.skill_activation = skill_activation
         self.overrides = overrides
         self.events: list[RunEvent] = []
         self.settings: Settings | None = None
         self.configuration_error = ""
         self._load_settings()
+        self.maintenance = IdleMaintenance(
+            self.home, overrides, memory_options, skill_activation
+        )
         self.select(session_id)
 
     def _load_settings(self) -> None:
         try:
-            self.settings = Settings.load(memory_options=self.memory_options)
+            settings = Settings.load(
+                memory_options=self.memory_options,
+                skill_activation=self.skill_activation,
+            )
+            if settings.home != self.home:
+                raise ValueError("资料目录已变更，请重新打开终端")
         except ValueError as exc:
-            self.home = profile_home()
+            self.settings = None
             self.configuration_error = str(exc)
         else:
-            self.home = self.settings.home
+            self.settings = settings
             self.configuration_error = ""
+
+    def _configured(self) -> Settings:
+        """Freeze a fresh configuration for one model operation, keeping the profile fixed."""
+        self._load_settings()
+        if self.settings is None:
+            raise ValueError(self.configuration_error)
+        return self.settings
 
     @property
     def model(self) -> str:
@@ -158,16 +210,114 @@ class Conversation:
     def sessions(self) -> list[SessionSummary]:
         return list_sessions(self.home, Path.cwd())
 
+    def _memory_policy(self) -> MemoryPolicy:
+        return MemoryPolicy.from_values(
+            environment(expected_home=self.home) | (self.memory_options or {})
+        )
+
+    @property
+    def skill_mode(self) -> str:
+        return self.learning_policy().activation
+
+    def learning_policy(self) -> SkillPolicy:
+        return skill_policy(environment(expected_home=self.home), self.skill_activation)
+
+    def release_policy(self) -> ReleasePolicy:
+        # A long-lived terminal may have started before the user changed .env.
+        try:
+            settings = Settings.load(
+                memory_options=self.memory_options,
+                skill_activation=self.skill_activation,
+            )
+        except ValueError:
+            skills, model = self.learning_policy(), None
+        else:
+            if settings.home != self.home:
+                raise ValueError("资料目录已变更，请重新打开终端")
+            skills, model = settings.skills, Configuration.freeze(settings)
+        return ReleasePolicy(
+            skills,
+            model,
+            self.overrides.get("read_file", Permission.ALLOW),
+            self.overrides.get("skill_view", Permission.ALLOW),
+        )
+
+    async def learn(
+        self,
+        args: argparse.Namespace,
+        *,
+        review: ReviewRelease | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> str:
+        if args.operation == "help":
+            return learn_commands.HELP
+        if args.operation == "inbox":
+            with open_registry(self.home) as registry:
+                return describe_inbox(
+                    registry, self._memory_policy(), self.learning_policy()
+                )
+
+        async def generate(material: learning.Material, name: str | None):
+            return await draft_from_model(material, name, self._configured())
+
+        async def rewrite(material: learning.Material):
+            return await edit_from_model(material, self._configured())
+
+        async def assess(number: int, path: str):
+            return await assess_from_model(
+                number, path, self._configured(), self.learning_policy, progress
+            )
+
+        return await learn_commands.execute(
+            self.home,
+            self.session_id,
+            args,
+            load_policy=self.learning_policy,
+            load_release_policy=self.release_policy,
+            allow_file=self.overrides.get("read_file") != Permission.DENY,
+            draft=generate,
+            rewrite=rewrite,
+            model_assessment=assess,
+            review=review,
+        )
+
+    def skill_entries(
+        self,
+        confirm: Callable[[ToolCall], Awaitable[bool]],
+        *,
+        include_disabled: bool = False,
+    ) -> list[SkillEntry]:
+        """Check enabled skills, using the same grants as an explicit turn."""
+        workspace = Path.cwd()
+        with open_registry(self.home) as registry:
+            memory = MemoryEngine(
+                registry.db, self.home, workspace, uuid4().hex, self._memory_policy()
+            )
+            tools = build_tools(
+                memory=memory.notes, workspace=workspace, home=self.home, engine=memory
+            )
+            policy = ToolPolicy(self.overrides, confirm).for_memory(memory.policy)
+            entries = []
+            for item in registry.list(include_disabled=include_disabled):
+                if not item.enabled:
+                    entries.append(SkillEntry(item))
+                    continue
+                try:
+                    active = activate(item.ref, registry, tools, policy)
+                    if active.snapshot.version != item.version:
+                        raise ValueError("版本已变化，请刷新列表")
+                except ValueError as exc:
+                    entries.append(SkillEntry(item, str(exc)))
+                else:
+                    entries.append(SkillEntry(item))
+            return entries
+
     @contextmanager
     def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
         # The review UI also works offline, without model credentials.
-        policy = (
-            self.settings.memory
-            if self.settings
-            else MemoryPolicy.from_values(environment() | (self.memory_options or {}))
-        )
-        with open_session(self.home, "__local_memory__") as session:
-            yield AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}"), policy
+        policy = self._memory_policy()
+        with open_local_memory(self.home) as store:
+            yield store, policy
 
     def candidates(self) -> list[Candidate]:
         with self._inspect() as (store, policy):
@@ -217,11 +367,8 @@ class Conversation:
             return f"已保存项目声明 {item.signal} · {item.id} v{item.version}"
 
     def summary(self) -> str:
-        with self._inspect() as (store, _):
-            return (
-                load_digest(store.db, store.workspace, self.session_id).render()
-                or "本会话尚无压缩摘要"
-            )
+        digest = read_digest(self.home, Path.cwd(), self.session_id)
+        return digest.render() or "本会话尚无压缩摘要"
 
     def select(self, session_id: str | None = None) -> None:
         if session_id is not None and not session_id.strip():
@@ -269,23 +416,27 @@ class Conversation:
         prompt: str,
         confirm: Callable[[ToolCall], Awaitable[bool]],
         on_event: Callable[[RunEvent], None],
+        review_install: ReviewInstall | None = None,
+        *,
+        on_answer: Callable[[str], None] | None = None,
     ) -> str:
-        if self.settings is None:
-            self._load_settings()
-        if self.settings is None:
-            raise ValueError(self.configuration_error)
         self.events.clear()
+        settings = self._configured()
 
         def receive(event: RunEvent) -> None:
             self.events.append(event)
             on_event(event)
 
-        answer = await ask(
+        def committed(answer: str) -> None:
+            self.history.extend([("user", prompt), ("assistant", answer)])
+            if on_answer is not None:
+                on_answer(answer)
+
+        return await ask(
             prompt,
-            self.settings,
+            settings,
             session_id=self.session_id,
-            policy=ToolPolicy(self.overrides, confirm),
+            policy=ToolPolicy(self.overrides, confirm, review_install),
             on_event=receive,
+            on_answer=committed,
         )
-        self.history.extend([("user", prompt), ("assistant", answer)])
-        return answer

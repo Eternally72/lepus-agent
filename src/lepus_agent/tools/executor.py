@@ -2,11 +2,11 @@ import asyncio
 import inspect
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from lepus_agent.events import NO_EVENTS, RunEvents
 
-from .base import Permission, ToolCall, ToolResult
+from .base import Permission, ToolCall, ToolDeclined, ToolResult
 from .permissions import ToolPolicy
 from .registry import ToolRegistry
 
@@ -20,13 +20,16 @@ async def execute_tool(
     policy: ToolPolicy | None = None,
     events: RunEvents = NO_EVENTS,
     step: int | None = None,
+    check_active: Callable[[], None] | None = None,
 ) -> ToolResult:
-    def emit(kind: str) -> None:
-        events.emit(kind, step=step, tool_name=call.name, tool_call_id=call.id)
+    def emit(kind: str, detail: str | None = None) -> None:
+        events.emit(
+            kind, step=step, tool_name=call.name, tool_call_id=call.id, detail=detail
+        )
 
     tool = registry.get(call.name)
     if tool is None:
-        emit("tool.failed")
+        emit("tool.failed", "unknown_tool")
         return ToolResult(call.id, f"工具调用失败：未知工具 {call.name}")
 
     logger.debug("执行工具 %s，调用 ID %s", call.name, call.id)
@@ -35,19 +38,26 @@ async def execute_tool(
         if not isinstance(arguments, dict):
             raise TypeError("参数必须是 JSON 对象")
     except (ValueError, TypeError) as exc:
-        emit("tool.failed")
+        emit("tool.failed", "invalid_arguments")
         return ToolResult(call.id, f"工具调用失败：{exc}")
 
     policy = policy or ToolPolicy()
-    permission = Permission(policy.overrides.get(call.name, tool.permission))
+    permission = policy.permission_for(tool)
     allowed = permission == Permission.ALLOW
     if permission == Permission.ASK:
         emit("tool.approval_requested")
-        allowed = policy.confirm is not None and await policy.confirm(call)
+        try:
+            allowed = policy.confirm is not None and await policy.confirm(call)
+        except asyncio.CancelledError:
+            emit("tool.cancelled")
+            raise
     if not allowed:
         emit("tool.denied")
         return ToolResult(call.id, f"权限拒绝：{call.name} 未执行")
 
+    # A confirmation may have suspended the turn while its grant was revoked.
+    if check_active:
+        check_active()
     emit("tool.started")
     try:
         if tool.include_call_id:
@@ -58,14 +68,20 @@ async def execute_tool(
             content = await content
         if not isinstance(content, str):
             raise TypeError("工具必须返回字符串")
+    except ToolDeclined:
+        emit("tool.denied")
+        return ToolResult(call.id, f"用户拒绝了 {call.name} 的变更")
     except (ValueError, TypeError) as exc:
-        emit("tool.failed")
+        emit("tool.failed", "invalid_input")
         return ToolResult(call.id, f"工具调用失败：{exc}")
     except asyncio.CancelledError:
         emit("tool.cancelled")
         raise
-    except Exception:
-        emit("tool.failed")
+    except Exception as exc:
+        emit(
+            "tool.failed",
+            "timeout" if isinstance(exc, TimeoutError) else "execution_error",
+        )
         logger.exception("工具 %s 执行异常，调用 ID %s", call.name, call.id)
         return ToolResult(call.id, f"工具调用失败：{call.name} 执行异常")
     emit("tool.succeeded")
@@ -79,6 +95,7 @@ async def execute_calls(
     policy: ToolPolicy | None = None,
     events: RunEvents = NO_EVENTS,
     step: int | None = None,
+    check_active: Callable[[], None] | None = None,
 ) -> list[ToolResult]:
     """Finish each call before starting the next one in the same assistant turn."""
     # Validate the entire batch before any handler can change external state.
@@ -86,11 +103,21 @@ async def execute_calls(
     for call in calls:
         if not isinstance(call.id, str) or not call.id.strip() or call.id in seen:
             raise ValueError("同一批工具调用的调用 ID 必须非空且唯一")
+        tool = registry.get(call.name)
+        if len(calls) > 1 and tool and tool.standalone:
+            raise ValueError(f"{call.name} 必须单独调用")
         seen.add(call.id)
 
     results = []
     for call in calls:
         results.append(
-            await execute_tool(call, registry, policy=policy, events=events, step=step)
+            await execute_tool(
+                call,
+                registry,
+                policy=policy,
+                events=events,
+                step=step,
+                check_active=check_active,
+            )
         )
     return results

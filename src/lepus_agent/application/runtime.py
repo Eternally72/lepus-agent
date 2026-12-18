@@ -1,0 +1,65 @@
+"""Acquire a profile, recover pending erasures and release resources on exit."""
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from enum import StrEnum
+from pathlib import Path
+from uuid import uuid4
+
+from lepus_agent.memory.store import AtomicStore
+from lepus_agent.sessions.locks import session_lock
+from lepus_agent.skills.store import SkillRegistry
+from lepus_agent.storage.locks import exclusive_lock
+
+from .migrations import open_state
+from .session import AgentSession
+
+
+class Operation(StrEnum):
+    """Independent profile-wide locks for local jobs, separate from chat writers."""
+
+    MEMORY = "memory"
+    SKILLS = "skills"
+    INSTALL = "install"
+    LEARNING = "learning"
+    IDLE = "idle"
+
+
+@contextmanager
+def open_runtime(
+    home: Path, *, operation: Operation | None = None
+) -> Iterator[sqlite3.Connection]:
+    """Open one initialized connection for a turn or a local operation."""
+    guard = (
+        exclusive_lock(
+            home, f"operation-{operation.value}", busy="同类本地操作正在运行，请稍后重试"
+        )
+        if operation is not None
+        else nullcontext()
+    )
+    with guard, open_state(home) as db:
+        db.finish_forget()
+        yield db
+
+
+@contextmanager
+def open_session(
+    home: Path, session_id: str, workspace: Path | None = None
+) -> Iterator[AgentSession]:
+    with session_lock(home, session_id, workspace), open_runtime(home) as db:
+        yield AgentSession(db, session_id, workspace)
+
+
+@contextmanager
+def open_local_memory(home: Path) -> Iterator[AtomicStore]:
+    with open_runtime(home, operation=Operation.MEMORY) as db:
+        yield AtomicStore(db, Path.cwd(), f"local-{uuid4().hex}")
+
+
+@contextmanager
+def open_registry(
+    home: Path, *, operation: Operation = Operation.SKILLS
+) -> Iterator[SkillRegistry]:
+    with open_runtime(home, operation=operation) as db:
+        yield SkillRegistry(db, home, Path.cwd())

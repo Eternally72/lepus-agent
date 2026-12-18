@@ -6,16 +6,17 @@ from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
 
-from lepus_agent.memory import schema
+from lepus_agent.application import migrations
+from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.display import describe_recall
 from lepus_agent.memory.engine import MemoryEngine
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.lifecycle import assess
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import declare
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.terminal import memory_options, terminal_parser
+from tests.legacy import schema_at
 
 DAY = 86400
 
@@ -192,8 +193,8 @@ class LifecycleTests(unittest.TestCase):
             db.execute(
                 "CREATE TABLE turns(id INTEGER PRIMARY KEY,session_id TEXT,messages TEXT)"
             )
-            with patch.object(schema, "_MIGRATIONS", schema._MIGRATIONS[:5]):
-                schema.migrate(db)
+            with schema_at(5):
+                migrations.migrate(db)
             with db:
                 db.execute(
                     "INSERT INTO memories VALUES ('old',?,'fact',1,0)",
@@ -205,7 +206,7 @@ class LifecycleTests(unittest.TestCase):
                 db.execute(
                     "INSERT INTO memory_sources VALUES(1,'origin','op','digest')"
                 )
-            schema.migrate(db)
+            migrations.migrate(db)
             store = AtomicStore(db, self.root, "run")
             item = store.get("old")
             self.assertEqual(

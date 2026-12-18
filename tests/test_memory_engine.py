@@ -5,10 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.config import Settings
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget, TurnContext
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.store import AtomicStore

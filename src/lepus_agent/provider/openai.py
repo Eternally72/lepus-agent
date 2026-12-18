@@ -23,7 +23,9 @@ from lepus_agent.provider.base import (
     Message,
     ModelProvider,
     ProviderError,
+    ProviderTimeout,
     TextMessage,
+    TokenUsage,
 )
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 
@@ -97,7 +99,15 @@ def _decode_response(response: ChatCompletion) -> AssistantMessage:
     reasoning = getattr(message, "reasoning_content", None)
     if reasoning is not None and not isinstance(reasoning, str):
         raise ProviderError("模型返回了无效的 reasoning_content")
-    return AssistantMessage(content, calls, reasoning)
+    usage = getattr(response, "usage", None)
+    prompt = getattr(usage, "prompt_tokens", None)
+    output = getattr(usage, "completion_tokens", None)
+    counts = (
+        TokenUsage(prompt, output)
+        if all(type(count) is int and count >= 0 for count in (prompt, output))
+        else None
+    )
+    return AssistantMessage(content, calls, reasoning, usage=counts)
 
 
 class OpenAIProvider:
@@ -137,7 +147,7 @@ class OpenAIProvider:
                 **self._output_limit,
             )
         except APITimeoutError as exc:
-            raise ProviderError("模型请求超时") from exc
+            raise ProviderTimeout("模型请求超时") from exc
         except APIConnectionError as exc:
             raise ProviderError(
                 "无法连接模型服务，请检查 LEPUS_BASE_URL 和网络"

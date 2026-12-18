@@ -1,11 +1,6 @@
-"""Versioned additions to the original Lepus session database."""
+"""Memory tables and historical changes to the shared state database."""
 
-import sqlite3
-
-_V1 = (
-    "ALTER TABLE turns ADD COLUMN turn_id TEXT",
-    "ALTER TABLE turns ADD COLUMN workspace TEXT",
-    "CREATE UNIQUE INDEX turns_by_run ON turns(turn_id)",
+MEMORY_SCHEMA = (
     """CREATE TABLE memories (
         id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL,
         version INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0
@@ -43,22 +38,7 @@ _V1 = (
     )""",
 )
 
-
-_V2 = (
-    """CREATE TABLE session_summaries (
-        workspace TEXT NOT NULL, session_id TEXT NOT NULL,
-        first_id INTEGER NOT NULL, through_id INTEGER NOT NULL,
-        turn_count INTEGER NOT NULL, digest TEXT NOT NULL,
-        PRIMARY KEY(workspace, session_id)
-    )""",
-    """CREATE TRIGGER forget_session_digest AFTER INSERT ON memory_forgotten
-        BEGIN DELETE FROM session_summaries WHERE (workspace,session_id) IN (
-          SELECT workspace,session_id FROM turns WHERE turn_id=new.turn_id
-        ); END""",
-    "CREATE INDEX turns_by_workspace ON turns(session_id,workspace,id)",
-)
-
-_V3 = (
+MEMORY_CANDIDATES = (
     """CREATE TABLE memory_candidates (
         id TEXT PRIMARY KEY, turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
         fingerprint TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
@@ -71,7 +51,7 @@ _V3 = (
         BEGIN DELETE FROM memory_candidates WHERE turn_id=new.turn_id; END""",
 )
 
-_V4 = (
+MEMORY_PROFILES = (
     "ALTER TABLE memory_versions ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE memory_versions ADD COLUMN signal TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE memory_versions ADD COLUMN declared INTEGER NOT NULL DEFAULT 0",
@@ -93,33 +73,17 @@ _V4 = (
     )""",
 )
 
-_V5 = (
+MEMORY_IMPORT_BLOCKS = (
     """CREATE TABLE memory_import_blocks (
         workspace TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(workspace, digest)
     )""",
     "CREATE INDEX sources_by_version ON memory_sources(version_id)",
 )
 
-_V6 = (
+MEMORY_RATINGS = (
     "ALTER TABLE memory_versions ADD COLUMN importance REAL CHECK(importance BETWEEN 0 AND 1)",
     "ALTER TABLE memory_versions ADD COLUMN confidence REAL CHECK(confidence BETWEEN 0 AND 1)",
     "ALTER TABLE memory_versions ADD COLUMN confirmed_at REAL",
 )
 
-_MIGRATIONS = (_V1, _V2, _V3, _V4, _V5, _V6)
-
-
-def migrate(db: sqlite3.Connection) -> None:
-    db.execute("PRAGMA foreign_keys=ON")
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > len(_MIGRATIONS):
-        raise ValueError("记忆库版本较新，请先升级 Lepus")
-    if version < len(_MIGRATIONS):
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            for migration in _MIGRATIONS[version:]:
-                for statement in migration:
-                    db.execute(statement)
-                version += 1
-                db.execute(f"PRAGMA user_version={version}")
+MEMORY_REVIEWS = ("ALTER TABLE memory_candidates ADD COLUMN review_digest TEXT",)

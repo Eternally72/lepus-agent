@@ -1,6 +1,5 @@
 """Review queue. Only a human decision can promote a candidate to L0."""
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -12,11 +11,14 @@ from time import time
 from uuid import uuid4
 
 from lepus_agent.events import RunEvents
-from lepus_agent.provider.base import ModelProvider, TextMessage
+from lepus_agent.learning.analysis import analyze
+from lepus_agent.learning.review import review_one
+from lepus_agent.learning.sources import UserSource, locate_quote, sensitive
+from lepus_agent.provider.base import ModelProvider
+from lepus_agent.storage.transaction import write_transaction
 
 from .policy import MemoryPolicy
-from .store import KINDS, AtomicStore, Memory, classify, write_transaction
-from .summary import sensitive
+from .store import KINDS, AtomicStore, Memory, classify
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +84,6 @@ def _text(value: object, limit: int) -> str:
 
 
 def _parse(text: str, prompt: str) -> list[tuple[str, str, str, list[str], str, str]]:
-    if len(text) > 8000:
-        raise ValueError("候选结果过长")
     data = json.loads(text)
     entries = data.get("candidates") if isinstance(data, dict) else None
     if not isinstance(entries, list) or len(entries) > 3:
@@ -94,14 +94,10 @@ def _parse(text: str, prompt: str) -> list[tuple[str, str, str, list[str], str, 
             raise TypeError("候选格式无效")
         content = _text(item.get("content"), 400)
         evidence = _text(item.get("evidence"), 400)
+        locate_quote(prompt, evidence)
         kind = item.get("kind")
         labels = item.get("topics", [])
-        if (
-            evidence not in prompt
-            or kind not in KINDS
-            or not isinstance(labels, list)
-            or len(labels) > 3
-        ):
+        if kind not in KINDS or not isinstance(labels, list) or len(labels) > 3:
             raise ValueError("候选来源或类型无效")
         domain, signal = classify(item.get("domain", ""), item.get("signal", ""))
         if sensitive(domain) or sensitive(signal):
@@ -119,49 +115,83 @@ def _parse(text: str, prompt: str) -> list[tuple[str, str, str, list[str], str, 
     return result
 
 
+def _review_digest(source: UserSource, candidate: Candidate) -> str:
+    """Bind the exact user statement and all reviewed fields to this opaque candidate ID."""
+    data = [
+        source.workspace,
+        source.session_id,
+        source.turn_id,
+        source.text,
+        candidate.id,
+        candidate.content,
+        candidate.evidence,
+        candidate.kind,
+        candidate.topics,
+        candidate.domain,
+        candidate.signal,
+    ]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
 async def extract_candidates(
-    store: AtomicStore, provider: ModelProvider, events: RunEvents, input_budget: int
+    store: AtomicStore,
+    provider: ModelProvider,
+    events: RunEvents,
+    input_budget: int,
+    *,
+    expected: UserSource | None = None,
 ) -> None:
     """Process one committed turn. No chat history or model output goes into extraction."""
     db = store.db
     try:
-        row = db.execute(
-            """SELECT json_extract(messages,'$[0].content') FROM turns t
-             WHERE t.turn_id=? AND workspace=? AND json_extract(messages,'$[0].role')='user'
-             AND NOT EXISTS (SELECT 1 FROM memory_forgotten f WHERE f.turn_id=t.turn_id)
-             AND NOT EXISTS (SELECT 1 FROM memory_candidates c WHERE c.turn_id=t.turn_id)""",
-            (store.turn_id, store.workspace),
-        ).fetchone()
-        if not row or not row[0] or sensitive(row[0]):
+
+        def already_processed() -> bool:
+            return (
+                db.execute(
+                    "SELECT 1 FROM memory_candidates WHERE turn_id=? LIMIT 1",
+                    (store.turn_id,),
+                ).fetchone()
+                is not None
+            )
+
+        source = UserSource.load(
+            db, store.workspace, store.turn_id, session_id=events.session_id or None
+        )
+        if (
+            not source
+            or (expected is not None and source != expected)
+            or already_processed()
+        ):
             return
-        prompt = row[0]
-        if len((_EXTRACT + prompt).encode()) + 128 > min(12000, input_budget):
+        if len((_EXTRACT + source.text).encode()) + 128 > min(12000, input_budget):
             return
         events.emit("memory.extracting")
-        async with asyncio.timeout(10):
-            reply = await provider.complete(
-                [TextMessage("system", _EXTRACT), TextMessage("user", prompt)], tools=()
-            )
-        if reply.tool_calls or not reply.content:
-            raise ValueError("提取结果必须是文本")
-        entries = _parse(reply.content, prompt)
+        text = await analyze(db, provider, source, _EXTRACT, timeout=10, max_chars=8000)
+        entries = _parse(text, source.text)
         added = 0
         with write_transaction(db):
-            if db.execute(
-                """SELECT 1 FROM memory_forgotten WHERE turn_id=?
-                   UNION ALL SELECT 1 FROM memory_candidates WHERE turn_id=?""",
-                (store.turn_id, store.turn_id),
-            ).fetchone():
+            if not source.current(db) or already_processed():
                 return
             for content, evidence, kind, topics, domain, signal in entries:
                 key = hashlib.sha256(content.encode()).hexdigest()
+                candidate = Candidate(
+                    uuid4().hex,
+                    source.turn_id,
+                    source.session_id,
+                    content,
+                    evidence,
+                    kind,
+                    tuple(topics),
+                    domain,
+                    signal,
+                )
                 inserted = db.execute(
                     """INSERT INTO memory_candidates
-                    (id,turn_id,fingerprint,content,evidence,kind,topics,domain,signal,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                    (id,turn_id,fingerprint,content,evidence,kind,topics,domain,signal,created_at,review_digest)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(turn_id,fingerprint) DO NOTHING""",
                     (
-                        uuid4().hex,
+                        candidate.id,
                         store.turn_id,
                         key,
                         content,
@@ -171,6 +201,7 @@ async def extract_candidates(
                         domain,
                         signal,
                         time(),
+                        _review_digest(source, candidate),
                     ),
                 )
                 added += inserted.rowcount
@@ -221,15 +252,30 @@ def decide(
     *,
     approve: bool,
 ) -> Memory | None:
+    if type(approve) is not bool:
+        raise ValueError("请明确批准或拒绝候选")
     if policy.write == "off":
         raise ValueError("已关闭长期记忆写入")
-    with write_transaction(db):
-        items = pending(db, workspace, policy, candidate_id)
-        if not items:
-            raise ValueError("候选不存在或已经处理")
-        item = items[0]
+
+    def live():
+        for item in pending(db, workspace, policy, candidate_id):
+            yield item.id, item
+
+    with review_one(db, candidate_id, live, stale="候选不存在或已经处理") as item:
         memory = None
         if approve:
+            digest = db.execute(
+                "SELECT review_digest FROM memory_candidates WHERE id=?", (item.id,)
+            ).fetchone()[0]
+            if digest is not None:
+                source = UserSource.load(
+                    db,
+                    str(workspace.resolve()),
+                    item.turn_id,
+                    session_id=item.session_id,
+                )
+                if source is None or _review_digest(source, item) != digest:
+                    raise ValueError("候选或来源已变化，请拒绝该候选后重新核对")
             store = AtomicStore(db, workspace, item.turn_id)
             memory = store.record(
                 item.content,
@@ -241,7 +287,7 @@ def decide(
             )
         db.execute(
             """UPDATE memory_candidates SET status=?,content=NULL,evidence=NULL,topics=NULL,kind=NULL,
-                  domain=NULL,signal=NULL
+                  domain=NULL,signal=NULL,review_digest=NULL
                   WHERE id=?""",
             ("approved" if approve else "rejected", item.id),
         )

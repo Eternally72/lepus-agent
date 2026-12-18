@@ -1,283 +1,85 @@
-# lepus-agent
-An open-source personal AI agent powered by a custom-built agent harness, designed to remember, think, act, and evolve.
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/wordmark-white.svg">
+    <img src="assets/brand/wordmark-black.svg" width="288" alt="Lepus Agent">
+  </picture>
+</h1>
 
-## 启动 Lepus
+<p align="center">A personal AI agent for the terminal.</p>
 
-项目使用 uv 和 Python 3.14.6。在项目根目录运行 `uv sync --locked` 安装依赖，然后选择一个入口。
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="docs/usage.md">终端</a> ·
+  <a href="docs/memory.md">记忆</a> ·
+  <a href="docs/skills.md">技能</a> ·
+  <a href="docs/development.md">开发</a>
+</p>
 
-| 界面 | 启动脚本 | 通过 uv 启动 |
+**Lepus Agent** 是一个本地优先的个人 AI 助手。它可以阅读项目文件，跨会话记住你的偏好，把常用的工作流程保存为可检查、修改和回滚的技能。
+
+项目仍在开发中。核心循环基于 Python 和 `asyncio` 自研，通过 OpenAI SDK 接入兼容 Chat Completions 的模型服务。
+
+## 快速开始
+
+项目使用 [uv](https://docs.astral.sh/uv/) 管理依赖，开发环境使用 Python 3.14.6。
+
+```bash
+git clone https://github.com/Eternally72/lepus-agent.git
+cd lepus-agent
+uv sync --locked
+```
+
+运行 **`./start_cli.sh`** 进入行式对话，或运行 **`./start_tui.sh`** 打开全屏界面。未配置模型时也能浏览本地会话和管理技能。
+
+首次提问前，在项目根目录创建 `.env`，参照 [`.env.example`](.env.example) 填入同一服务的三个值。下面的项目阅读示例需要模型支持工具调用。
+
+```dotenv
+LEPUS_BASE_URL=https://your-provider.example/v1
+LEPUS_MODEL=your-model
+LEPUS_API_KEY=your-api-key
+```
+
+单次提问时，标准输出只包含最终回答。默认每次启动新建会话。
+
+```bash
+uv run lepus "用一句话介绍天兔座。"
+```
+
+## 从一次问答到一项技能
+
+假设你经常接手新仓库，想让 Lepus 每次都先找到项目的启动和测试方法。
+
+1. **读项目。** 在仓库根目录运行下面的命令，把这次对话命名为 `onboarding`。
+
+   ```bash
+   ./start_cli.sh --session onboarding "请阅读 README.md，列出安装、启动和测试命令，标注行号。"
+   ```
+
+2. **接着聊。** 在同一目录运行 `./start_tui.sh --session onboarding`。按 `Ctrl+T` 核对读过的文件和工具结果，直接输入补充要求。
+3. **留下流程。** 在对话框输入 `/learn --turns last`，从最近一轮问答生成本地草稿。用 `/learn list` 找到它，再按[技能指南](docs/skills.md#发布技能与回滚)审核、发布并启用。草稿不会自行参与对话。
+
+## 常用操作
+
+| 功能 | CLI 命令 | TUI 快捷键 |
 | --- | --- | --- |
-| CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
-| TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
+| [查看和切换会话](docs/memory.md#会话和长期记忆) | `/sessions`、`/resume 名称` | `Ctrl+S` |
+| [查看工具参数和执行结果](docs/usage.md#工具权限和运行事件) | `/tools` | `Ctrl+T` |
+| [复核记忆和用户画像](docs/memory.md) | `/stale`、`/profile` | `Ctrl+R` |
+| [浏览技能库](docs/skills.md#查看和停用技能) | `/skills list` | `Ctrl+K` |
+| [审核技能提案](docs/skill-learning.md#集中审核技能提案) | `/learn review` | `Ctrl+P` |
 
-两个界面均可在未配置模型时浏览本地会话。发送问题前，参照 `.env.example` 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
+**数据存在哪里？** 从源码运行时，Lepus 默认把会话、记忆和技能保存在项目内的 `.lepus/`，主要使用 SQLite。提问时，你配置的模型服务会收到问题和选入上下文的项目说明、历史、记忆、技能及工具结果。请妥善保管 `.env` 和 `.lepus/`。
 
-### CLI
+## 参与开发
 
-直接输入问题并回车。输入 `/help` 查看命令，`/new [名称]` 新建会话，`/sessions` 列出会话，`/resume 名称或ID` 续聊，`/history` 查看对话，`/tools` 查看工具参数和结果，`/exit` 退出。等待模型时按 `Ctrl+C` 中断当前轮次。工具需要授权时，输入 `y` 并回车允许本次调用，直接回车拒绝。
+从 [Agent Loop](src/lepus_agent/core/loop.py) 看一次问答如何调用模型和工具。模块分工见[开发指南](docs/development.md)，设计细节见[记忆架构](docs/memory-architecture.md)、[技能方案](docs/skills-plan.md)和[存储与事务](docs/storage-refactor.md)。
 
-`uv run lepus` 也能进入 CLI。传入问题时仅执行一次问答，最终回答写到标准输出，会话 ID 写到标准错误。
-
-```bash
-uv run lepus --help
-uv run lepus "用一句话介绍一下月球。"
-./start_cli.sh --session design "请调用 echo 回显 Lepus，然后告诉我工具返回了什么。"
-```
-
-### TUI
-
-在交互式终端中启动。顶部显示会话和模型，中间是对话，底部输入框支持多行编辑。会话列表和工具详情按需弹出。
-
-| 快捷键 | 操作 |
-| --- | --- |
-| `Enter` / `Ctrl+J` | 发送 / 换行 |
-| `PgUp` / `PgDn` | 上下翻阅对话 |
-| `Ctrl+S` | 打开会话列表，方向键选择，回车继续 |
-| `Ctrl+N` | 新建会话 |
-| `Ctrl+T` | 查看工具参数、执行状态和结果 |
-| `Ctrl+R` | 打开记忆面板。按 `1` 审核候选，`2` 查看主题，`3` 查看会话摘要，`4` 查看领域，`5` 审核画像，`6` 查看待复核记忆 |
-| `Y` / `N` | 在工具审批窗口允许一次 / 拒绝 |
-| `Esc` | 关闭弹窗、拒绝待审批的工具，或在等待模型时中断本轮 |
-| `Ctrl+Q` | 退出 |
-
-中断会停止当前轮次。已经执行的工具操作会保留，未完成的问答不会进入续聊历史。
-
-每次模型请求计一步，单个问题默认最多请求 3 次，每次请求超时为 30 秒。如果模型在最后一步仍要求调用工具，Lepus 会立即结束，将错误写到标准错误并返回退出码 1。
-
-## 会话和长期记忆
-
-默认每次启动新开会话。在 CLI 或 TUI 内连续提问时，Lepus 沿用当前会话。两种界面共用同一个会话库，例如在 CLI 中运行 `/new design` 并完成一次对话后，运行 `./start_tui.sh --session design` 就能继续。单次问答也可以通过 `--session` 指定名称或已有 ID。
-
-```bash
-uv run lepus --session design "这个项目叫 Lepus，请列出两个设计目标。"
-uv run lepus --session design "把刚才第二个目标展开。"
-uv run lepus "请记住，我希望你用中文回答。"
-uv run lepus "我偏好哪种回答语言？"
-```
-
-从源码运行时，配置与资料始终定位到 Lepus 项目根目录。默认资料目录为 `lepus-agent/.lepus/`，已加入 Git 忽略规则。旧的用户主目录资料不会被自动读取或搬迁。可通过 `LEPUS_HOME=.lepus/另一个名称` 隔离资料，路径必须在项目内。独立安装的 wheel 以启动目录为根目录。
-
-| 文件 | 用途 |
-| --- | --- |
-| `state.db` | SQLite 保存已完成轮次、工具请求和结果、运行事件、L0 记忆版本、来源、关系及全文索引。续聊按原顺序回放最近 20 个完整轮次。 |
-| `SOUL.md` | 可选的 Agent 身份设定。文件缺省时使用 Lepus 的内置身份。 |
-| `memories/MEMORY.md` | 跨会话的工作约定和经验，工具写入上限为 2200 字符。 |
-| `memories/USER.md` | 跨会话的用户事实和偏好，工具写入上限为 1375 字符。 |
-
-项目范围采用启动时工作目录的真实路径。新轮次按项目隔离，即使使用相同会话名也不会混入其他目录的新对话。首次打开旧库时自动迁移。升级前的轮次缺少项目路径，仍按原会话名续聊。Lepus 不会批量提取旧会话，也不会自动改写已有 Markdown 文件。
-
-每次提问前，Lepus 读取身份、记忆说明和可选的 `AGENTS.md`。项目说明与 `read_file` 共用工作区路径检查。自动读取模式下，手写资料、生效的画像、相关的原子记忆和主题或领域摘录按可用预算加入 system 消息。当前问题、工具结果和最近一轮完整对话优先。新增记忆从下一轮起参与自动召回。
-
-### 长期记忆开关
-
-| 环境变量 | CLI 与 TUI 启动参数 | 默认行为 |
-| --- | --- | --- |
-| `LEPUS_MEMORY_READ` | `--memory-read auto\|manual\|off` | `auto` 自动读取。选 `manual` 时每次模型检索都要求批准，选 `off` 时跳过长期记忆读取 |
-| `LEPUS_MEMORY_WRITE` | `--memory-write explicit\|review\|off` | 默认 `explicit` 通过工具显式写入。选 `review` 提取待审候选。选 `off` 关闭长期写入、提取和审批 |
-| `LEPUS_MEMORY_GRAPH` | `--memory-graph` 或 `--no-memory-graph` | `false` 使用 BM25 和别名匹配。开启后在词法命中基础上做两跳 PPR 扩散 |
-| `LEPUS_MEMORY_LIFECYCLE` | `--memory-lifecycle` 或 `--no-memory-lifecycle` | `true` 按时效、重要性和可信度调整当前检索顺序，标注待复核证据 |
-
-```bash
-./start_cli.sh --memory-graph --memory-write off
-./start_tui.sh --memory-read manual
-uv run lepus --memory-read off --memory-write off "解释一下 SQLite"
-```
-
-**关闭长期记忆仍会保存和回放会话历史。** 既有聊天里的工具结果、引用和原始对话可能包含旧记忆。需要隔离整套资料时，使用新的 `LEPUS_HOME` 并新开会话。自动召回的资料会随请求发送给选定的模型服务。
-
-### V1.1 会话摘要、候选审核与主题
-
-**会话摘要自动生效。** 当较早轮次超出最近 20 轮或当次请求预算时，Lepus 在本地摘录退出回放的完整问答，保留初始目标、用户提到的决策、待办和最近进展。摘要和原文按轮次划分，避免重复。摘要不使用工具结果或模型推理字段，不额外调用模型。它属于会话历史，关闭长期记忆时仍会生效。CLI 输入 `/summary` 或运行 `uv run lepus-memory summary 会话名` 查看上次压缩的内容。
-
-**自动提取需要主动开启。** 任选一个启动命令。
-
-```bash
-./start_cli.sh --memory-write review
-./start_tui.sh --memory-write review
-```
-
-`review` 模式下，模型不能直接修改手写笔记或写入 L0。成功提交回答后，Lepus 会把**本轮用户输入**再发给同一个模型，最多额外调用一次，等待上限为 10 秒。提取请求不附带历史、助手回答、工具输出或推理字段。过长输入、部分带明显凭据标记的输入和失败轮次会跳过提取。敏感信息识别有局限，请避免在对话中提供密钥。
-
-每轮最多提取 3 条候选。候选存入本地 SQLite，审核前不会参与检索、主题整合或新会话的自动召回。程序核对引文确实存在于原话，内容是否准确由用户判断。批准后按当前项目写入 L0，保留来源轮次。批准和拒绝都会清除队列里的候选正文，原始会话仍保留。
-
-| 入口 | 审核方式 |
-| --- | --- |
-| 交互式 CLI | `/review` 查看候选和原话，`/approve ID` 批准，`/reject ID` 拒绝 |
-| TUI | `Ctrl+R` 打开待审页，左右切换，`Y` 批准，`N` 拒绝，`Esc` 保留待审状态并返回 |
-| 离线命令 | `uv run lepus-memory candidates` 列出候选，使用 `uv run lepus-memory approve ID` 或 `uv run lepus-memory reject ID` 处理 |
-
-**L1 主题按标签跨会话整合。** 同一范围内，至少两条内容不同的有效 L0 共享标签时即可形成主题。审核时看到的主题标签与手动添加的 `--topic`、`--alias` 共用同一套实体别名。项目私有与全局记忆分开汇总。每个主题展示至多 8 条近期证据的分类摘录、ID 和版本，按查询时的有效记录计算。纠正、过期、归档或遗忘会改变下次查询结果。
-
-```bash
-uv run lepus-memory add "采用 SQLite 保存会话" --kind decision --topic 青禾
-uv run lepus-memory add "部署环境不可依赖 Docker" --kind constraint --topic 青禾
-uv run lepus-memory topics 青禾
-```
-
-CLI 输入 `/topics` 或 `/topics 青禾`，TUI 在记忆面板按 `2`。开启自动读取后，用户问题明确提到已命中的主题时，保留最强直接命中，补充同主题的其他证据。模型也能用 `memory_search` 查询 `topic:青禾`。
-
-### V1.2 领域与画像
-
-**手动声明立即生效。** 在交互式 CLI 输入 `/declare 回答语言=中文`，或在项目目录使用以下离线命令。同名声明再次写入会生成新版本。默认只在当前项目生效，加 `--global` 可跨项目使用。
-
-```bash
-uv run lepus-memory declare "回答语言=中文"
-uv run lepus-memory profile
-```
-
-**手写资料优先。** 可以直接编辑 `.lepus/memories/USER.md`。在读取上限内，单独成行的 `回答语言=中文`、`回答语言：中文` 或 `回答语言: 中文` 会屏蔽同键的结构化画像。自由文本照常提供给模型作参考。程序不会自动改写手写文件。当前请求中的具体要求优先，只影响本轮。
-
-**用两条独立记录试验 L2 和 L3。** 下面的示例使用项目内的临时资料目录。输入 `profile` 显示的画像 ID 可以确认推断，直接回车保留待审状态。
-
-```bash
-(
-  mkdir -p .lepus
-  export LEPUS_HOME="$(mktemp -d .lepus/demo.XXXXXX)"
-  uv run lepus-memory add "脚本项目选择 uv" --topic 脚本 --domain 软件开发 --signal "依赖管理=uv"
-  uv run lepus-memory add "服务端用 uv 同步依赖" --topic 服务端 --domain 软件开发 --signal "依赖管理=uv"
-  uv run lepus-memory domains 软件开发
-  uv run lepus-memory profile
-  read -r -p "确认画像 ID（可留空） " id
-  if [ -n "$id" ]; then uv run lepus-memory confirm-profile "$id"; fi
-)
-```
-
-- **L2 领域**按 `--domain` 跨主题整理同一范围的有效记录，最多展示 8 条独立摘录。自动召回时，问题明确提到领域名即可匹配。整合过程不额外请求模型。
-- **L3 推断**需要至少两条内容不同、来源轮次不同、`--signal` 键值一致的记录。项目和全局分别计算。使用 `review` 模式时，模型也能在原有候选提取请求中建议领域和画像线索。Lepus 检查引文中是否有中英文第一人称选择或偏好表达。缺少这类表达或属于强制约束的候选只保留事实和分类。这项规则可能漏掉其他表述。批准候选只保存 L0，画像仍需单独确认。
-- **审核和撤销**使用下表中的画像 ID。证据版本改变后，请重新查看。拒绝过的同范围同键值推断不会自动恢复，原子记录仍可查询。使用 `uv run lepus-memory profile --rejected` 可查看仍有足够来源的已拒绝推断。纠正或更新 L0 时默认保留领域，画像线索须重新指定。
-
-| 操作 | CLI | TUI 记忆面板 | 离线命令，前缀为 `uv run lepus-memory` |
-| --- | --- | --- | --- |
-| 查看领域 | `/domains [名称]` | `4` | `domains [名称]` |
-| 查看画像、冲突与来源 | `/profile` | `5`，左右切换 | `profile` |
-| 确认推断 | `/confirm-profile ID` | `Y` | `confirm-profile ID` |
-| 拒绝或撤销推断 | `/reject-profile ID` | `N` | `reject-profile ID` |
-
-模型可用 `memory_search` 请求 `domain:软件开发` 或 `profile:依赖管理`。后者只返回生效的结构化画像。模型没有确认画像或直接写入结构化声明的工具。
-
-### V1.4 复核记忆与查看排序依据
-
-计划、事实、决策、约束和普通偏好会随时间降低排序权重。事件、经验和明确声明保留原有时效。读取不会自动续期或修改可信度。到期的记忆仍保存在历史中，可用 `--history` 或 `--at` 追溯。历史查询不使用当前评分。
-
-用 CLI 的 `/stale` 或 TUI 的 `Ctrl+R` → `6` 查看长期未确认、可信度低的有效记忆。下面的命令可核对来源和评分。请将 `ID` 和版本号替换成实际值。
-
-```bash
-uv run lepus-memory stale
-uv run lepus-memory get ID
-uv run lepus-memory search "展台计划" --limit 3
-uv run lepus-memory search "展台计划" --limit 3 --no-lifecycle
-uv run lepus-memory rate ID --version 1 --importance 0.9 --confidence 0.8 --confirm
-```
-
-- `rate` 仅允许在本地操作当前有效版本。全局记录另加 `--global`。三个选项至少提供一个。`--confirm` 只刷新确认时间，保留原有效期和可信度。
-- `add`、`update`、`correct` 也接受 0～1 的重要性和可信度。新版本默认继承重要性，可信度和确认时间需重新核对。可信度低于 0.4 或时效降至 0.25 及以下时，记录进入复核列表。
-- 自动召回时，如果较长的查询只与一条记忆共享“活动”等单个通用词，且该词没有被标为别名，Lepus 会跳过这条直接命中。手动搜索仍可查看。排序参数见[生命周期设计](docs/memory-architecture.md#6-生命周期纠正与历史查询)。
-
-### V1.3 在本地迁移记忆
-
-使用 `lepus-memory` 手动导出和导入，无需模型。命令只接受文件名。文件位于当前资料目录的 `transfers/` 下，默认路径为 `.lepus/transfers/`，单个文件上限为 16 MiB。导出不会覆盖同名文件。V1.4 写出 JSONL 格式版本 2，包含评分和确认时间，仍可读入旧版文件。
-
-1. 在来源工作目录运行 `uv run lepus-memory export books.jsonl`。
-2. 在目标工作目录运行 `uv run lepus-memory import books.jsonl`。切换资料目录或设备时，先把文件复制到目标资料目录的 `transfers/` 下。同一资料目录里的不同项目可以直接使用同一个文件。
-3. 核对预览中的新增项、重复项、冲突和关系。将预览末尾的 `--apply 确认码` 追加到原导入命令后执行。内容、目标目录或导入计划变化后须重新预览。
-
-| 选项 | 迁移范围 |
-| --- | --- |
-| 默认 | 当前项目的有效 L0、对应来源指纹和关系，导入后绑定到目标工作目录 |
-| `--history` | 仅在导出时指定，包含可用的所有历史版本、已归档、过期和未生效记录 |
-| `--global` | 导出和导入都要指定，仅处理全局记录 |
-| `--declarations` | 导出和导入都要指定，包含通过 `declare` 写入的明确偏好。同键冲突保留本地声明 |
-
-**导入只新增记录。** 同一 ID 的本地版本不同、同一正文的属性不兼容或命中本地遗忘记录时，会跳过该项及其相关关系。重复导入不增加证据。导入后重新建立检索索引，L1～L3 按来源计算。系统推断需要在目标资料库重新确认，来源库已拒绝的画像线索不会随文件迁移。
-
-**JSONL 文件含明文。** 默认排除会话、手写资料、配置和审核队列。疑似含凭据的记忆会跳过，规则无法识别所有隐私数据，分享前请检查内容。遗忘保护从数据库升级到版本 5 后开始记录，范围仅限当前资料库和对应项目或全局范围。遗忘不会清理已有的导出文件或其他资料库。
-
-### 离线管理原子记忆
-
-`uv run lepus-memory` 直接操作当前资料目录，无需 API Key、Embedding 或图数据库。以下示例在子 Shell 中创建独立的临时资料目录，对比普通检索和图扩散。
-
-```bash
-(
-  mkdir -p .lepus
-  export LEPUS_HOME="$(mktemp -d .lepus/demo.XXXXXX)"
-  cause=$(uv run lepus-memory add "上游依赖源间歇性超时" --kind event --id-only)
-  event=$(uv run lepus-memory add "流水线事件 CI-17" --related "$cause" --relation caused_by --id-only)
-  uv run lepus-memory add "青禾改用离线构建" --kind decision --related "$event" --relation caused_by
-  uv run lepus-memory search "青禾构建" --no-graph
-  uv run lepus-memory search "青禾构建" --graph
-)
-```
-
-使用 `--alias` 为记忆指定实体，可重复传入。同一项目中共享别名的记忆会建立弱关联。`--related` 指向已有记忆，关系可选 `caused_by`、`depends_on`、`supports`、`same_entity` 或 `related_event`。本地手动加上 `--global` 可以创建跨项目事实。模型仅能写入当前项目的结构化记忆。
-
-| 本地命令 | 用途 |
-| --- | --- |
-| `uv run lepus-memory list --history` | 查看包含过期、归档与纠错版本的历史，支持 `--limit` 和 `--offset` |
-| `uv run lepus-memory get ID --history --version 1` | 查看指定版本和来源轮次 |
-| `uv run lepus-memory search "青禾" --at 2026-12-01` | 按指定有效时点查询，未带时区的 ISO 时间按 UTC 解释 |
-| `uv run lepus-memory update ID "当前做法" --version 1` | 在指定版本基础上记录状态变化，保留旧状态的有效区间 |
-| `uv run lepus-memory correct ID "修正内容" --version 2` | 纠正先前错误，旧版本只在历史模式可见 |
-| `uv run lepus-memory archive ID --version 3` | 归档，使用 `restore` 恢复。恢复后仍遵守有效期 |
-| `uv run lepus-memory forget ID --version 3 --yes` | 删除该 ID 的全部结构化版本、来源、关系和索引。会话原文、手写资料及备份仍保留 |
-
-命令中的 `ID` 和版本号需换成实际值。全局记忆的修改也需要 `--global`。添加时可以用 `--from`、`--until` 指定有效区间，用 `--occurred` 记录事件发生时间。`list --since 日期 --before 日期` 按事件发生时间筛选。跨版本的 `--history` 搜索仅使用词法检索，避免串联互不同时有效的事件。
-
-记忆的实现与演进见[记忆系统架构](docs/memory-architecture.md)。下一阶段的 [Skills 模块开发方案](docs/skills-plan.md) 列出了从纯文本技能到自主维护的开发顺序和验收标准，目前处于设计阶段。
-
-## 上下文预算
-
-按所选模型设置 `LEPUS_CONTEXT_TOKENS`（默认 32768），以及 `LEPUS_OUTPUT_TOKENS`（默认 2048）。每次模型请求都预留输出空间，并把输出上限通过 `max_completion_tokens` 发给服务。使用要求旧参数名的服务时，设置 `LEPUS_OUTPUT_PARAMETER=max_tokens`。
-
-Lepus 按 UTF-8 字节数及消息封装开销保守估算输入，实际 token 数由模型分词器决定。窗口优先容纳系统提示、工具定义、本轮用户输入和对应的工具消息，再从近到远放入完整的历史轮次。若最近一轮无法放入，Lepus 会先缩短其中的工具结果，尽量保留上次问答和调用 ID。仍然放不下时才省略该轮。
-
-本轮工具结果过长时也会缩短发给模型的副本，并标注截断。SQLite 保存成功轮次中工具返回的全文。连本轮必要输入都放不下时，Lepus 会在发出请求前报错。
-
-## 工具权限和运行事件
-
-```bash
-uv run lepus --trace --session repo "请阅读 README.md，告诉我如何运行测试，并引用行号。"
-uv run lepus --tool-permission memory=deny "我有哪些工作习惯？"
-```
-
-`echo` 和 `read_file` 默认允许。`read_file` 接受相对路径和从 1 开始的起止行号，默认 80 行，最多 200 行。文件须为工作目录内不超过 2 MiB 的 UTF-8 文本，每次摘录最多 12000 字符加截断提示。工具会拒绝目录外的符号链接、Git 内部数据、`.env` 凭据文件和 Lepus 的私有会话数据。
-
-`memory` 维护两份共享 Markdown 笔记，多个条目用单独一行 `§` 分隔。`memory_write` 负责项目记忆的增改和遗忘，两者默认询问。`memory_search` 负责按关键词、ID 或时点查找记忆。交互式终端会显示待审批的工具名和参数。拒绝或无法交互时，模型会收到与调用 ID 配对的拒绝结果。通过 `--tool-permission 工具名=allow|ask|deny` 可重复配置工具权限。关闭记忆功能的开关优先于工具授权。程序调用方可传入 `MemoryPolicy`、`ToolPolicy` 和异步确认回调。
-
-`--trace` 将事件输出到标准错误，最终回答写到标准输出。其他界面可通过 `run_agent(on_event=...)` 接收同一批结构化事件。`state.db` 的 `run_events` 表按顺序记录会话 ID、轮次 ID、模型步数、工具名、调用 ID 和执行状态。模型超时后，先前的 `tool.succeeded` 仍可查询。进程突然退出时，只有 `tool.started` 的调用结果未知，重试前应核对实际状态。
-
-```sql
-SELECT turn_id, step, kind, tool_name, tool_call_id
-FROM run_events WHERE session_id = 'repo' ORDER BY id;
-```
-
-## 代码入口
-
-- `src/lepus_agent/lepus_cli/main.py` 处理行式对话、斜杠命令和单次问答。
-- `src/lepus_agent/lepus_tui/` 使用 Textual 实现全屏对话、快捷键、工具审批和会话选择。
-- `src/lepus_agent/terminal.py` 为两个界面提供会话切换、历史读取、事件展示和工具详情。`src/lepus_agent/cli.py` 保留 `lepus` 命令入口和调用 Agent 的 `ask()`。
-- `src/lepus_agent/core/agent.py` 的 `run_agent()` 负责打开会话、准备提示和工具，并将本轮消息和完成事件放在同一事务中提交。监听器在提交成功后收到完成事件。
-- `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。
-- `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
-- `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
-- `src/lepus_agent/provider/base.py` 定义 `ModelProvider.complete(messages, *, tools=())` 和消息类型。它返回一条 `AssistantMessage`，包含文本和模型请求的工具调用。
-- `src/lepus_agent/provider/openai.py` 负责 OpenAI 协议转换和 SDK 客户端的生命周期。更换兼容服务只需调整配置。
-
-## 工具如何执行
-
-1. `tools/builtins.py` 的 `build_tools()` 组装内置工具，绑定资料目录和工作目录。`tools/registry.py` 建立名称索引，并从同一批工具生成发给模型的定义。重复名称会在首次模型请求前报错。
-2. 模型返回工具调用时，循环保留原始助手消息，把整批调用交给 `tools/executor.py`。同一批出现空白或重复调用 ID 时，整批会在执行前被拒绝。通过检查后，执行器按名称找到处理函数，解析参数并检查权限，然后依次执行获准的调用。同步函数直接调用，异步函数会被 `await`。
-3. 每个调用生成一个带原始调用 ID 的 `ToolResult`。未知工具、参数错误或处理函数异常都会得到对应的错误结果，同批的后续工具仍可执行。循环将整批结果加入消息历史，再请求模型。
-
-新增内置工具时，可参照 `src/lepus_agent/tools/echo.py`，在同一模块定义参数 schema 和返回字符串的处理函数，用 `Tool` 绑定两者，再将它加入 `BUILTIN_TOOLS`。
-
-## 离线测试
+在仓库根目录运行离线测试，无需真实 API Key。
 
 ```bash
 uv run python -m unittest discover -s tests -v
-uv run lepus-memory evaluate --k 3
-uv run lepus-memory evaluate --k 3 --json
 ```
 
-评测在 SQLite 内存库中建立 15 个虚构问题的样例，不读取个人记忆和会话。结果包含证据召回率、首条命中率、无关占比、多跳完整率、时序正确率、空查误中数、耗时和引用字节数。`life` 启用生命周期排序，`ppr` 启用图扩散，`auto` 增加自动召回的通用词过滤。
+---
 
-如需实测模型，运行 `uv run lepus-memory evaluate --live`。通过隔离检查后，程序会向配置的模型服务发送 4 次请求，用两个虚构问题对比纯 BM25 和 BM25 加图扩散、生命周期排序，可能产生费用。结果仅用于小样本回归。
+Lepus 取名自天兔座。沿着星点之间的留白，可以看见兔耳和字母 L。[查看标识与素材](assets/README.md)

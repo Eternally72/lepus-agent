@@ -5,8 +5,10 @@ import re
 from dataclasses import dataclass, replace
 from itertools import groupby
 
+from lepus_agent.shared.lexical import normalize
+from lepus_agent.storage.transaction import new_transaction, write_transaction
+
 from .evidence import independent
-from .lexical import normalize
 from .policy import MemoryPolicy
 from .store import (
     COLUMNS,
@@ -15,7 +17,6 @@ from .store import (
     Memory,
     View,
     classify,
-    write_transaction,
 )
 
 
@@ -140,8 +141,7 @@ def profiles(store: AtomicStore, user_text: str = "") -> list[Profile]:
     if store.db.in_transaction:
         claims = _claims(store)
     else:
-        with store.db:
-            store.db.execute("BEGIN")
+        with new_transaction(store.db, write=False):
             claims = _claims(store)
     handwritten = {
         normalize(m[1])

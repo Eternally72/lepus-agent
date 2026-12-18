@@ -7,8 +7,8 @@ import sqlite3
 import sys
 from dataclasses import asdict
 from pathlib import Path
-from uuid import uuid4
 
+from lepus_agent.application.runtime import open_local_memory
 from lepus_agent.config import Settings, environment, profile_home
 from lepus_agent.memory.candidates import decide, pending
 from lepus_agent.memory.display import (
@@ -19,7 +19,6 @@ from lepus_agent.memory.display import (
 )
 from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.evaluation import Evaluation, evaluate
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import (
@@ -30,11 +29,11 @@ from lepus_agent.memory.profiles import (
 )
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
-from lepus_agent.memory.summary import load_digest
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.memory.transfer import export_file, import_file
 from lepus_agent.provider.base import ProviderError
 from lepus_agent.provider.openai import openai_provider
+from lepus_agent.sessions.summary import read_digest
 
 
 def parser() -> argparse.ArgumentParser:
@@ -180,11 +179,6 @@ def _content_options(cmd: argparse.ArgumentParser) -> None:
 
 def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) -> str:
     cmd = args.command
-    if cmd == "summary":
-        return (
-            load_digest(store.db, store.workspace, args.session).render()
-            or "该会话尚无压缩摘要"
-        )
     if policy.read == "off" and cmd != "add":
         raise ValueError("已关闭长期记忆读取")
     if cmd == "export":
@@ -304,7 +298,8 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
     if cmd == "forget":
         store.forget(args.id, args.version, allow_global=args.shared)
         return (
-            "已删除该 ID 的所有结构化版本、索引和关系。会话历史、手写文件与备份仍保留。"
+            "已删除该 ID 的所有结构化版本、索引和关系。关联的技能提案失效，派生技能暂停。"
+            "会话历史、手写文件与备份仍保留。"
         )
     if cmd in ("archive", "restore"):
         store.archive(
@@ -348,9 +343,12 @@ def main() -> int:
                 else report.describe()
             )
             return 0 if report.isolated else 1
+        if args.command == "summary":
+            digest = read_digest(profile_home(), Path.cwd(), args.session)
+            print(digest.render() or "该会话尚无压缩摘要")
+            return 0
         policy = MemoryPolicy.from_values(environment())
-        with open_session(profile_home(), "__local_memory__") as session:
-            store = AtomicStore(session.db, Path.cwd(), f"local-{uuid4().hex}")
+        with open_local_memory(profile_home()) as store:
             print(execute(store, args, policy))
     except (ValueError, OSError, sqlite3.Error, ProviderError) as exc:
         print(f"Lepus · {exc}", file=sys.stderr)

@@ -8,12 +8,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
+from rich.cells import cell_len
+
+from lepus_agent.application.runtime import open_session
+from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import main
 from lepus_agent.lepus_tui.app import LepusApp
 from lepus_agent.lepus_tui.dialogs import Approval, MemoryPanel, Sessions, ToolDetails
-from lepus_agent.memory.history import list_sessions, open_session, read_history
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.sessions.history import list_sessions, read_history
 from lepus_agent.terminal import Conversation
 from lepus_agent.tools import ToolCall
 
@@ -39,6 +43,43 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         connect = self.enterContext(patch("lepus_agent.cli.openai_provider"))
         self.complete = AsyncMock()
         connect.return_value.__aenter__.return_value.complete = self.complete
+
+    def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
+        for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):
+            stdin = io.StringIO("/exit\n")
+            with (
+                self.subTest(interactive=interactive, term=term),
+                patch.dict(os.environ, TERM=term, COLUMNS="80", LINES="24"),
+                patch("sys.argv", ["lepus"]),
+                patch("sys.stdin", stdin),
+                patch.object(stdin, "isatty", return_value=interactive),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+                patch.object(out, "isatty", return_value=True),
+                patch.object(err, "isatty", return_value=True),
+            ):
+                self.assertEqual(main(), 0)
+                self.assertNotIn("PERSONAL AI AGENT", out.getvalue())
+                self.assertEqual("PERSONAL AI AGENT" in err.getvalue(), interactive)
+                self.assertEqual("█" in err.getvalue(), interactive and term == "xterm")
+
+    def test_terminal_logo_fits_long_project_names_and_small_windows(self):
+        for width, height in ((80, 24), (40, 8), (32, 8), (7, 1), (0, 0)):
+            logo = terminal_logo(width, height, caption="[demo] 天兔座" * 12)
+            lines = logo.plain.splitlines()
+            self.assertLessEqual(len(lines), height)
+            self.assertTrue(all(cell_len(line) <= width for line in lines))
+        self.assertTrue(terminal_logo(80, 24, ascii_only=True).plain.isascii())
+
+    async def test_empty_session_resizes_the_welcome_mark(self):
+        app = LepusApp(Conversation("empty", {}))
+        async with app.run_test(size=(88, 24)) as pilot:
+            welcome = app.query_one("#welcome")
+            for width, height, rows in ((88, 24, 12), (50, 19, 8), (34, 16, 2)):
+                await pilot.resize_terminal(width, height)
+                await pilot.pause()
+                self.assertEqual(len(welcome.content.plain.splitlines()), rows)
+                self.assertIn(Path.cwd().name, welcome.content.plain)
 
     def test_scripted_cli_switches_sessions_and_resumes_history(self):
         self.complete.side_effect = [
@@ -109,6 +150,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.chat.history[0], ("user", "a\nb"))
             self.assertIs(app.focused, app.editor)
             self.assertEqual(len(app.query(".assistant")), 1)
+            self.assertFalse(app.query("#welcome"))
 
     async def test_tui_review_can_approve_reject_and_open_topics(self):
         entries = [
@@ -232,6 +274,88 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("b", "enter")
             await pilot.pause()
             self.assertEqual(app.chat.history, [("user", "b"), ("assistant", "ok")])
+
+    async def test_next_turn_and_offline_reviews_honor_tightened_dotenv_policy(self):
+        env = Path(".env")
+        env.write_text("LEPUS_MEMORY_WRITE=review\nLEPUS_SKILL_LEARNING=review\n")
+        chat = Conversation("live", {})
+        self.complete.side_effect = [
+            AssistantMessage("收到"),
+            AssistantMessage('{"candidates":[]}'),
+            AssistantMessage("继续"),
+        ]
+        await chat.send("项目采用 uv", AsyncMock(), lambda event: None)
+        self.assertEqual(self.complete.await_count, 2)
+        env.write_text(
+            "LEPUS_MEMORY_READ=off\nLEPUS_MEMORY_WRITE=off\nLEPUS_SKILL_LEARNING=off\nLEPUS_SKILL_ACTIVATION=off\n"
+        )
+        with self.assertRaisesRegex(ValueError, "已关闭"):
+            chat.candidates()
+        self.assertEqual(chat.skill_mode, "off")
+        await chat.send("项目采用 Python", AsyncMock(), lambda event: None)
+        self.assertEqual(self.complete.await_count, 3)
+        self.assertEqual(chat.settings.skills.learning, "off")
+        self.assertIn("off/off", chat.memory_status)
+        self.assertEqual(len(chat.history), 4)
+
+    async def test_invalid_live_config_cannot_fall_back_or_redirect_the_profile(self):
+        chat = Conversation("live", {}, {"LEPUS_MEMORY_WRITE": "off"}, "explicit")
+        os.environ["LEPUS_MEMORY_WRITE"] = "review"
+        os.environ["LEPUS_SKILL_ACTIVATION"] = "auto"
+        os.environ["LEPUS_API_KEY"] = ""
+        with self.assertRaisesRegex(ValueError, "LEPUS_API_KEY"):
+            await chat.send("a", AsyncMock(), lambda event: None)
+        os.environ["LEPUS_API_KEY"] = "restored"
+        os.environ["LEPUS_HOME"] = "other"
+        with self.assertRaisesRegex(ValueError, "资料目录"):
+            await chat.send("b", AsyncMock(), lambda event: None)
+        self.assertEqual(chat.home, self.home)
+        self.complete.assert_not_awaited()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        os.environ["LEPUS_MODEL"] = "updated"
+        self.complete.return_value = AssistantMessage("ok")
+        await chat.send("c", AsyncMock(), lambda event: None)
+        self.assertEqual(chat.model, "updated")
+        self.assertEqual(chat.settings.memory.write, "off")
+        self.assertEqual(chat.skill_mode, "explicit")
+        self.complete.assert_awaited_once()
+
+    async def test_escape_after_commit_only_stops_learning(self):
+        waiting = asyncio.Event()
+
+        async def respond(messages, *, tools):
+            if tools:
+                return AssistantMessage("核对完成")
+            waiting.set()
+            await asyncio.Event().wait()
+
+        self.complete.side_effect = respond
+        chat = Conversation("committed", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        app = LepusApp(chat)
+        async with app.run_test() as pilot:
+            await pilot.press("a", "enter")
+            await asyncio.wait_for(waiting.wait(), 2)
+            await pilot.pause()
+            self.assertEqual(len(app.query(".assistant")), 1)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(len(app.query(".assistant")), 1)
+            self.assertIn("学习已中止", str(app.query_one(".notice").content))
+            self.assertEqual(chat.history, [("user", "a"), ("assistant", "核对完成")])
+            self.assertEqual(len(read_history(self.home, "committed")), 2)
+            self.complete.side_effect = [
+                AssistantMessage("继续"),
+                AssistantMessage('{"candidates":[]}'),
+            ]
+            await pilot.press("b", "enter")
+            await pilot.pause()
+            self.assertEqual(len(app.query(".assistant")), 2)
+            self.assertEqual(
+                self.complete.await_args_list[-2]
+                .args[0]
+                .count(AssistantMessage("核对完成")),
+                1,
+            )
 
     async def test_missing_config_and_model_errors_keep_the_draft(self):
         os.environ["LEPUS_API_KEY"] = ""

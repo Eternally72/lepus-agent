@@ -3,8 +3,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.graph import pagerank
-from lepus_agent.memory.history import open_session
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import AtomicStore
 

@@ -1,3 +1,4 @@
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from lepus_agent.workspace import open_workspace_file
@@ -13,6 +14,29 @@ def read_file_tool(workspace: Path, home: Path) -> Tool:
     root = workspace.resolve()
     profile = home.resolve()
 
+    def load(path: str) -> tuple[Path, bytes]:
+        try:
+            with open_workspace_file(root, profile, path) as (relative, source):
+                return relative, source.read(MAX_FILE_BYTES + 1)
+        except OSError as exc:
+            raise ValueError("文件不存在或无法读取") from exc
+
+    return _reader(load)
+
+
+def fixture_reader(files: Mapping[str, str], reads: set[str]) -> Tool:
+    """Expose the read_file contract with no filesystem access or fallback."""
+
+    def load(path: str) -> tuple[Path, bytes]:
+        if not isinstance(path, str) or path not in files:
+            raise ValueError("评测样例未提供该文件")
+        reads.add(path)
+        return Path(path), files[path].encode()
+
+    return _reader(load)
+
+
+def _reader(load: Callable[[str], tuple[Path, bytes]]) -> Tool:
     def read_file(path: str, start_line: int = 1, end_line: int | None = None) -> str:
         if type(start_line) is not int or start_line < 1:
             raise ValueError("start_line 必须是从 1 开始的整数")
@@ -23,11 +47,7 @@ def read_file_tool(workspace: Path, home: Path) -> Tool:
             or not start_line <= end_line < start_line + MAX_LINES
         ):
             raise ValueError("行范围无效，每次最多读取 200 行")
-        try:
-            with open_workspace_file(root, profile, path) as (relative, source):
-                data = source.read(MAX_FILE_BYTES + 1)
-        except OSError as exc:
-            raise ValueError("文件不存在或无法读取") from exc
+        relative, data = load(path)
         if len(data) > MAX_FILE_BYTES or b"\0" in data:
             raise ValueError("需要 2 MiB 以内的 UTF-8 文本文件")
         lines = data.decode("utf-8-sig").splitlines()

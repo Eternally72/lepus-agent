@@ -16,7 +16,7 @@ Screen {
 }
 #brand {
     width: auto;
-    color: $lepus-iris;
+    color: #ffffff;
     text-style: bold;
     padding-right: 2;
 }
@@ -34,6 +34,11 @@ Screen {
     color: $lepus-mint;
     padding-left: 1;
 }
+#review-count {
+    width: auto;
+    color: $lepus-iris;
+    text-wrap: nowrap;
+}
 #messages {
     height: 1fr;
     padding: 0 2;
@@ -42,7 +47,7 @@ Screen {
 #welcome {
     height: 1fr;
     content-align: center middle;
-    color: $lepus-iris;
+    color: #ffffff;
 }
 .user {
     margin-top: 1;
@@ -113,6 +118,13 @@ ModalScreen {
     background: $lepus-panel;
     border: none;
     scrollbar-size: 1 1;
+}
+#skill-search, #skill-search:focus {
+    height: 1;
+    padding: 0 1;
+    border: none;
+    background: $lepus-base;
+    color: $lepus-mint;
 }
 .panel OptionList > .option-list--option { padding: 0 1; }
 .panel OptionList:focus > .option-list--option-highlighted {

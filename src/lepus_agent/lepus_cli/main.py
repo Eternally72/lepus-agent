@@ -8,10 +8,15 @@ from uuid import uuid4
 
 from rich.console import Console
 
+from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import ask
 from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
+from lepus_agent.lepus_cli import skills
 from lepus_agent.memory.profiles import describe_profiles
+from lepus_agent.skills import learn_commands
+from lepus_agent.skills.commands import parse_slash
+from lepus_agent.skills.releases import ReleasePreview
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -39,6 +44,30 @@ HELP = """ /new [名称]      开始新会话
  /approve ID     批准候选
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
+ /learn          创建技能草稿、编辑规则和审核补丁
+ /learn inbox    查看本项目待审记忆和技能提案的来源
+ /learn edit [--model] 目标 修改要求    仅生成指定规则的补丁
+ /learn publish draft/编号 或 patch/编号    确认并发布停用版本
+ /skills         查看已启用技能，输入 $名称 任务 点名使用
+ /skills list [关键词]  搜索全部已登记技能，含未启用项
+ /skill 名称 [--version 版本号]   查看快照和来源
+ /skill history 名称    查看版本历史
+ /skill diff 名称 旧版 [新版]    比较快照
+ /skill rollback 范围/名称 旧版 --version 当前版本    恢复为停用的新版本
+ /skill update 范围/名称 --version 当前版本 [--ref 上游版本]   检查并暂存更新
+ /skill pending 范围/名称    查看待发布差异
+ /skill apply 范围/名称 更新编号 --version 当前版本   发布为停用的新版本
+ /skill discard 范围/名称 更新编号   取消更新
+ /skills scan    登记托管目录的手动改动
+ /skills check [--limit 数量] [--after 起点]   检查重复、引用和依赖
+ /skills merge-preview 保留技能 参考技能    对照两项技能的规则
+ /skills pin|unpin|archive|restore 范围/名称 版本号    固定、归档或恢复
+ /skills importance 范围/名称 版本号 0～1|clear    标注重要性
+ /skills archived    查看已归档技能
+ /skills audit [编号]    维护历史、证据与撤销方式
+ /skills preview 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
+ /skills install 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
+ /skills enable|disable 范围/名称 版本号   启停指定版本，全局技能影响所有项目
  /help           显示命令
  /exit           退出"""
 
@@ -46,8 +75,13 @@ HELP = """ /new [名称]      开始新会话
 async def _confirm(call: ToolCall) -> bool:
     if not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
+    question = (
+        "允许读取或下载技能以供预览？"
+        if call.name == "skill_install"
+        else f"允许执行 {call.name}？"
+    )
     print(
-        f"允许执行 {call.name}？\n{tool_arguments(call)}\n仅本次允许 [y/N] ",
+        f"{question}\n{tool_arguments(call)}\n仅本次允许 [y/N] ",
         file=sys.stderr,
         end="",
         flush=True,
@@ -65,13 +99,70 @@ def _progress(event: RunEvent) -> None:
             f"  · {describe_event(event)}，使用 /review 或 uv run lepus-memory candidates 查看",
             file=sys.stderr,
         )
-    elif event.tool_call_id or event.kind.startswith("memory."):
+    elif (
+        event.tool_call_id
+        or event.kind.startswith("memory.")
+        or event.kind in {"skill.observing", "skill.observation_failed", "skill.paused"}
+    ):
         print(f"  · {describe_event(event)}", file=sys.stderr, flush=True)
 
 
+async def _review_release(proposal: ReleasePreview) -> bool:
+    print(proposal.details)
+    answer = input(f"发布 {proposal.target} v{proposal.version}（未启用）？[y/N] ")
+    return answer.strip().casefold() in {"y", "yes", "是"}
+
+
+def _learn(chat: Conversation, line: str, *, interactive: bool = False) -> None:
+    args = learn_commands.parse_learn(line)
+    if (
+        interactive
+        and not sys.stdin.isatty()
+        and args.operation not in learn_commands.READ_ONLY
+    ):
+        raise ValueError("请在交互终端输入，或通过 lepus '/learn ...' 单次执行")
+
+    def progress(message: str) -> None:
+        print(message, file=sys.stderr, flush=True)
+
+    print(
+        asyncio.run(
+            chat.learn(
+                args,
+                review=_review_release if interactive else None,
+                progress=progress if sys.stderr.isatty() else None,
+            )
+        )
+    )
+
+
+def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None:
+    if line.strip() != "/skills":
+        skills.run(
+            parse_slash(line),
+            chat.home,
+            interactive=interactive,
+            overrides=chat.overrides,
+            memory_options=chat.memory_options,
+        )
+        return
+    mode = chat.skill_mode
+    print(f"技能模式 · {mode}")
+    entries = chat.skill_entries(_confirm)
+    for entry in entries:
+        print(entry.label)
+    if not entries:
+        print("暂无已启用的技能")
+    elif mode == "off":
+        print("本次已关闭技能，$名称 会作为普通文本发送")
+    else:
+        print("输入 $范围/名称 任务 即可使用")
+    print("/skills list 查看全部 · /skill 名称 查看原文 · /help 查看管理命令")
+
+
 def _command(chat: Conversation, line: str) -> None:
-    command, _, name = line.partition(" ")
-    name = name.strip()
+    command, *rest = line.split(maxsplit=1)
+    name = rest[0] if rest else ""
     if command == "/sessions":
         sessions = chat.sessions()
         for session in sessions:
@@ -96,6 +187,10 @@ def _command(chat: Conversation, line: str) -> None:
             print("本会话暂无已完成的对话")
     elif command == "/tools":
         print(chat.tool_details())
+    elif command == "/learn":
+        _learn(chat, line, interactive=True)
+    elif command in {"/skill", "/skills"}:
+        _skills(chat, line, interactive=True)
     elif command == "/summary":
         print(chat.summary())
     elif command == "/topics":
@@ -125,6 +220,21 @@ def _command(chat: Conversation, line: str) -> None:
         raise ValueError("未知命令，输入 /help 查看可用命令")
 
 
+class _Answer:
+    def __init__(self, console: Console | None = None):
+        self.console = console
+        self.delivered = False
+
+    def __call__(self, answer: str) -> None:
+        if self.console is not None:
+            self.console.print("Lepus", style="bold #7fd9cd")
+            self.console.print(render_answer(answer))
+            self.console.print()
+        else:
+            print(answer, flush=True)
+        self.delivered = True
+
+
 def _interactive(chat: Conversation, trace: bool) -> int:
     tty = sys.stdin.isatty()
     if tty:
@@ -134,36 +244,51 @@ def _interactive(chat: Conversation, trace: bool) -> int:
 
             readline.set_auto_history(True)
     console = Console(highlight=False)
-    print(f"Lepus  ·  {chat.model}  ·  /help 查看命令", file=sys.stderr)
+    prefix = "Lepus  ·  "
+    if tty and console.is_terminal and sys.stderr.isatty():
+        banner = Console(stderr=True, highlight=False)
+        if banner.width >= 40 and banner.height >= 14:
+            ascii_only = banner.is_dumb_terminal or banner.encoding != "utf-8"
+            banner.print(terminal_logo(banner.width, 8, ascii_only=ascii_only))
+            prefix = ""
+    print(f"{prefix}{chat.model}  ·  /help 查看命令", file=sys.stderr)
     print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     if chat.configuration_error:
         print(chat.configuration_error, file=sys.stderr)
     else:
         print(chat.memory_status, file=sys.stderr)
     while True:
+        if tty:
+            chat.maintenance.schedule()
         try:
             line = input("你 › " if tty else "").strip()
         except EOFError, KeyboardInterrupt:
             return 0
+        finally:
+            chat.maintenance.cancel()
         if not line:
             continue
         if line in {"/exit", "/quit"}:
             return 0
+        output = _Answer(console if tty and console.is_terminal else None)
         try:
             if line.startswith("/"):
                 _command(chat, line)
                 continue
-            answer = asyncio.run(
-                chat.send(line, _confirm, _trace if trace else _progress)
+            asyncio.run(
+                chat.send(
+                    line,
+                    _confirm,
+                    _trace if trace else _progress,
+                    skills.review_install,
+                    on_answer=output,
+                )
             )
-            if tty and console.is_terminal:
-                console.print("Lepus", style="bold #7fd9cd")
-                console.print(render_answer(answer))
-                console.print()
-            else:
-                print(answer, flush=True)
-        except KeyboardInterrupt:
-            print("\n本轮已取消", file=sys.stderr)
+        except KeyboardInterrupt, asyncio.CancelledError:
+            print(
+                "\n回答已保存，学习已中止" if output.delivered else "\n本轮已取消",
+                file=sys.stderr,
+            )
         except TURN_ERRORS as exc:
             print(f"Lepus · {exc}", file=sys.stderr)
 
@@ -176,21 +301,36 @@ def main() -> int:
     if args.prompt is not None and not args.prompt.strip():
         parser.error("请输入非空问题")
     logging.basicConfig(format="%(name)s: %(message)s")
+    output = _Answer()
     try:
         overrides = dict(args.tool_permission)
-        if args.prompt is None:
-            return _interactive(
-                Conversation(args.session, overrides, memory_options(args)), args.trace
+        if args.prompt is None or args.prompt.split(maxsplit=1)[0] in {
+            "/skill",
+            "/skills",
+            "/learn",
+        }:
+            chat = Conversation(
+                args.session, overrides, memory_options(args), args.skills
             )
-        settings = Settings.load(memory_options=memory_options(args))
+            if args.prompt is None:
+                return _interactive(chat, args.trace)
+            if args.prompt.split(maxsplit=1)[0] == "/learn":
+                _learn(chat, args.prompt)
+            else:
+                _skills(chat, args.prompt)
+            return 0
+        settings = Settings.load(
+            memory_options=memory_options(args), skill_activation=args.skills
+        )
         session_id = uuid4().hex if args.session is None else args.session
         print(f"会话 ID：{session_id}", file=sys.stderr)
-        answer = asyncio.run(
+        asyncio.run(
             ask(
                 args.prompt,
                 settings,
                 session_id=session_id,
-                policy=ToolPolicy(overrides, _confirm),
+                on_answer=output,
+                policy=ToolPolicy(overrides, _confirm, skills.review_install),
                 on_event=_trace
                 if args.trace
                 else (_progress if settings.memory.write == "review" else None),
@@ -199,7 +339,9 @@ def main() -> int:
     except TURN_ERRORS as exc:
         logging.getLogger("lepus").error("%s", exc)
         return 1
-    except KeyboardInterrupt:
+    except KeyboardInterrupt, asyncio.CancelledError:
+        if output.delivered:
+            print("回答已保存，学习已中止", file=sys.stderr)
+            return 0
         return 130
-    print(answer)
     return 0

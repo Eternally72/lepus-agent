@@ -1,12 +1,14 @@
+import asyncio
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
 
+from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory.history import REPLAY_TURNS, open_session
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.sessions.history import REPLAY_TURNS
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult
 
 
@@ -122,6 +124,58 @@ class AgentMemoryTests(unittest.IsolatedAsyncioTestCase):
             open_session(self.home, "a"),
         ):
             self.fail("overlapping turns")
+
+    async def test_parallel_namesakes_only_lock_their_own_resolved_project(self):
+        other = self.workspace / "other"
+        other.mkdir()
+        alias = self.workspace / "alias"
+        alias.symlink_to(self.workspace, target_is_directory=True)
+        waiting, resume = asyncio.Event(), asyncio.Event()
+
+        async def reply(messages, *, tools):
+            waiting.set()
+            await resume.wait()
+            return AssistantMessage("甲答")
+
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(
+                run_agent(
+                    "甲问",
+                    Mock(complete=reply),
+                    home=self.home,
+                    workspace=self.workspace,
+                    session_id="daily",
+                )
+            )
+            try:
+                await asyncio.wait_for(waiting.wait(), 2)
+                with (
+                    self.assertRaisesRegex(ValueError, "会话正在运行"),
+                    open_session(self.home, "daily", alias),
+                ):
+                    self.fail("duplicate writer")
+                provider = Mock(
+                    complete=AsyncMock(return_value=AssistantMessage("乙答"))
+                )
+                await run_agent(
+                    "乙问",
+                    provider,
+                    home=self.home,
+                    workspace=other,
+                    session_id="daily",
+                )
+                self.assertEqual(
+                    provider.complete.await_args.args[0][1:],
+                    [TextMessage("user", "乙问")],
+                )
+            finally:
+                resume.set()
+        self.assertEqual(task.result(), "甲答")
+        for workspace, name in ((self.workspace, "甲"), (other, "乙")):
+            with open_session(self.home, "daily", workspace) as session:
+                self.assertEqual(
+                    [m.content for m in session.load()], [name + "问", name + "答"]
+                )
 
     def test_replay_window_keeps_complete_turns(self):
         with open_session(self.home, "test") as history:

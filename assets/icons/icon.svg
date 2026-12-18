@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Lepus">
+  <title>Lepus</title>
+  <rect width="256" height="256" rx="52" fill="#000"/>
+  <g transform="translate(19.76 30.42) scale(0.82)">
+    <g id="silhouette" fill="#fff">
+      <path d="M36 218C30 104 100 6 175 11C160 75 78 60 36 218Z"/>
+      <path d="M84 142C115 61 192 39 242 68C195 110 160 76 84 142Z"/>
+      <path d="M35 217C93 163 171 228 236 162C190 264 102 213 35 217Z"/>
+    </g>
+    <g id="constellation" fill="#fff">
+      <path transform="translate(143 148) scale(1.85)" d="M0-20C2-6 6-2 20 0C6 2 2 6 0 20C-2 6-6 2-20 0C-6-2-2-6 0-20Z"/>
+      <circle cx="220" cy="120" r="15"/>
+      <circle cx="37" cy="217" r="18"/>
+    </g>
+  </g>
+</svg>

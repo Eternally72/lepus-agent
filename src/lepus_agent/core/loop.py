@@ -2,11 +2,18 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget, TurnContext
+from lepus_agent.core.context import (
+    DEFAULT_BUDGET,
+    ContextBudget,
+    ContextBudgetExceeded,
+    TurnContext,
+)
 from lepus_agent.core.prompt import DEFAULT_IDENTITY
 from lepus_agent.events import NO_EVENTS, RunEvents
 from lepus_agent.provider.base import Message, ModelProvider, ProviderError, TextMessage
+from lepus_agent.skills.engine import ActiveSkill, SkillChoices, SkillRevoked
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
+from lepus_agent.tools.skills import skill_view_tool
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +28,7 @@ class TurnResult:
 
     answer: str
     messages: tuple[Message, ...]
+    replayed_turns: int = 0
 
 
 async def run_turn(
@@ -36,40 +44,122 @@ async def run_turn(
     policy: ToolPolicy | None = None,
     references: Callable[[], Sequence[str]] | None = None,
     summary: Callable[[int], str] | None = None,
+    skill: ActiveSkill | SkillChoices | None = None,
 ) -> TurnResult:
     """Run one turn without changing the supplied history."""
     if max_steps < 1:
         raise ValueError("max_steps 必须大于零")
 
+    def make_context(
+        registry: ToolRegistry, active: ActiveSkill | None = None
+    ) -> TurnContext:
+        return TurnContext(
+            TextMessage("system", system_prompt),
+            history,
+            registry.definitions,
+            budget,
+            references,
+            summary,
+            skill=active,
+        )
+
+    messages: list[Message] = [TextMessage("user", prompt)]
     registry = ToolRegistry(tools)
+    context = make_context(registry)
+    active = skill if isinstance(skill, ActiveSkill) else None
+    choices = skill if isinstance(skill, SkillChoices) else None
+    selector = None
+    loaded = False
+    if active:
+        active.emit(events, "skill.selected", 1)
+        if active.reason == "explicit" or context.fits_skill(active, messages):
+            context = make_context(registry, active)
+        else:
+            logger.info("上下文预算不足，跳过自动匹配的技能")
+            active.emit(events, "skill.skipped", 1, detail="budget")
+            active = None
+    elif choices:
+        if max_steps >= 3:
+            selector = skill_view_tool(choices, context, messages)
+        if not selector:
+            choices.skipped(events, "step_limit" if max_steps < 3 else "budget")
+        elif policy and not policy.can_request(selector):
+            choices.skipped(events, "permission_denied")
+            selector = None
+        else:
+            registry = ToolRegistry([*tools, selector])
+            context = make_context(registry)
     if policy is not None:
         policy.validate(registry)
-    context = TurnContext(
-        TextMessage("system", system_prompt),
-        history,
-        registry.definitions,
-        budget,
-        references,
-        summary,
-    )
-    messages: list[Message] = [TextMessage("user", prompt)]
+
+    replayed = 0
     for step in range(1, max_steps + 1):
+        check_active = active.check_active if active else None
         logger.debug("请求模型，第 %d/%d 步", step, max_steps)
-        outbound = context.prepare(messages)
+        try:
+            outbound = context.prepare(messages)
+            if active and not loaded:
+                active.check_active()
+        except (ContextBudgetExceeded, SkillRevoked) as exc:
+            if active and not loaded:
+                reason = "revoked" if isinstance(exc, SkillRevoked) else "budget"
+                active.emit(events, "skill.skipped", step, detail=reason)
+            raise
+        if active and not loaded:
+            active.emit(events, "skill.loaded", step)
+            loaded = True
         events.emit("model.started", step=step)
+        if check_active:
+            check_active()
+        # Each request replays a suffix of complete turns. A later tool result
+        # can reduce it, so keep the union of what the model actually saw.
+        replayed = max(
+            replayed,
+            sum(
+                isinstance(m, TextMessage) and m.role == "user"
+                for m in outbound[1 : -len(messages)]
+            ),
+        )
         reply = await provider.complete(outbound, tools=context.tools)
+        if check_active:
+            check_active()
         messages.append(reply)
+        if (
+            selector
+            and choices
+            and not any(
+                call.name == selector.definition.name for call in reply.tool_calls
+            )
+        ):
+            choices.skipped(events, "not_selected")
+            choices = None
         if not reply.tool_calls:
             if not reply.content:
                 raise ProviderError("模型回复缺少文本或工具调用")
-            return TurnResult(reply.content, tuple(messages))
+            return TurnResult(reply.content, tuple(messages), replayed)
         if step == max_steps:
             break
         messages.extend(
             await execute_calls(
-                reply.tool_calls, registry, policy=policy, events=events, step=step
+                reply.tool_calls,
+                registry,
+                policy=policy,
+                events=events,
+                step=step,
+                check_active=check_active,
             )
         )
+        if selector:
+            # A selection is only available on the first request, even if ignored.
+            selector = None
+            if choices:
+                active = choices.selected
+                if active:
+                    active.emit(events, "skill.selected", step)
+                else:
+                    choices.skipped(events)
+            registry = ToolRegistry(tools)
+            context = make_context(registry, active)
 
     raise StepLimitExceeded(f"达到模型请求上限（{max_steps} 次），模型仍请求调用工具")
 

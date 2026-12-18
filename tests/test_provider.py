@@ -4,7 +4,14 @@ from unittest.mock import AsyncMock, Mock
 from openai import APITimeoutError, AsyncOpenAI, omit
 from openai.types.chat import ChatCompletion
 
-from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.provider.base import (
+    AssistantMessage,
+    ProviderError,
+    ProviderTimeout,
+    TextMessage,
+    TokenUsage,
+    replay_fields,
+)
 from lepus_agent.provider.openai import OpenAIProvider
 from lepus_agent.tools import ToolCall, ToolDefinition, ToolResult
 
@@ -42,6 +49,22 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             messages=[{"role": "user", "content": "hello"}],
             tools=omit,
         )
+
+    async def test_provider_usage_is_optional_and_never_replayed(self):
+        response = completion({"content": "ok"})
+        response.usage = Mock(prompt_tokens=11, completion_tokens=4)
+        self.create.return_value = response
+        reply = await self.provider.complete([TextMessage("user", "hi")])
+        self.assertEqual(reply.usage, TokenUsage(11, 4))
+        self.assertNotIn("usage", replay_fields(reply))
+        response.usage = Mock(prompt_tokens=10, completion_tokens=None)
+        self.assertIsNone((await self.provider.complete([reply])).usage)
+        self.assertEqual(
+            self.create.await_args.kwargs["messages"],
+            [{"role": "assistant", "content": "ok"}],
+        )
+        response.usage = Mock(prompt_tokens=True, completion_tokens=-1)
+        self.assertIsNone((await self.provider.complete([reply])).usage)
 
     async def test_tool_call_and_result_can_be_replayed(self):
         function = {"name": "echo", "arguments": '{"text":"hello"}'}
@@ -89,7 +112,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_is_reported_as_a_provider_error(self):
         self.create.side_effect = APITimeoutError(request=Mock(headers={}))
-        with self.assertRaisesRegex(ProviderError, "超时"):
+        with self.assertRaisesRegex(ProviderTimeout, "超时"):
             await self.provider.complete([TextMessage("user", "hello")])
 
     async def test_invalid_compatible_responses_are_provider_errors(self):

@@ -7,6 +7,11 @@ from lepus_agent.config import Settings
 from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvent
 from lepus_agent.provider.openai import openai_provider
+from lepus_agent.skills import assessments
+from lepus_agent.skills.drafting import Material, model_draft
+from lepus_agent.skills.edits import Suggestion, model_edit
+from lepus_agent.skills.models import SkillDocument
+from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.tools import ToolPolicy
 
 
@@ -17,6 +22,7 @@ async def ask(
     session_id: str | None = None,
     policy: ToolPolicy | None = None,
     on_event: Callable[[RunEvent], None] | None = None,
+    on_answer: Callable[[str], None] | None = None,
 ) -> str:
     async with openai_provider(settings) as provider:
         return await run_agent(
@@ -28,7 +34,40 @@ async def ask(
             budget=settings.budget,
             policy=policy,
             memory_policy=settings.memory,
+            skill_policy=settings.skills,
             on_event=on_event,
+            on_answer=on_answer,
+        )
+
+
+async def draft_from_model(
+    material: Material, name: str | None, settings: Settings
+) -> SkillDocument:
+    async with openai_provider(settings) as provider:
+        return await model_draft(material, name, provider, settings.budget)
+
+
+async def edit_from_model(material: Material, settings: Settings) -> Suggestion:
+    async with openai_provider(settings) as provider:
+        return await model_edit(material, provider, settings.budget)
+
+
+async def assess_from_model(
+    number: int,
+    path: str,
+    settings: Settings,
+    load_policy: Callable[[], SkillPolicy],
+    progress: Callable[[str], None] | None,
+) -> assessments.Report:
+    async with openai_provider(settings) as provider:
+        return await assessments.evaluate(
+            settings.home,
+            number,
+            path,
+            load_policy=load_policy,
+            provider=provider,
+            settings=settings,
+            progress=progress,
         )
 
 
