@@ -628,7 +628,7 @@ CLI 使用同一队列。先执行 `/learn review`，再从下面两种操作里
 
 - 用 `/learn --turns` 教学时，草稿沿用所选轮次的来源。未指定名称的本地会话草稿使用摘要生成目录名。记忆来源包括写入该记忆的轮次，以及开启学习后检索并明确引用其版本或原文的轮次。实际回放的历史问答中有已知来源时，本轮再次明确引用同一版本或原文也会继承来源。仅凭相关关键词不会建立关联。若等待模型回答期间遗忘了被引用的版本，这轮回答仍可阅读，但不能用于技能教学。
 - 纠正来源会撤下相关证据，使依赖它的草稿和补丁失效，暂停已发布的派生技能。若用该技能生成的回答又教出了新技能，暂停也会沿这条关系传递。用 `/learn releases` 查看暂停状态。
-- **遗忘会清理整条已关联的版本历史。** 草稿、补丁及版本正文会被清空，索引和别名会被移除。已登记的托管文件若内容哈希匹配，会被替换为清理说明。回滚、重新扫描、重新启用都不能恢复这些版本。未登记的手动改动和链接会保留并提示核对。清理中断后，下次打开资料库会重试。
+- **遗忘会清理整条已关联的版本历史。** 草稿、补丁及版本正文会被清空，索引和别名会被移除。已登记的托管文件若内容哈希匹配，会被替换为清理说明。回滚、重新扫描、重新启用都不能恢复这些版本。未登记的手动改动和链接会保留并提示核对。清理中断后，下次进入对话或管理记忆、技能时会重试。
 - 这是资料库内的逻辑清理。会话原文、手写笔记、备份、导出文件和技能标识仍保留。早期缺少来源记录的材料、手动粘贴的文本及改写过的记忆可能无法追踪。具体匹配范围见[集中审核约定](docs/skills-plan.md#s34-集中审核约定)。
 
 ## 生成局部候选
@@ -840,11 +840,13 @@ FROM run_events WHERE session_id = 'repo' ORDER BY id;
 
 - `src/lepus_agent/storage/` 管理 SQLite 连接、事务和迁移执行。`application/migrations.py` 注册全库迁移并提供 `open_state(home)`，`shared/lexical.py` 提供 Memory、Skills 和 Learning 共用的文本处理。详见[存储重构与验证](docs/storage-refactor.md)。
 - `src/lepus_agent/sessions/` 负责会话历史、事件、摘要和会话锁。使用 `application.runtime.open_session()` 打开对话，用 `sessions.history.list_sessions()` 和 `read_history()` 只读浏览。
-- `src/lepus_agent/application/runtime.py` 管理操作锁、数据库连接和遗忘后的清理重试。管理技能用 `open_registry(home)`，管理记忆用 `open_local_memory(home)`，都无需会话名称。
+- `src/lepus_agent/application/runtime.py` 管理操作锁和数据库连接。管理技能用 `open_registry(home)`，管理记忆用 `open_local_memory(home)`，都无需会话名称。
+- `src/lepus_agent/application/lifecycle.py` 在遗忘提交后处理托管文件并在下次运行时重试。`src/lepus_agent/application/inspection.py` 为手动和空闲巡检提供同一套工具权限。
 - `src/lepus_agent/lepus_cli/main.py` 处理行式对话、斜杠命令和单次问答。
 - `src/lepus_agent/lepus_tui/` 使用 Textual 实现全屏对话、快捷键、工具审批和会话选择。
 - `src/lepus_agent/terminal.py` 为两个界面提供会话切换、历史读取、事件展示和工具详情。`src/lepus_agent/cli.py` 保留 `lepus` 命令入口和调用 Agent 的 `ask()`。
-- `src/lepus_agent/core/agent.py` 的 `run_agent()` 负责打开会话、准备提示和工具，并将本轮消息和完成事件放在同一事务中提交。监听器在提交成功后收到完成事件。
+- `src/lepus_agent/core/agent.py` 的 `run_agent()` 负责打开会话、准备提示和工具。
+- `src/lepus_agent/application/turns.py` 读取历史和来源快照，由 `application/session.py` 一次提交完成事件、消息、引用和技能使用状态，随后通知监听器。
 - `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。

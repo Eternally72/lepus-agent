@@ -1,6 +1,8 @@
 """Track remaining direct dependencies, including local and relative imports."""
 
 import ast
+import subprocess
+import sys
 import unittest
 from importlib.util import resolve_name
 from pathlib import Path
@@ -34,15 +36,27 @@ def dependencies(source: str, target: str) -> set[tuple[str, str]]:
 
 class ImportBoundaries(unittest.TestCase):
     def test_skills_to_memory(self):
-        allowed = {
-            ("checks.py", "engine"),
-            ("checks.py", "policy"),
-        }
-        self.assertFalse(dependencies("skills", "memory") - allowed)
+        self.assertFalse(dependencies("skills", "memory"))
 
     def test_memory_to_skills(self):
-        allowed = {("store.py", "publication")}
-        self.assertFalse(dependencies("memory", "skills") - allowed)
+        self.assertFalse(dependencies("memory", "skills"))
+
+    def test_core_stores_and_checks_do_not_load_the_other_domain(self):
+        for module, forbidden in (
+            ("memory.store", "skills"),
+            ("skills.checks", "memory"),
+        ):
+            script = f"""
+import sys
+import lepus_agent.{module}
+for name in sys.modules:
+    if name.startswith(('lepus_agent.{forbidden}', 'lepus_agent.application')):
+        raise AssertionError(name)
+"""
+            result = subprocess.run(
+                [sys.executable, "-c", script], capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_sessions_are_independent(self):
         for target in ("memory", "skills", "application"):
@@ -50,11 +64,20 @@ class ImportBoundaries(unittest.TestCase):
 
     def test_only_lineage_manages_turn_citations(self):
         for path in PACKAGE.rglob("*.py"):
-            if path.name == "schema.py" or path == PACKAGE / "learning/lineage.py":
+            if path in {PACKAGE / "learning/schema.py", PACKAGE / "learning/lineage.py"}:
                 continue
             self.assertNotIn(
                 "skill_memory_inputs", path.read_text(encoding="utf-8"), path
             )
+
+    def test_business_packages_do_not_query_each_others_tables(self):
+        for package, tables in (
+            ("skills", "memories|memory_\\w+|profile_reviews"),
+            ("memory", "skills|skill_\\w+"),
+        ):
+            sql = rf"(?i)\b(?:FROM|JOIN|INTO|UPDATE|REFERENCES|TABLE|ON)\s+({tables})\b"
+            for path in (PACKAGE / package).rglob("*.py"):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), sql, path)
 
     def test_local_commands_do_not_open_conversations(self):
         paths = [PACKAGE / "terminal.py"]

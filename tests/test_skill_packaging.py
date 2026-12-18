@@ -50,6 +50,8 @@ class SkillPackagingTests(unittest.TestCase):
             files = {name.partition("/")[2] for name in source.getnames()}
             for path in (
                 "lepus_agent/lepus_tui/lepus.tcss",
+                "lepus_agent/application/inspection.py",
+                "lepus_agent/application/lifecycle.py",
                 "lepus_agent/application/migrations.py",
                 "lepus_agent/application/runtime.py",
                 "lepus_agent/application/session.py",
@@ -99,6 +101,7 @@ class SkillPackagingTests(unittest.TestCase):
                 "lepus_agent/learning/observation.py",
                 "lepus_agent/learning/pipeline.py",
                 "lepus_agent/learning/review.py",
+                "lepus_agent/learning/schema.py",
                 "lepus_agent/learning/sources.py",
                 "lepus_agent/lepus_cli/skills.py",
             ):

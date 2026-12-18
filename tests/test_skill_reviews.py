@@ -23,6 +23,7 @@ from lepus_agent.skills.proposals import proposal_list, proposals
 from lepus_agent.skills.releases import preview_release, publish_release, release_list
 from lepus_agent.skills.retrieval import search_skills
 from lepus_agent.skills.reviews import decide, pending, review_list
+from lepus_agent.storage.database import open_database
 from lepus_agent.tools import ToolCall
 from tests.legacy import schema_at
 
@@ -373,6 +374,78 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()
             )
 
+    async def test_cleanup_read_failure_does_not_fail_a_committed_forget(self):
+        store, memory = await self.draft()
+        self.publish()
+        self.registry.set_enabled(REF, True, version=1)
+
+        def fail_pending_read(action, table, column, database, source):
+            if (
+                action == sqlite3.SQLITE_READ
+                and table == "skill_withdrawals"
+                and column == "file_pending"
+                and not self.db.in_transaction
+            ):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        self.db.set_authorizer(fail_pending_read)
+        try:
+            with self.assertLogs(level="WARNING") as logs:
+                store.forget(memory.id, 1)
+        finally:
+            self.db.set_authorizer(None)
+        self.assertNotIn(PRIVATE, str(logs.output))
+        self.assertFalse(self.registry.list())
+        self.assertIn(PRIVATE, self.file.read_text())
+        self.assertIsNone(self.db.execute("SELECT id FROM memories").fetchone())
+        with open_local_memory(self.home):
+            self.assertNotIn(PRIVATE, self.file.read_text())
+
+    async def test_correction_of_newer_version_preserves_valid_older_source(self):
+        _, memory = await self.draft()
+        self.publish()
+        self.registry.set_enabled(REF, True, version=1)
+        later = AtomicStore(self.db, self.root, "later")
+        later.revise(memory.id, 1, "下一阶段的验收规则")
+        later.revise(memory.id, 2, "纠正下一阶段的规则", correction=True)
+        self.assertTrue(self.registry.resolve(REF))
+        self.assertIn(PRIVATE, self.file.read_text())
+        later.forget(memory.id, 3)
+        self.assertFalse(self.registry.list())
+        self.assertNotIn(PRIVATE, self.file.read_text())
+
+    async def test_rollback_of_correction_restores_both_skills_and_evidence(self):
+        store, memory = await self.draft()
+        self.publish()
+        self.registry.set_enabled(REF, True, version=1)
+        with self.assertRaisesRegex(RuntimeError, "abort"), self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            store.revise(memory.id, 1, "纠正", correction=True)
+            self.assertFalse(self.registry.list())
+            with self.assertRaisesRegex(ValueError, "纠正"):
+                from_turns(self.registry, "demo", "1")
+            raise RuntimeError("abort")
+        self.assertEqual(store.get(memory.id), memory)
+        self.assertTrue(self.registry.resolve(REF))
+        self.assertTrue(from_turns(self.registry, "demo", "1"))
+        self.assertIn(PRIVATE, self.file.read_text())
+
+    async def test_bare_connection_withdraws_immediately_and_runtime_finishes_files(self):
+        _, memory = await self.draft()
+        self.publish()
+        self.registry.set_enabled(REF, True, version=1)
+        with open_database(self.home) as db:
+            AtomicStore(db, self.root, "offline").forget(memory.id, 1)
+        self.assertFalse(self.registry.list())
+        self.assertEqual(
+            self.db.execute("SELECT file_pending FROM skill_withdrawals").fetchall(),
+            [(1,)],
+        )
+        self.assertIn(PRIVATE, self.file.read_text())
+        with open_session(self.home, "retry"):
+            self.assertNotIn(PRIVATE, self.file.read_text())
+
     async def test_management_without_a_conversation_retries_pending_erasure(self):
         store, memory = await self.draft()
         self.publish()
@@ -534,7 +607,29 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
             return AssistantMessage(PRIVATE)
 
         self.complete.side_effect = repeat
-        await self.turn(prompt="只保留原话")
+        turn = await self.turn(prompt="只保留原话")
+        with self.assertRaisesRegex(ValueError, "遗忘"):
+            from_turns(self.registry, "demo", "2")
+        self.assertIsNone(
+            self.db.execute(
+                "SELECT 1 FROM skill_observed_turns WHERE turn_id=?", (turn,)
+            ).fetchone()
+        )
+
+    async def test_erasure_during_replay_blocks_copy_of_the_previous_final_answer(self):
+        answer = "验收时需要按该项目的专属规范操作"
+        self.complete.return_value = AssistantMessage(answer)
+        first = await self.turn(prompt="记住" + PRIVATE)
+        store = AtomicStore(self.db, self.root, first)
+        item = store.record(PRIVATE)
+
+        async def repeat(messages, *, tools):
+            self.assertEqual(messages[-2].content, answer)
+            store.forget(item.id, 1)
+            return AssistantMessage(answer)
+
+        self.complete.side_effect = repeat
+        await self.turn(prompt="准确复述上个回答")
         with self.assertRaisesRegex(ValueError, "遗忘"):
             from_turns(self.registry, "demo", "2")
 

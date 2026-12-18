@@ -5,12 +5,13 @@ from pathlib import Path
 from threading import Timer
 from time import time
 
+from lepus_agent.application.inspection import inspect_skills
 from lepus_agent.application.runtime import Operation, open_runtime
 from lepus_agent.config import environment, profile_home, skill_policy
 from lepus_agent.storage.database import STATE_FILE
 from lepus_agent.tools import Permission
 
-from .checks import IDLE_ITEMS, inspect_page
+from .checks import IDLE_ITEMS
 from .store import SkillRegistry
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,7 @@ class IdleMaintenance:
                     if time() - stamp < delay:
                         return
                 registry = SkillRegistry(db, self.home, self.workspace)
-                inspect_page(
+                inspect_skills(
                     registry,
                     overrides=self.overrides,
                     memory_options=self.memory_options,

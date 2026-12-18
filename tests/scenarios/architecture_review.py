@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx2
 from openai import AsyncOpenAI
 
+from lepus_agent.application.inspection import inspect_skills
 from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
@@ -27,7 +28,6 @@ from lepus_agent.provider.openai import OpenAIProvider
 from lepus_agent.sessions.history import read_history
 from lepus_agent.skills import SkillRegistry
 from lepus_agent.skills.admission import mark
-from lepus_agent.skills.checks import inspect_page
 from lepus_agent.skills.engine import SkillRevoked
 from lepus_agent.skills.learning import create_draft, from_turns
 from lepus_agent.skills.maintenance import change
@@ -337,7 +337,7 @@ async def lineage(root, replay):
         change(registry, "restore", ref, 1)
         assert not registry.get(ref).enabled
         registry.set_enabled(ref, True, version=1)
-        inspect_page(registry, limit=5, idle=True)
+        inspect_skills(registry, limit=5, idle=True)
         audit = admin.db.execute(
             "SELECT operation,model_calls FROM skill_maintenance_runs ORDER BY id"
         ).fetchall()

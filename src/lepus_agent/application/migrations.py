@@ -5,11 +5,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from lepus_agent.learning import schema as lineage
 from lepus_agent.memory import schema as memory
 from lepus_agent.sessions import schema as sessions
 from lepus_agent.skills import schema as skills
 from lepus_agent.storage.database import open_database
 from lepus_agent.storage.migration import apply_migrations
+
+from .lifecycle import ProfileConnection
 
 _SUMMARIES = (
     sessions.SUMMARY_TABLE,
@@ -47,11 +50,18 @@ MIGRATIONS = (
     skills.SKILL_OBSERVATIONS,
     skills.SKILL_CLASSIFICATIONS,
     skills.SKILL_ADMISSION,
-    skills.SKILL_REVIEWS,
+    (
+        skills.SKILL_REVIEWS
+        + lineage.MEMORY_INPUTS
+        + skills.SKILL_DRAFT_SOURCES
+        + lineage.INVALID_TURNS
+        + skills.SKILL_WITHDRAWALS
+        + lineage.DRAFT_INVALIDATION
+    ),
     skills.SKILL_GENERATIONS,
     skills.SKILL_EVALUATIONS,
     skills.SKILL_DECISIONS,
-    skills.SKILL_ROLLOUTS,
+    skills.SKILL_ROLLOUTS + lineage.ROLLOUT_INVALIDATION,
     skills.SKILL_LIBRARY,
     skills.SKILL_AUDIT,
     memory.MEMORY_REVIEWS,
@@ -65,8 +75,8 @@ def migrate(db: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def open_state(home: Path | None) -> Iterator[sqlite3.Connection]:
+def open_state(home: Path | None) -> Iterator[ProfileConnection]:
     """Initialize the shared schema without opening a session or running jobs."""
-    with open_database(home) as db:
+    with open_database(home, factory=ProfileConnection) as db:
         migrate(db)
         yield db

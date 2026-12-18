@@ -3,6 +3,7 @@
 import json
 import sqlite3
 
+from lepus_agent.learning.lineage import invalid_skill_turns
 from lepus_agent.learning.observation import (
     Classification,
     classify_user,
@@ -69,19 +70,20 @@ def classify_turn(
 ) -> None:
     """Classify only the freshly indexed turn, after optional S31 analysis."""
     with write_transaction(db):
+        invalid = invalid_skill_turns(db)
         current = db.execute(
-            """SELECT t.task_id,t.skill_id,t.skill_version,e.kind
+            f"""SELECT t.task_id,t.skill_id,t.skill_version,e.kind
             FROM skill_observed_turns t JOIN run_events e ON e.id=t.event_id
             WHERE t.turn_id=? AND NOT EXISTS (
-                SELECT 1 FROM memory_forgotten f WHERE f.turn_id IN (t.turn_id,t.anchor_turn_id))""",
+                SELECT 1 FROM {invalid} f WHERE f.turn_id IN (t.turn_id,t.anchor_turn_id))""",
             (turn,),
         ).fetchone()
         if not current:
             return
         for entry, source, outcome, analysis, start, end in db.execute(
-            """SELECT id,source,outcome,analysis,quote_start,quote_end FROM skill_observations o
+            f"""SELECT id,source,outcome,analysis,quote_start,quote_end FROM skill_observations o
             WHERE turn_id=? AND NOT EXISTS (
-                SELECT 1 FROM memory_forgotten f WHERE f.turn_id=o.target_turn_id)""",
+                SELECT 1 FROM {invalid} f WHERE f.turn_id=o.target_turn_id)""",
             (turn,),
         ):
             if source == "correction":

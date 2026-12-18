@@ -10,13 +10,9 @@ from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
 
-from lepus_agent.config import environment
-from lepus_agent.memory.engine import MemoryEngine
-from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.storage.transaction import write_transaction
-from lepus_agent.tools import Permission, ToolPolicy, build_tools
 
-from .audit import MaintenanceRun, recording
+from .audit import MaintenanceRun
 from .management import plain, state_label
 from .models import SkillDocument, text_hash
 from .policy import required_tools
@@ -172,40 +168,7 @@ def _duplicates(
         yield "正文重复" if same else "步骤重复", f"{scope}/{name} v{version}"
 
 
-def available_tools(
-    registry: SkillRegistry,
-    overrides: dict[str, Permission] | None = None,
-    memory_options: dict[str, str] | None = None,
-) -> set[str]:
-    policy = MemoryPolicy.from_values(environment() | (memory_options or {}))
-    workspace = Path(registry.workspace)
-    memory = MemoryEngine(registry.db, registry.home, workspace, "__check__", policy)
-    tools = build_tools(
-        memory=memory.notes, workspace=workspace, home=registry.home, engine=memory
-    )
-    permissions = ToolPolicy(overrides or {}).for_memory(policy)
-    return {
-        t.definition.name
-        for t in tools
-        if permissions.permission_for(t) != Permission.DENY
-    }
-
-
-def inspect_page(
-    registry: SkillRegistry,
-    *,
-    overrides: dict[str, Permission] | None = None,
-    memory_options: dict[str, str] | None = None,
-    limit: int = MAX_ITEMS,
-    after: int = 0,
-    idle: bool = False,
-) -> str:
-    with recording(registry, "check", "idle" if idle else "manual") as run:
-        tools = available_tools(registry, overrides, memory_options)
-        return _inspect(run, tools, limit, after)
-
-
-def _inspect(run: MaintenanceRun, tools: set[str], limit: int, after: int) -> str:
+def inspect_page(run: MaintenanceRun, tools: set[str], limit: int, after: int) -> str:
     registry = run.registry
     maximum = IDLE_ITEMS if run.trigger == "idle" else MAX_ITEMS
     if type(limit) is not int or not 1 <= limit <= maximum:

@@ -9,7 +9,6 @@ from uuid import uuid4
 
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.sessions.locks import session_lock
-from lepus_agent.skills.publication import clean_forgotten
 from lepus_agent.skills.store import SkillRegistry
 from lepus_agent.storage.locks import exclusive_lock
 
@@ -40,7 +39,7 @@ def open_runtime(
         else nullcontext()
     )
     with guard, open_state(home) as db:
-        clean_forgotten(db)
+        db.finish_forget()
         yield db
 
 

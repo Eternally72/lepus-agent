@@ -7,6 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
+from typing import Protocol, runtime_checkable
 from uuid import uuid4
 
 from lepus_agent.shared.lexical import normalize, terms
@@ -26,6 +27,13 @@ COLUMNS = """v.id, m.id, m.version, v.version, v.content, m.kind, m.workspace, m
     v.recorded_at, v.occurred_at, v.valid_from, v.valid_until, v.closed_by, v.aliases,
     v.domain, v.signal, v.declared, v.importance, v.confidence, v.confirmed_at"""
 TABLES = "memory_versions v JOIN memories m ON m.id=v.memory_id"
+
+
+@runtime_checkable
+class ForgetObserver(Protocol):
+    """Optional capability of a host-managed connection."""
+
+    def finish_forget(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -593,11 +601,8 @@ class AtomicStore:
                 (memory_id,),
             )
             self.db.execute("DELETE FROM memories WHERE id=?", (memory_id,))
-        # The database withdrawal has committed. A failed file replacement
-        # remains queued and never rolls back the user's forget request.
-        from lepus_agent.skills.publication import clean_forgotten
-
-        clean_forgotten(self.db)
+        if isinstance(self.db, ForgetObserver):
+            self.db.finish_forget()
 
 
 def _fingerprint(*parts: object) -> str:

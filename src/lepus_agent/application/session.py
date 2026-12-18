@@ -26,6 +26,7 @@ class AgentSession(SessionHistory):
         completed_turn: Sequence[Message] | None = None,
         *,
         citations: Sequence[Citation] = (),
+        repeated_turn_ids: Sequence[str] = (),
     ) -> bool:
         """Own the commit so a successful insert is safe to publish immediately."""
         with new_transaction(self.db, write=True):
@@ -33,7 +34,7 @@ class AgentSession(SessionHistory):
                 return False
             if completed_turn is not None:
                 self.append_turn(completed_turn, turn_id=event.turn_id)
-                bind_citations(self.db, event.turn_id, citations)
+                bind_citations(self.db, event.turn_id, citations, repeated_turn_ids)
             if self.workspace is not None:
                 record_usage(self.db, str(self.workspace), event)
             return True

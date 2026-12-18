@@ -311,7 +311,9 @@ Neo4j 支持[本地解压运行](https://neo4j.com/docs/operations-manual/curren
 
 | 位置 | 责任 |
 | --- | --- |
-| [core/agent.py](../src/lepus_agent/core/agent.py) | 构建当前轮次的策略和范围，调用记忆引擎，提交成功轮次 |
+| [core/agent.py](../src/lepus_agent/core/agent.py) | 构建当前轮次的策略和范围，调用记忆引擎 |
+| [application/turns.py](../src/lepus_agent/application/turns.py) 与 [application/session.py](../src/lepus_agent/application/session.py) | 在请求前读取历史和版本来源，提交完成事件、消息、引用与使用状态 |
+| [application/lifecycle.py](../src/lepus_agent/application/lifecycle.py) | 遗忘提交后清理派生文件，操作中断后由运行环境重试 |
 | [learning/](../src/lepus_agent/learning/) | 与 Skills 共用观察、原话核验、来源追踪与审核事务。记忆提取、候选字段和 L0 写入由 [memory/candidates.py](../src/lepus_agent/memory/candidates.py) 控制 |
 | [core/context.py](../src/lepus_agent/core/context.py) 与 [core/prompt.py](../src/lepus_agent/core/prompt.py) | 分开处理固定资料、历史、摘要和可选召回。保留现有预算机制 |
 | [sessions/](../src/lepus_agent/sessions/) | 管理对话历史、事件、摘要和会话锁 |
@@ -325,7 +327,7 @@ SQLite v25 起，新增的记忆候选在模型提取前后核对已提交的用
 
 SQLite v26 为技能增加撤销计数。停用、归档和同版失效会使旧授权失效。正常版本替换仍保留进行中轮次的快照。v27 为终态事件记录工作区，在升级时从已完成轮次和已有观察回填可确认的归属。没有可靠归属的旧事件仍会中断反馈关联。会话锁使用工作区真实路径和会话名，同一资料库的不同项目可独立运行同名会话。
 
-跨轮次引用只从实际发送的完整历史轮次中查找。新一轮明确引用相同记忆 ID 和版本、原文或至少八字的完整记忆时，沿用已知版本关联并随新轮次提交。结构化内容已遗忘时，完整复述上轮至少八字的关联回答会保留失效标记。会话摘要、语义改写和升级前缺少记录的引用不保证可追溯。
+跨轮次引用只从实际发送的完整历史轮次中查找。新一轮明确引用相同记忆 ID 和版本、原文或至少八字的完整记忆时，沿用已知版本关联并随新轮次提交。等待回答期间已遗忘的版本按本轮来源快照匹配，提交时标记为失效。请求前或请求期间发生遗忘时，完整复述上轮至少八字的关联回答也会保留失效标记。会话摘要、语义改写和升级前缺少记录的引用不保证可追溯。
 
 既有资料升级时保持两份 Markdown 原样，旧对话不自动批量提取。用户可主动选择历史轮次生成待确认候选。关闭新检索功能后保留原有 Markdown 读取和会话续聊能力。
 

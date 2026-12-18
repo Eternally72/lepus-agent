@@ -9,6 +9,7 @@ from pathlib import Path
 from lepus_agent.core.context import ContextBudget, ContextBudgetExceeded
 from lepus_agent.events import RunEvents
 from lepus_agent.learning.analysis import analyze
+from lepus_agent.learning.lineage import invalid_skill_turns
 from lepus_agent.learning.observation import Observation
 from lepus_agent.learning.sources import UserSource, locate_quote, sensitive
 from lepus_agent.provider.base import ModelProvider, TextMessage
@@ -63,9 +64,9 @@ def _record(
     session, turn = source.session_id, source.turn_id
     workspace, prompt = source.workspace, source.text
     terminal = db.execute(
-        """SELECT id,kind,detail FROM run_events e WHERE session_id=? AND turn_id=?
+        f"""SELECT id,kind,detail FROM run_events e WHERE session_id=? AND turn_id=?
         AND kind IN ('turn.completed','turn.failed','turn.cancelled')
-        AND NOT EXISTS (SELECT 1 FROM memory_forgotten f WHERE f.turn_id=e.turn_id)""",
+        AND NOT EXISTS (SELECT 1 FROM {invalid_skill_turns(db)} f WHERE f.turn_id=e.turn_id)""",
         (session, turn),
     ).fetchone()
     if not terminal or sensitive(prompt):

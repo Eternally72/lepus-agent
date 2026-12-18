@@ -64,6 +64,9 @@ class TurnRecorder:
             RunEvent("turn.completed", self.session.session_id, self.turn_id),
             result.messages,
             citations=citations,
+            repeated_turn_ids=self._sources.repeated_answers(
+                result.replayed_turns, prompt, result.answer
+            ),
         )
 
     def _publish(
@@ -72,8 +75,11 @@ class TurnRecorder:
         messages: Sequence[Message] | None = None,
         *,
         citations: Sequence[Citation] = (),
+        repeated_turn_ids: Sequence[str] = (),
     ) -> None:
-        if not self.session.record_event(event, messages, citations=citations):
+        if not self.session.record_event(
+            event, messages, citations=citations, repeated_turn_ids=repeated_turn_ids
+        ):
             return
         if self.on_event is not None:
             try:

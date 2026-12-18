@@ -104,3 +104,22 @@ for name in sys.modules:
             self.assertTrue(session.record_event(self.event, self.messages))
             self.assertIn("已启动", summarize_prefix(session, 0))
         self.assertEqual(read_history(self.home, "daily", self.home), self.messages)
+
+    def test_replay_does_not_scan_the_archive_to_resolve_one_turn(self):
+        with open_session(self.home, "daily", self.home) as session:
+            with session.db:
+                session.db.execute(
+                    """WITH RECURSIVE archive(n) AS (
+                           VALUES(1) UNION ALL SELECT n+1 FROM archive WHERE n<20000
+                       )
+                       INSERT INTO turns(session_id,workspace,turn_id,messages)
+                           SELECT 'archive',?,n,'[]' FROM archive""",
+                    (str(self.home),),
+                )
+            session.record_event(self.event, self.messages, citations=[("gone", 1)])
+            # Cap VM work, independent of machine load or wall-clock time.
+            session.db.set_progress_handler(lambda: 1, 30_000)
+            try:
+                self.assertEqual(session.replay_inputs(1), [(None, None, "已启动")])
+            finally:
+                session.db.set_progress_handler(None, 0)

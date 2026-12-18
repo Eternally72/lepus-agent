@@ -4,6 +4,7 @@ import argparse
 import shlex
 from pathlib import Path
 
+from lepus_agent.application.inspection import inspect_skills
 from lepus_agent.application.runtime import Operation, open_registry
 from lepus_agent.tools import Permission
 
@@ -152,7 +153,7 @@ async def execute(
         if action == "audit":
             return audit.history(registry, args.number, before=args.before)
         if action == "check":
-            return checks.inspect_page(
+            return inspect_skills(
                 registry,
                 overrides=overrides,
                 memory_options=memory_options,

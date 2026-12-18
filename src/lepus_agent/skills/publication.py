@@ -58,68 +58,65 @@ def clean_forgotten(db: sqlite3.Connection) -> None:
     path = Path(db.execute("PRAGMA database_list").fetchone()[2])
     if path.name != STATE_FILE:
         return
-    try:
-        with _lock(path.parent), write_transaction(db):
-            rows = db.execute(
-                """SELECT w.draft_id,s.id,s.workspace,s.name,p.token,p.new_hash
-                   FROM skill_withdrawals w JOIN skill_releases r USING(draft_id)
-                   JOIN skills s ON s.id=r.skill_id
+    with _lock(path.parent), write_transaction(db):
+        rows = db.execute(
+            """SELECT w.draft_id,s.id,s.workspace,s.name,p.token,p.new_hash
+               FROM skill_withdrawals w JOIN skill_releases r USING(draft_id)
+               JOIN skills s ON s.id=r.skill_id
+               LEFT JOIN skill_publications p ON p.skill_id=s.id
+               WHERE w.file_pending=1 AND s.workspace=r.workspace AND s.origin='learned'"""
+        ).fetchall()
+        if version >= 22:
+            rows.extend(
+                db.execute(
+                    """SELECT NULL,s.id,s.workspace,s.name,p.token,p.new_hash
+                   FROM skill_rollout_withdrawals w JOIN skills s
+                     ON s.id=w.skill_id AND s.version=w.version
                    LEFT JOIN skill_publications p ON p.skill_id=s.id
-                   WHERE w.file_pending=1 AND s.workspace=r.workspace AND s.origin='learned'"""
-            ).fetchall()
-            if version >= 22:
-                rows.extend(
-                    db.execute(
-                        """SELECT NULL,s.id,s.workspace,s.name,p.token,p.new_hash
-                       FROM skill_rollout_withdrawals w JOIN skills s
-                         ON s.id=w.skill_id AND s.version=w.version
-                       LEFT JOIN skill_publications p ON p.skill_id=s.id
-                       WHERE w.file_pending=1 AND s.workspace!='' AND s.origin='learned'"""
-                    )
+                   WHERE w.file_pending=1 AND s.workspace!='' AND s.origin='learned'"""
                 )
-            for draft, skill, workspace, name, token, pending in rows:
-                directory = directories(path.parent, workspace)["project"]
+            )
+        for draft, skill, workspace, name, token, pending in rows:
+            directory = directories(path.parent, workspace)["project"]
+            try:
+                validate_name(name)
+                folder = directory.path / name
+                if folder.resolve() != folder:
+                    raise ValueError("技能目录已变化")
+                if token and UUID(token).hex == token:
+                    (folder / f".pending-{token}").unlink(missing_ok=True)
                 try:
-                    validate_name(name)
-                    folder = directory.path / name
-                    if folder.resolve() != folder:
-                        raise ValueError("技能目录已变化")
-                    if token and UUID(token).hex == token:
-                        (folder / f".pending-{token}").unlink(missing_ok=True)
-                    try:
-                        digest = text_hash(directory.read(name))
-                    except FileNotFoundError:
-                        digest = None
-                    if digest and digest != text_hash(_ERASED):
-                        if (
-                            digest != pending
-                            and not db.execute(
-                                "SELECT 1 FROM skill_versions WHERE skill_id=? AND content_hash=? AND source=''",
-                                (skill, digest),
-                            ).fetchone()
-                        ):
-                            raise ValueError("保留用户改动")
-                        directory.write(
-                            name, _ERASED, expected=digest, token=uuid4().hex
-                        )
-                except OSError, ValueError:
-                    logger.warning(
-                        "已暂停技能 #%s，托管文件无法安全清理，请手动核对", skill
+                    digest = text_hash(directory.read(name))
+                except FileNotFoundError:
+                    digest = None
+                if digest and digest != text_hash(_ERASED):
+                    if (
+                        digest != pending
+                        and not db.execute(
+                            "SELECT 1 FROM skill_versions WHERE skill_id=? AND content_hash=? AND source=''",
+                            (skill, digest),
+                        ).fetchone()
+                    ):
+                        raise ValueError("保留用户改动")
+                    directory.write(
+                        name, _ERASED, expected=digest, token=uuid4().hex
                     )
-                    continue
-                db.execute("DELETE FROM skill_publications WHERE token=?", (token,))
-                if draft is None:
-                    db.execute(
-                        "UPDATE skill_rollout_withdrawals SET file_pending=0 WHERE skill_id=?",
-                        (skill,),
-                    )
-                else:
-                    db.execute(
-                        "UPDATE skill_withdrawals SET file_pending=0 WHERE draft_id=?",
-                        (draft,),
-                    )
-    except OSError, ValueError, sqlite3.Error:
-        logger.warning("技能文件清理尚未完成，下次打开资料库时重试")
+            except OSError, ValueError:
+                logger.warning(
+                    "已暂停技能 #%s，托管文件无法安全清理，请手动核对", skill
+                )
+                continue
+            db.execute("DELETE FROM skill_publications WHERE token=?", (token,))
+            if draft is None:
+                db.execute(
+                    "UPDATE skill_rollout_withdrawals SET file_pending=0 WHERE skill_id=?",
+                    (skill,),
+                )
+            else:
+                db.execute(
+                    "UPDATE skill_withdrawals SET file_pending=0 WHERE draft_id=?",
+                    (draft,),
+                )
 
 
 def _recover(registry: SkillRegistry) -> None:

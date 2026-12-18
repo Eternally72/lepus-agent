@@ -1,31 +1,56 @@
 """Versioned memory references carried by the raw conversation window."""
 
+import json
 import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
+from typing import NamedTuple
+
+from lepus_agent.storage.migration import schema_version
 
 type Citation = tuple[str | None, int | None]
 type Source = tuple[str | None, int | None, str]
+
+
+class _ReplayRow(NamedTuple):
+    depth: int
+    turn_id: str
+    memory_id: str | None
+    version: int | None
+    content: str | None
+    answer: str | None
 
 
 @dataclass(frozen=True)
 class ReplaySources:
     """Depth 1 is the newest turn. Never send this snapshot to the model."""
 
-    rows: tuple[tuple[int, str | None, int | None, str], ...] = field(
-        default=(), repr=False
-    )
+    rows: tuple[_ReplayRow, ...] = field(default=(), repr=False)
 
     def inputs(self, count: int) -> list[Source]:
         sources = (
-            (key, version, text)
-            for depth, key, version, text in self.rows
-            if depth <= count
+            (row.memory_id, row.version, row.content or row.answer or "")
+            for row in self.rows
+            if row.depth <= count
         )
         return list(dict.fromkeys(sources))
+
+    def repeated_answers(self, count: int, *texts: str) -> list[str]:
+        """Recheck a verbatim answer if its original source disappears mid-turn."""
+        return sorted(
+            {
+                row.turn_id
+                for row in self.rows
+                if row.depth <= count and row.memory_id and _quoted(row.answer, texts)
+            }
+        )
+
+
+def _quoted(content: str | None, texts: tuple[str, ...]) -> bool:
+    return bool(content and len(content) >= 8 and any(content in t for t in texts))
 
 
 def capture_replay(
@@ -34,6 +59,8 @@ def capture_replay(
     """Count unscoped legacy turns for budget alignment, never as project evidence."""
     if workspace is None or limit <= 0:
         return ReplaySources()
+    # CROSS JOIN keeps the bounded inputs first. SQLite can then look up
+    # each answer by turn_id instead of scanning the entire turns table.
     rows = db.execute(
         """WITH recent AS (
              SELECT turn_id,row_number() OVER (ORDER BY id DESC) AS depth
@@ -44,14 +71,14 @@ def capture_replay(
              UNION SELECT depth,turn_id,version_id FROM recent JOIN memory_sources USING(turn_id)
              UNION SELECT depth,turn_id,NULL FROM recent JOIN memory_forgotten USING(turn_id)
            )
-           SELECT i.depth,v.memory_id,v.version,
-                  coalesce(v.content,json_extract(t.messages,'$[#-1].content'))
-           FROM inputs i JOIN turns t USING(turn_id)
+           SELECT i.depth,i.turn_id,v.memory_id,v.version,v.content,
+                  json_extract(t.messages,'$[#-1].content')
+           FROM inputs i CROSS JOIN turns t ON t.turn_id=i.turn_id
            LEFT JOIN memory_versions v ON v.id=i.version_id
            WHERE t.workspace=?""",
         (session_id, str(workspace), limit, str(workspace)),
     )
-    return ReplaySources(tuple(rows))
+    return ReplaySources(tuple(_ReplayRow(*row) for row in rows))
 
 
 def cited_versions(
@@ -61,7 +88,7 @@ def cited_versions(
     refs = {ref for text in texts for ref in re.findall(r"[a-f0-9]{32} v[0-9]+", text)}
     matches: dict[Citation, None] = {}
     for key, version, content in chain(retrieved, replay):
-        quoted = bool(content) and len(content) >= 8 and any(content in t for t in texts)
+        quoted = _quoted(content, texts)
         if key is None or version is None:
             # Only the prior final answer remains after a previous erasure.
             if quoted:
@@ -71,8 +98,16 @@ def cited_versions(
     return list(matches)
 
 
+def invalid_skill_turns(db: sqlite3.Connection) -> str:
+    """The pre-V18 observation ledger only knew about explicit erasures."""
+    return "skill_invalid_turns" if schema_version(db) >= 18 else "memory_forgotten"
+
+
 def bind_citations(
-    db: sqlite3.Connection, turn_id: str, citations: Sequence[Citation]
+    db: sqlite3.Connection,
+    turn_id: str,
+    citations: Sequence[Citation],
+    repeated_turn_ids: Sequence[str] = (),
 ) -> None:
     """Resolve stable IDs at commit. A deleted version leaves a NULL barrier."""
     if citations:
@@ -80,4 +115,15 @@ def bind_citations(
             """INSERT INTO skill_memory_inputs(turn_id,version_id)
                VALUES(?,(SELECT id FROM memory_versions WHERE memory_id=? AND version=?))""",
             ((turn_id, key, version) for key, version in dict.fromkeys(citations)),
+        )
+    if repeated_turn_ids:
+        db.execute(
+            """INSERT INTO skill_memory_inputs(turn_id,version_id)
+               SELECT :turn,NULL WHERE EXISTS (
+                   SELECT 1 FROM skill_invalid_turns
+                   WHERE reason='forgotten' AND turn_id IN (SELECT value FROM json_each(:ids))
+               ) AND NOT EXISTS (
+                   SELECT 1 FROM skill_memory_inputs WHERE turn_id=:turn AND version_id IS NULL
+               )""",
+            {"turn": turn_id, "ids": json.dumps(list(repeated_turn_ids))},
         )

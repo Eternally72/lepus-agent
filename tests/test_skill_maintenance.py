@@ -9,6 +9,7 @@ from lepus_agent.application.runtime import open_session
 from lepus_agent.skills import SkillRegistry, management
 from lepus_agent.skills.commands import execute, parse_slash
 from lepus_agent.skills.retrieval import search_skills
+from lepus_agent.tools import Permission
 from tests.legacy import schema_at
 
 
@@ -150,6 +151,35 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
             "read_file",
         ):
             self.assertNotIn(private, result)
+
+    async def test_check_uses_effective_tools_and_audits_invalid_configuration(self):
+        self.add(
+            "project/search",
+            header="metadata:\n  lepus:\n    required-tools: [memory_search, read_file]\n",
+        )
+        args = parse_slash("/skills check")
+        denied = await execute(
+            self.home,
+            args,
+            overrides={"read_file": Permission.DENY},
+            memory_options={"LEPUS_MEMORY_READ": "off"},
+        )
+        for name in ("memory_search", "read_file"):
+            self.assertIn("必需工具不可用 · " + name, denied)
+        allowed = await execute(
+            self.home, args, memory_options={"LEPUS_MEMORY_READ": "manual"}
+        )
+        self.assertNotIn("必需工具不可用", allowed)
+        with self.assertRaisesRegex(ValueError, "LEPUS_MEMORY_READ"):
+            await execute(
+                self.home, args, memory_options={"LEPUS_MEMORY_READ": "invalid"}
+            )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT result,model_calls FROM skill_maintenance_runs ORDER BY id"
+            ).fetchall(),
+            [("issues", 0), ("ok", 0), ("failed", 0)],
+        )
 
     async def test_check_finds_duplicates_across_pages_and_ignores_archives(self):
         self.add("project/a")
