@@ -22,7 +22,11 @@ def main() -> int:
 
     try:
         chat = Conversation(
-            args.session, tool_overrides(args), memory_options(args), args.skills
+            args.session,
+            tool_overrides(args),
+            memory_options(args),
+            args.skills,
+            detect_loops=args.detect_loops,
         )
         app = LepusApp(chat)
         app.run()

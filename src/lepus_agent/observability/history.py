@@ -13,6 +13,7 @@ from time import time
 from lepus_agent.application.migrations import validate_home
 from lepus_agent.storage.database import open_database, open_readonly
 from lepus_agent.storage.transaction import write_transaction
+from lepus_agent.tasks.verification import LABELS
 from lepus_agent.tracing import Observer, TraceEvent
 
 from .pricing import ModelPrice
@@ -91,6 +92,15 @@ def _save(
 def _public_data(event: TraceEvent, price: ModelPrice | None) -> dict:
     """Only copy explicitly allowed metrics. The full callback is never serialized."""
     raw = event.data
+    if event.kind == "turn.step":
+        data = {}
+        if raw.get("loop_period") in (1, 2):
+            data["loop_period"] = raw["loop_period"]
+        if raw.get("verification") in LABELS:
+            data["verification"] = raw["verification"]
+        if raw.get("answer_adjusted") is True:
+            data["answer_adjusted"] = True
+        return data
     if event.kind == "budget.reserve":
         return {k: raw[k] for k in ("tokens", "blocked") if k in raw}
     if event.kind == "context.prepare":

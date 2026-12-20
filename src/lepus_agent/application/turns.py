@@ -10,6 +10,8 @@ from lepus_agent.learning.lineage import Citation, ReplaySources, capture_replay
 from lepus_agent.provider.base import Message
 from lepus_agent.sessions.history import REPLAY_TURNS
 from lepus_agent.storage.transaction import new_transaction
+from lepus_agent.tasks.history import current_verification
+from lepus_agent.tasks.verification import Verification
 
 from .session import AgentSession
 
@@ -71,6 +73,9 @@ class TurnRecorder:
                     session.db, session.session_id, session.workspace, REPLAY_TURNS
                 )
             return messages
+
+    def verification(self) -> Verification:
+        return current_verification(self.session.db, self.turn_id)
 
     def complete(self, prompt: str, result: TurnResult, memory: MemoryEngine) -> None:
         citations = (

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from lepus_agent.config import context_budget, environment
 from lepus_agent.tasks.report import render_tasks
+from lepus_agent.tasks.verification import LABELS
 from lepus_agent.tracing import TraceEvent
 
 from .history import RunSummary, UsageSummary, list_runs, read_run, usage_summary
@@ -72,6 +73,12 @@ def _stage(span: TraceEvent) -> str:
             label += f" · {target}配额不足，未发送"
     elif span.kind == "turn.step":
         label += f" {span.step}"
+        if period := data.get("loop_period"):
+            label += " · 停止重复调用" if period == 1 else " · 停止交替调用"
+        if state := LABELS.get(data.get("verification")):
+            label += " · " + state
+        if data.get("answer_adjusted"):
+            label += " · 回答已修正"
     elif span.kind == "model.request":
         label += f" {data['request']} · {_PURPOSE[data['purpose']]}"
         if data.get("timeout"):

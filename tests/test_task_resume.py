@@ -105,6 +105,7 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             api.list_tasks(**self.scope)[0].receipts[0].outcome, "confirmed"
         )
+        self.assertEqual(api.list_tasks(**self.scope)[0].verification, "executed")
 
     async def test_second_tool_is_not_run_until_resume_and_final_reply_can_pause(self):
         calls = (

@@ -70,6 +70,7 @@ uv run lepus "用一句话介绍天兔座。"
 | [查看工具参数和执行结果](docs/usage.md#工具权限和运行事件) | `/tools` | `Ctrl+T` |
 | [排查中断与待核对操作](docs/usage.md#任务状态与检查点) | `/tasks [编号]` | `/tasks [编号]` |
 | [开始和恢复长任务](docs/usage.md#暂停和恢复长任务) | `/task start 问题`、`/task resume 编号` | 同 CLI，`/task` 查看用法 |
+| [查看重复调用和执行结果](docs/usage.md#循环检测与结果核对) | `/tasks 编号` 查看当前状态 | 同 CLI，已开启诊断时可用 `/runs 编号` 回看当时的判断 |
 | [复核记忆和用户画像](docs/memory.md) | `/stale`、`/profile` | `Ctrl+R` |
 | [浏览技能库](docs/skills.md#查看和停用技能) | `/skills list` | `Ctrl+K` |
 | [审核技能提案](docs/skill-learning.md#集中审核技能提案) | `/learn review` | `Ctrl+P` |

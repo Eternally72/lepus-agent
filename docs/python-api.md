@@ -143,6 +143,22 @@ async def resume(number, provider, scope, policy):
 - 停止后若 `receipt.needs_confirmation` 为真，宿主应先让用户核对具体操作，再调用 `api.resolve_task(number, "done", **scope)` 或 `api.resolve_task(number, "skip", **scope)`。选择后分别记为 `confirmed`、`skipped`，原操作都不会自动重试。放弃使用 `api.discard_task(number, **scope)`。
 - 暂停期间不提交会话、不触发回答回调或学习。提交成功时原子清除暂存。普通问答、`run_turn` 和只读诊断查询保持原有行为。
 
+## 循环检测与执行结果
+
+`run_agent`、`run_turn` 和 `resume_task` 默认启用[循环检测](usage.md#循环检测与结果核对)。宿主有意轮询时可传 `detect_loops=False`，其他限制保持生效。触发后仅允许一次纯文本请求，仍受原预算约束。若模型继续请求工具，抛出 `api.ToolLoopDetected`，可按其父类 `api.StepLimitExceeded` 捕获。
+
+`run_turn` 返回的 `TurnResult` 和 `read_task` 返回的 `Task` 都有 `loop_period` 和 `verification`。`loop_period` 为 `0`（未触发）、`1`（重复）或 `2`（交替）。`verification` 汇总已知工具结果，和问答是否完成分开。`run_agent` 与 `resume_task` 仍返回文本。回答修正发生在写入会话和调用 `on_answer` 之前。
+
+| `verification` | 含义 |
+| --- | --- |
+| `none`、`executed` | 没有工具结果，或工具已执行或经用户核对完成 |
+| `failed`、`denied`、`partial` | 执行失败、被拒绝、同时有成功和失败或拒绝的调用 |
+| `unverified`、`skipped` | 结果无法确认，或用户核对后决定跳过 |
+| `sandbox`、`pending` | 仅在沙箱中执行，或有待审变更 |
+| `applied`、`discarded`、`undone` | 沙箱变更已写回、已放弃或已撤回 |
+
+`run_turn` 仅使用本轮执行事件。通过 `read_task` 重新查询时还会读取最新的沙箱审核记录。状态不明或有待审变更时优先提示核对。逐项分析请读取 `task.checkpoints` 和 `task.receipts`。启动之前的拒绝或参数错误只有检查点。`receipt.approved` 记录本次工具启动是否经过逐次审批，后续调用仍需独立判权。
+
 ## 在断网副本中执行命令
 
 模型调用通过 `api.ToolPolicy(api.tool_grants("sandbox"), confirm=confirm)` 接入。`confirm` 接收 `ToolCall`，只授权本次执行。即便显式指定 `sandbox_run=allow`，没有确认也不会启动进程。Python 主动调用 `run_sandbox` 时，调用方负责批准命令和输入范围。示例只在空目录运行系统 Python，无需模型。

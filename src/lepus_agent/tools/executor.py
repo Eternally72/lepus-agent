@@ -88,7 +88,12 @@ async def execute_tool(
         emit("tool.denied")
         return ToolResult(call.id, f"用户拒绝了 {call.name} 的变更")
     except ToolExecutionError as exc:
-        emit("tool.failed", "execution_error")
+        # Sandbox reports include known nonzero exits and rejected launches.
+        # An unexpected handler exception may instead leave a write in doubt.
+        emit(
+            "tool.failed",
+            "sandbox_failed" if tool.effect == "sandbox" else "execution_error",
+        )
         return ToolResult(call.id, f"工具执行失败：{exc}")
     except (ValueError, TypeError) as exc:
         emit("tool.failed", "invalid_input")
