@@ -48,8 +48,9 @@ class TransactionTests(unittest.TestCase):
     def test_operation_requiring_its_own_commit_cannot_end_an_outer_write(self):
         with write_transaction(self.db):
             self.db.execute("INSERT INTO entries VALUES ('outer')")
-            with self.assertRaises(sqlite3.OperationalError), new_transaction(
-                self.db, write=True
+            with (
+                self.assertRaises(sqlite3.OperationalError),
+                new_transaction(self.db, write=True),
             ):
                 self.fail("A second transaction cannot own the same connection")
             self.assertTrue(self.db.in_transaction)
@@ -66,7 +67,9 @@ class ConnectionTests(unittest.TestCase):
         self.assertFalse(home.exists())
         with open_database(home) as writer:
             self.assertEqual(writer.execute("PRAGMA foreign_keys").fetchone(), (1,))
-            self.assertFalse(writer.execute("SELECT name FROM sqlite_schema").fetchall())
+            self.assertFalse(
+                writer.execute("SELECT name FROM sqlite_schema").fetchall()
+            )
             writer.execute("CREATE TABLE entries(value)")
             with open_readonly(home) as reader:
                 self.assertEqual(reader.execute("SELECT * FROM entries").fetchall(), [])
@@ -96,11 +99,14 @@ class MigrationTests(unittest.TestCase):
 
     def test_current_profile_does_not_request_a_writer_lock(self):
         home = Path(self.enterContext(TemporaryDirectory()))
-        with open_state(home) as writer, write_transaction(writer):
-            with open_database(home) as other:
-                other.execute("PRAGMA busy_timeout=0")
-                apply_migrations(other, MIGRATIONS)
-                self.assertEqual(schema_version(other), len(MIGRATIONS))
+        with (
+            open_state(home) as writer,
+            write_transaction(writer),
+            open_database(home) as other,
+        ):
+            other.execute("PRAGMA busy_timeout=0")
+            apply_migrations(other, MIGRATIONS)
+            self.assertEqual(schema_version(other), len(MIGRATIONS))
 
 
 class ProfileTests(unittest.TestCase):

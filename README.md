@@ -72,6 +72,8 @@ uv run lepus "用一句话介绍天兔座。"
 
 ## 参与开发
 
+查看[后续开发计划与验收进度](docs/development-plan.md)。
+
 从 [Agent Loop](src/lepus_agent/core/loop.py) 看一次问答如何调用模型和工具。模块分工见[开发指南](docs/development.md)，设计细节见[记忆架构](docs/memory-architecture.md)、[技能方案](docs/skills-plan.md)和[存储与事务](docs/storage-refactor.md)。
 
 外部项目可以通过 [Python API](docs/python-api.md) 在独立目录中运行 Agent 和记忆检索。使用[结构化观测](docs/observability.md)可以检查每一步实际注入的证据、裁剪原因、模型用量和耗时。

@@ -10,10 +10,11 @@ from rich.console import Console
 
 from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import ask
-from lepus_agent.config import Settings
+from lepus_agent.config import Settings, profile_home
 from lepus_agent.events import RunEvent
 from lepus_agent.lepus_cli import skills
 from lepus_agent.memory.profiles import describe_profiles
+from lepus_agent.observability import report
 from lepus_agent.skills import learn_commands
 from lepus_agent.skills.commands import parse_slash
 from lepus_agent.skills.releases import ReleasePreview
@@ -32,6 +33,10 @@ HELP = """ /new [名称]      开始新会话
  /sessions       查看会话列表
  /resume 名称    切换到指定会话
  /history        查看当前对话
+ /runs [编号]    查看当前项目最近运行或执行过程
+ /usage [编号]   查看当前项目或单次运行的模型用量
+ /budget         查看当前会话和项目的 Token 配额
+ /context [编号] 查看最近一次或指定运行的上下文用量
  /summary        查看会话摘要
  /topics [名称]  查看 L1 主题
  /domains [名称] 查看 L2 领域
@@ -163,7 +168,9 @@ def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None
 def _command(chat: Conversation, line: str) -> None:
     command, *rest = line.split(maxsplit=1)
     name = rest[0] if rest else ""
-    if command == "/sessions":
+    if command in report.COMMANDS:
+        print(report.render(chat.home, line, chat.session_id))
+    elif command == "/sessions":
         sessions = chat.sessions()
         for session in sessions:
             current = "*" if chat.session_id == session.session_id else " "
@@ -325,6 +332,9 @@ def main() -> int:
     output = _Answer()
     try:
         overrides = dict(args.tool_permission)
+        if args.prompt and args.prompt.split(maxsplit=1)[0] in report.COMMANDS:
+            print(report.render(profile_home(), args.prompt, args.session))
+            return 0
         if args.prompt is None or args.prompt.split(maxsplit=1)[0] in {
             "/skill",
             "/skills",

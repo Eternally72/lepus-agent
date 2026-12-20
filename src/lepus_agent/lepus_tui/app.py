@@ -18,6 +18,7 @@ from textual.worker import Worker, WorkerState
 
 from lepus_agent.application.runtime import open_registry
 from lepus_agent.events import RunEvent
+from lepus_agent.observability import report
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import READ_ONLY, execute, parse_slash
 from lepus_agent.skills.engine import split_selector
@@ -144,7 +145,12 @@ class LepusApp(App[None]):
         await self._render_session()
 
     def _advance_frame(self) -> None:
-        if not self.app_focus or self.focused is not self.editor:
+        # A queued timer tick can run after Textual removes the last screen.
+        if (
+            not self.screen_stack
+            or not self.app_focus
+            or self.focused is not self.editor
+        ):
             return
         self.editor.advance()
         if (
@@ -269,6 +275,15 @@ class LepusApp(App[None]):
         if not prompt or self.turn is not None:
             return
         command = prompt.split(maxsplit=1)[0]
+        if command in report.COMMANDS:
+            try:
+                text = report.render(self.chat.home, prompt, self.chat.session_id)
+            except TURN_ERRORS as exc:
+                self.status.update(str(exc))
+                return
+            self.editor.load_text("")
+            self.push_screen(SkillDetails("运行诊断 · 当前项目", text))
+            return
         inspecting = command in {"/skill", "/skills", "/learn"}
         if inspecting:
             try:

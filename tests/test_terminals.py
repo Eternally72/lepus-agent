@@ -47,7 +47,111 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         )
         connect = self.enterContext(patch("lepus_agent.cli.openai_provider"))
         self.complete = AsyncMock()
-        connect.return_value.__aenter__.return_value.complete = self.complete
+        self.provider = connect.return_value.__aenter__.return_value
+        self.provider.complete = self.complete
+
+    def test_cli_history_and_usage_are_local_even_without_credentials(self):
+        from lepus_agent.api import TokenUsage
+
+        def run(*args):
+            with (
+                patch("sys.argv", ["lepus", *args]),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(), 0)
+                return out.getvalue()
+
+        os.environ["LEPUS_RECORD_RUNS"] = "true"
+        self.complete.return_value = AssistantMessage(
+            "私密回答", usage=TokenUsage(10, 7, 3)
+        )
+        run("私密输入", "--session", "私密会话")
+        del os.environ["LEPUS_API_KEY"]
+        listing = run("/runs")
+        self.assertIn("#1", listing)
+        self.assertIn("已保存", listing)
+        details = run("/runs 1")
+        self.assertIn("模型请求", details)
+        self.assertIn("17 Token", details)
+        self.assertNotIn("私密", listing + details)
+        summary = run("/usage")
+        context = run("/context")
+        self.assertIn("模型实报输入 10", context)
+        self.assertIn("输出预留 2048", context)
+        self.assertIn("估算", context)
+        self.assertNotIn("私密", context)
+        self.assertIn("缓存 3", summary)
+        self.assertIn("主回答", summary)
+        self.assertEqual(self.complete.await_count, 1)
+
+    async def test_tui_diagnostics_open_locally_without_altering_the_conversation(self):
+        os.environ["LEPUS_RECORD_RUNS"] = "true"
+        self.complete.return_value = AssistantMessage("答复")
+        app = LepusApp(Conversation("internal-session", {}))
+        async with app.run_test(size=(55, 20)) as pilot:
+            app.editor.load_text("问题")
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            events = app.chat.events.copy()
+            for command, visible in (
+                ("/runs", "已保存"),
+                ("/runs 1", "模型请求"),
+                ("/usage 1", "用量未上报"),
+                ("/context", "本地估算"),
+                ("/budget", "单轮上限"),
+            ):
+                app.editor.load_text(command)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn(visible, app.screen.text)
+                self.assertNotIn("internal-session", app.screen.text)
+                await pilot.press("escape")
+            self.assertEqual(app.chat.events, events)
+            self.assertEqual(self.complete.await_count, 1)
+
+    def test_usage_quotes_only_calls_with_sufficient_billing_information(self):
+        from lepus_agent.api import TokenUsage
+
+        os.environ.update(
+            LEPUS_RECORD_RUNS="true",
+            LEPUS_PRICES_CNY='{"test-model":{"input":"2","cached":"0.5","output":"6"}}',
+        )
+        self.complete.return_value = AssistantMessage(
+            "回答", usage=TokenUsage(17, 4, 8)
+        )
+        self.provider.model = "test-model"
+        with (
+            patch("sys.argv", ["lepus", "提问"]),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(main(), 0)
+        with (
+            patch("sys.argv", ["lepus", "/usage"]),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("估算 ¥0.000046", out.getvalue())
+
+    def test_cli_budget_works_even_when_history_is_off(self):
+        os.environ.update(LEPUS_PROJECT_TOKEN_LIMIT="4")
+        self.complete.return_value = AssistantMessage("不应送达")
+        with (
+            patch("sys.argv", ["lepus", "提问"]),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(main(), 1)
+        del os.environ["LEPUS_API_KEY"]
+        with (
+            patch("sys.argv", ["lepus", "/budget"]),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("项目", out.getvalue())
+        self.assertIn("剩余 4", out.getvalue())
+        self.complete.assert_not_awaited()
 
     def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
         for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):

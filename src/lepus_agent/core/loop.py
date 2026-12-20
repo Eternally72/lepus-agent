@@ -11,7 +11,7 @@ from lepus_agent.core.context import (
 from lepus_agent.core.prompt import DEFAULT_IDENTITY, FINAL_ANSWER
 from lepus_agent.events import NO_EVENTS, RunEvents
 from lepus_agent.provider.base import Message, ModelProvider, ProviderError, TextMessage
-from lepus_agent.provider.observed import observed
+from lepus_agent.provider.observed import dispatch, observed
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.skills.engine import ActiveSkill, SkillChoices, SkillRevoked
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
@@ -128,9 +128,12 @@ async def run_turn(
             if active and not loaded:
                 active.emit(events, "skill.loaded", step)
                 loaded = True
-            events.emit("model.started", step=step)
-            if check_active:
-                check_active()
+
+            def start(step=step, check=check_active) -> None:
+                events.emit("model.started", step=step)
+                if check:
+                    check()
+
             # Each request replays a suffix of complete turns. A later tool result
             # can reduce it, so keep the union of what the model actually saw.
             replayed = max(
@@ -140,7 +143,9 @@ async def run_turn(
                     for m in outbound[1 : -len(messages)]
                 ),
             )
-            reply = await provider.complete(outbound, tools=context.tools)
+            reply = await dispatch(
+                provider, outbound, tools=context.tools, on_start=start
+            )
             if check_active:
                 check_active()
             messages.append(reply)

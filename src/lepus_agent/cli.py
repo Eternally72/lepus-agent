@@ -38,6 +38,9 @@ async def ask(
             skill_policy=settings.skills,
             on_event=on_event,
             on_answer=on_answer,
+            record_runs=settings.record_runs,
+            price=settings.price,
+            limits=settings.limits,
         )
 
 

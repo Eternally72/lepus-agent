@@ -54,7 +54,10 @@ for name in sys.modules:
         raise AssertionError(name)
 """
             result = subprocess.run(
-                [sys.executable, "-c", script], capture_output=True, text=True
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -64,7 +67,10 @@ for name in sys.modules:
 
     def test_only_lineage_manages_turn_citations(self):
         for path in PACKAGE.rglob("*.py"):
-            if path in {PACKAGE / "learning/schema.py", PACKAGE / "learning/lineage.py"}:
+            if path in {
+                PACKAGE / "learning/schema.py",
+                PACKAGE / "learning/lineage.py",
+            }:
                 continue
             self.assertNotIn(
                 "skill_memory_inputs", path.read_text(encoding="utf-8"), path

@@ -7,6 +7,8 @@ from dotenv import dotenv_values
 
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
+from lepus_agent.observability.limits import TokenLimits
+from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.database import STATE_FILE
 
@@ -41,6 +43,16 @@ def profile_home(env_file: Path | None = None) -> Path:
     return _home(environment(env_file).get("LEPUS_HOME"))
 
 
+def context_budget(values: dict[str, str | None]) -> ContextBudget:
+    try:
+        return ContextBudget(
+            int(values.get("LEPUS_CONTEXT_TOKENS") or DEFAULT_BUDGET.window),
+            int(values.get("LEPUS_OUTPUT_TOKENS") or DEFAULT_BUDGET.output),
+        )
+    except ValueError as exc:
+        raise ValueError("请检查 LEPUS_CONTEXT_TOKENS 和 LEPUS_OUTPUT_TOKENS") from exc
+
+
 def skill_policy(values: dict[str, str | None], override: str | None) -> SkillPolicy:
     try:
         calls = int(values.get("LEPUS_SKILL_OBSERVATION_CALLS") or "1")
@@ -65,6 +77,9 @@ class Settings:
     memory: MemoryPolicy = DEFAULT_POLICY
     skills: SkillPolicy = DEFAULT_SKILL_POLICY
     max_steps: int = 3
+    record_runs: bool = False
+    price: ModelPrice | None = None
+    limits: TokenLimits | None = None
 
     def __post_init__(self):
         if type(self.max_steps) is not int or self.max_steps < 1:
@@ -90,15 +105,7 @@ class Settings:
         url = urlsplit(base_url)
         if url.scheme not in {"http", "https"} or not url.hostname:
             raise ValueError("LEPUS_BASE_URL 需要填写完整的 HTTP 或 HTTPS 地址")
-        try:
-            budget = ContextBudget(
-                int(values.get("LEPUS_CONTEXT_TOKENS") or DEFAULT_BUDGET.window),
-                int(values.get("LEPUS_OUTPUT_TOKENS") or DEFAULT_BUDGET.output),
-            )
-        except ValueError as exc:
-            raise ValueError(
-                "请检查 LEPUS_CONTEXT_TOKENS 和 LEPUS_OUTPUT_TOKENS"
-            ) from exc
+        budget = context_budget(values)
         try:
             max_steps = int(values.get("LEPUS_MAX_STEPS") or "3")
         except ValueError as exc:
@@ -108,9 +115,13 @@ class Settings:
             raise ValueError(
                 "LEPUS_OUTPUT_PARAMETER 应为 max_completion_tokens 或 max_tokens"
             )
+        record = (values.get("LEPUS_RECORD_RUNS") or "false").strip().lower()
+        if record not in {"true", "false"}:
+            raise ValueError("LEPUS_RECORD_RUNS 应为 true 或 false")
+        model = required("LEPUS_MODEL")
         return cls(
             base_url,
-            required("LEPUS_MODEL"),
+            model,
             required("LEPUS_API_KEY"),
             _home(values.get("LEPUS_HOME")),
             budget,
@@ -118,4 +129,7 @@ class Settings:
             MemoryPolicy.from_values(values | (memory_options or {})),
             skill_policy(values, skill_activation),
             max_steps,
+            record_runs=record == "true",
+            price=ModelPrice.select(values.get("LEPUS_PRICES_CNY"), model),
+            limits=TokenLimits.from_values(values),
         )

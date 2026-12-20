@@ -53,7 +53,9 @@ class ApplicationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(memory_main(), 0)
             listing = await execute(self.home, parse_slash("/skills list"))
             self.assertIn("暂无", listing)
-            Path("SKILL.md").write_text("---\nname: guide\ndescription: 帮助\n---\n检查清单")
+            Path("SKILL.md").write_text(
+                "---\nname: guide\ndescription: 帮助\n---\n检查清单"
+            )
             result = await execute(self.home, parse_slash("/skills install SKILL.md"))
             self.assertIn("已安装", result)
             result = await chat.learn(
@@ -69,16 +71,18 @@ class ApplicationRuntimeTests(unittest.IsolatedAsyncioTestCase):
     def test_operations_exclude_only_the_same_job_and_release_after_error(self):
         for operation in Operation:
             with self.subTest(operation=operation):
-                with self.assertRaisesRegex(RuntimeError, "stop"):
-                    with open_runtime(self.home, operation=operation) as db:
-                        with (
-                            self.assertRaisesRegex(ValueError, "本地操作"),
-                            open_runtime(self.home, operation=operation),
-                        ):
-                            self.fail("duplicate job")
-                        with open_session(self.home, "daily", self.root) as chat:
-                            self.assertIsNot(chat.db, db)
-                        raise RuntimeError("stop")
+                with (
+                    self.assertRaisesRegex(RuntimeError, "stop"),
+                    open_runtime(self.home, operation=operation) as db,
+                ):
+                    with (
+                        self.assertRaisesRegex(ValueError, "本地操作"),
+                        open_runtime(self.home, operation=operation),
+                    ):
+                        self.fail("duplicate job")
+                    with open_session(self.home, "daily", self.root) as chat:
+                        self.assertIsNot(chat.db, db)
+                    raise RuntimeError("stop")
                 with self.assertRaises(sqlite3.ProgrammingError):
                     db.execute("SELECT 1")
                 with open_runtime(self.home, operation=operation) as reopened:
