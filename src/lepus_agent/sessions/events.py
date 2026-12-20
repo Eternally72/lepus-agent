@@ -25,9 +25,12 @@ def append_event(
                                tool_call_id,detail,skill_id,skill_version,skill_trigger)
         SELECT :session_id,:turn_id,:kind,:timestamp,:step,:tool_name,
                :tool_call_id,:detail,:skill_id,:skill_version,:skill_trigger
-        WHERE NOT EXISTS (
+        WHERE :kind IN ('task.paused','task.resumed') OR NOT EXISTS (
             SELECT 1 FROM run_events WHERE turn_id=:turn_id AND kind=:kind
             AND (:kind LIKE 'skill.%' OR (step IS :step AND tool_call_id IS :tool_call_id))
+            AND (:kind NOT IN ('model.started','tool.approval_requested','tool.cancelled')
+                OR id > coalesce((SELECT max(id) FROM run_events
+                                  WHERE turn_id=:turn_id AND kind='task.resumed'),0))
         )
     """,
         asdict(event),

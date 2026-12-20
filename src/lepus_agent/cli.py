@@ -24,6 +24,8 @@ async def ask(
     policy: ToolPolicy | None = None,
     on_event: Callable[[RunEvent], None] | None = None,
     on_answer: Callable[[str], None] | None = None,
+    resumable: bool = False,
+    resume_number: int | None = None,
 ) -> str:
     if policy and not policy.search_url and settings.search_url:
         policy = replace(policy, search_url=settings.search_url)
@@ -44,6 +46,8 @@ async def ask(
             record_runs=settings.record_runs,
             price=settings.price,
             limits=settings.limits,
+            resumable=resumable,
+            resume_number=resume_number,
         )
 
 

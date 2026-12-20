@@ -539,6 +539,8 @@ class Conversation:
         review_install: ReviewInstall | None = None,
         *,
         on_answer: Callable[[str], None] | None = None,
+        resumable: bool = False,
+        resume_number: int | None = None,
     ) -> str:
         self.events.clear()
         settings = self._configured()
@@ -548,14 +550,21 @@ class Conversation:
             on_event(event)
 
         def committed(answer: str) -> None:
-            self.history.extend([("user", prompt), ("assistant", answer)])
+            if resume_number is None:
+                self.history.extend([("user", prompt), ("assistant", answer)])
+            else:
+                events = list(self.events)
+                self.select(events[-1].session_id)
+                self.events.extend(events)
             if on_answer is not None:
                 on_answer(answer)
 
         return await ask(
             prompt,
             settings,
-            session_id=self.session_id,
+            session_id=self.session_id if resume_number is None else None,
+            resumable=resumable,
+            resume_number=resume_number,
             policy=ToolPolicy(self.overrides, confirm, review_install),
             on_event=receive,
             on_answer=committed,

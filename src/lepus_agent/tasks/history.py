@@ -3,10 +3,12 @@
 import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import time
 
 from lepus_agent.observability.scope import scope_key
 from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.locks import lock_held
+from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
 
 
@@ -25,6 +27,7 @@ class ToolReceipt:
     effect: str
     outcome: str
     change: str | None = None
+    needs_confirmation: bool = False
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,8 @@ class Task:
     step: int
     checkpoints: tuple[Checkpoint, ...]
     receipts: tuple[ToolReceipt, ...]
+    resumable: bool = False
+    expires_at: float | None = None
 
 
 def _progress(db: sqlite3.Connection, turn: str, last: int):
@@ -49,7 +54,7 @@ def _progress(db: sqlite3.Connection, turn: str, last: int):
            LEFT JOIN sandbox_receipts r ON r.event_id=run_events.id
            LEFT JOIN sandbox_writes w ON w.revision=r.revision
            WHERE turn_id=? AND id<=?
-             AND (kind LIKE 'turn.%' OR kind LIKE 'model.%' OR kind LIKE 'tool.%')
+             AND (kind LIKE 'turn.%' OR kind LIKE 'model.%' OR kind LIKE 'tool.%' OR kind LIKE 'task.%')
            ORDER BY id""",
         (turn, last),
     ):
@@ -59,7 +64,19 @@ def _progress(db: sqlite3.Connection, turn: str, last: int):
         key = (step, call_id)
         if kind == "tool.started":
             receipts[key] = ToolReceipt(
-                event_id, step, name, detail or "unknown", "unknown", change
+                event_id,
+                step,
+                name,
+                detail or "unknown",
+                "unknown",
+                change,
+                detail != "read",
+            )
+        elif key in receipts and kind in {"task.confirmed", "task.skipped"}:
+            receipts[key] = replace(
+                receipts[key],
+                outcome=kind.removeprefix("task."),
+                needs_confirmation=False,
             )
         elif key in receipts and kind in {
             "tool.succeeded",
@@ -67,23 +84,38 @@ def _progress(db: sqlite3.Connection, turn: str, last: int):
             "tool.failed",
             "tool.denied",
         }:
-            receipts[key] = replace(receipts[key], outcome=kind.removeprefix("tool."))
-    return tuple(checkpoints), tuple(receipts.values())
+            ambiguous = kind == "tool.cancelled" or (
+                kind == "tool.failed" and detail in {"timeout", "execution_error"}
+            )
+            receipts[key] = replace(
+                receipts[key],
+                outcome=kind.removeprefix("tool."),
+                needs_confirmation=ambiguous and receipts[key].effect != "read",
+            )
+    return tuple(checkpoints), receipts
 
 
-def _action(status: str, receipts: tuple[ToolReceipt, ...]) -> str:
+def _action(status: str, receipts: tuple[ToolReceipt, ...], resumable: bool) -> str:
     if status in {"running", "waiting"}:
         return "wait"
     for receipt in receipts:
-        if receipt.effect == "read" or receipt.outcome == "denied":
+        if resumable and receipt.needs_confirmation:
+            return "review"
+        if receipt.effect == "read" or receipt.outcome in {
+            "denied",
+            "skipped",
+            "confirmed",
+        }:
             continue
         if receipt.effect == "sandbox":
             if receipt.change in {"pending", "uncertain"}:
                 return "review"
             if receipt.change != "applied":
                 continue
-        if receipt.outcome != "succeeded" or status != "completed":
+        if receipt.outcome != "succeeded" or (status != "completed" and not resumable):
             return "review"
+    if resumable:
+        return "resume"
     return "done" if status == "completed" else "continue"
 
 
@@ -98,29 +130,45 @@ def _tasks(home: Path, workspace: Path, number: int | None, limit: int) -> list[
         ):
             return []
         with new_transaction(db, write=False):
+            expiry = (
+                "(SELECT expires FROM task_snapshots WHERE turn_id=t.turn_id)"
+                if schema_version(db) >= 33
+                else "NULL"
+            )
             rows = db.execute(
-                """SELECT t.number,t.turn_id,t.status,t.step,t.last_event,r.number,t.lock_name
-                   FROM task_checkpoints t LEFT JOIN diagnostic_runs r
-                     ON r.turn_id=t.turn_id AND r.workspace_key=?
+                f"""SELECT t.number,t.turn_id,t.status,t.step,t.last_event,
+                     (SELECT max(r.number) FROM diagnostic_runs r
+                       WHERE r.turn_id=t.turn_id AND r.workspace_key=?),t.lock_name,{expiry}
+                   FROM task_checkpoints t
                    WHERE t.workspace=? AND (? IS NULL OR t.number=?)
                    ORDER BY t.number DESC LIMIT ?""",
                 (scope_key(project), project, number, number, limit),
             )
             result = []
-            for identifier, turn, status, step, last, run, lock_name in rows:
+            for identifier, turn, status, step, last, run, lock_name, expires in rows:
                 if status in {"running", "waiting"} and not lock_held(home, lock_name):
                     status = "interrupted"
-                points, receipts = _progress(db, turn, last)
+                points, by_call = _progress(db, turn, last)
+                receipts = tuple(by_call.values())
+                resumable = expires is not None and expires > time()
+                if (
+                    expires is not None
+                    and not resumable
+                    and status not in {"running", "waiting"}
+                ):
+                    status = "expired"
                 result.append(
                     Task(
                         identifier,
                         turn,
                         run,
                         status,
-                        _action(status, receipts),
+                        _action(status, receipts, resumable),
                         step,
                         points,
                         receipts,
+                        resumable,
+                        expires,
                     )
                 )
             return result

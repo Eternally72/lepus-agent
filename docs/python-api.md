@@ -113,9 +113,35 @@ for task in api.list_tasks(**scope, limit=10):
 task = api.read_task(number=1, **scope)  # 不存在或属于其他项目时返回 None
 ```
 
-`status` 表示问答状态，可为 `running`、`waiting`、`completed`、`failed`、`cancelled` 或 `interrupted`。`action` 给出当前处理建议，分别为等待 `wait`、已完成 `done`、可重新提问 `continue` 或先核对 `review`。只有完成提交才能认定回答已保存。`continue` 不包含自动恢复或自动重试的授权。
+`status` 表示问答状态，包括 `running`、`waiting`、`completed`、`failed`、`cancelled`、`interrupted`、`paused`、`expired` 和 `discarded`。`action` 给出当前处理建议，分别为等待 `wait`、已完成 `done`、可重新提问 `continue`、可尝试恢复 `resume` 或先核对 `review`。只有完成提交才能认定回答已保存。`continue` 不包含自动恢复或自动重试的授权。
 
 `turn_id` 可关联本轮事件。`run_number` 仅在对应运行诊断可用时返回。`checkpoints` 为按提交顺序排列的事件类型、步骤和时间。`receipts` 按工具真正启动的顺序排列，`event_id` 是启动事件编号。`outcome=unknown` 表示没有收到终态。`change` 指示沙箱提案的最新状态，可能为 `pending`、`applied`、`discarded`、`undone`、`uncertain` 或 `None`。`uncertain` 需先使用 `await api.review_sandbox("check", **scope)` 核对文件，确认后调用 `await api.review_sandbox("reconcile", confirm=review, **scope)` 更新记录。
+
+### 可恢复任务
+
+`run_agent(..., resumable=True)` 开启[本地暂存](usage.md#暂停和恢复长任务)。由受信宿主在另一进程、界面回调或事件监听中调用 `api.request_pause(number, **scope)`。任务在安全边界抛出 `api.TaskPaused`，异常的 `number` 是原任务编号。强制取消和模型故障仍抛出原异常，检查 `list_tasks` 判断能否继续。
+
+```python
+async def start(provider, scope, policy):
+    try:
+        return await api.run_agent(
+            "整理项目运行说明", provider, resumable=True,
+            policy=policy, max_steps=6, **scope,
+        )
+    except api.TaskPaused as paused:
+        print("已暂停", paused.number)
+
+
+async def resume(number, provider, scope, policy):
+    return await api.resume_task(
+        number, provider, policy=policy, max_steps=6, **scope,
+    )
+```
+
+- `resumable` 表示尚有未过期的暂存，`expires_at` 为 Unix 秒。运行中不能抢占会话。恢复不接受新的问题，沿用原会话和 `turn_id`。每次尝试可独立记入 `list_runs`，`task.run_number` 指向最近一条可用记录。
+- 重新传入本次允许使用的 Provider、工具审批回调、记忆与技能策略、步骤和上下文预算。前一次审批不会授权新调用。省略 `limits` 时沿用暂存的 Token 限制。模型已报告的消耗与未结算预留跨恢复累加。
+- 停止后若 `receipt.needs_confirmation` 为真，宿主应先让用户核对具体操作，再调用 `api.resolve_task(number, "done", **scope)` 或 `api.resolve_task(number, "skip", **scope)`。选择后分别记为 `confirmed`、`skipped`，原操作都不会自动重试。放弃使用 `api.discard_task(number, **scope)`。
+- 暂停期间不提交会话、不触发回答回调或学习。提交成功时原子清除暂存。普通问答、`run_turn` 和只读诊断查询保持原有行为。
 
 ## 在断网副本中执行命令
 

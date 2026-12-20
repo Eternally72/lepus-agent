@@ -12,6 +12,9 @@ _STATUS = {
     "failed": "失败",
     "cancelled": "已取消",
     "interrupted": "已中断",
+    "paused": "已暂停",
+    "expired": "已过期",
+    "discarded": "已放弃",
 }
 _ACTION = {"wait": "", "review": "需核对", "continue": "可继续", "done": "回答已保存"}
 _STAGE = {
@@ -26,6 +29,10 @@ _STAGE = {
     "turn.failed": "任务失败",
     "turn.cancelled": "任务取消",
     "turn.completed": "回答已保存",
+    "task.paused": "已暂停",
+    "task.resumed": "恢复任务",
+    "task.confirmed": "用户已核对操作完成",
+    "task.skipped": "用户已核对并跳过",
 }
 _RESULT = {
     "unknown": "结果未知",
@@ -33,6 +40,8 @@ _RESULT = {
     "failed": "执行失败",
     "cancelled": "已取消",
     "denied": "已拒绝",
+    "confirmed": "已核对完成",
+    "skipped": "已核对并跳过",
 }
 _CHANGE = {
     "pending": "待审变更 · /sandbox diff",
@@ -48,6 +57,8 @@ def _summary(task: Task) -> str:
     fields = [f"#{task.number}  {date}", _STATUS[task.status]]
     if task.step:
         fields.append(f"第 {task.step} 步")
+    if task.resumable:
+        fields.append("可恢复任务")
     if task.action in ("continue", "review"):
         fields.append(_ACTION[task.action])
     return " · ".join(fields)
@@ -78,7 +89,20 @@ def render_tasks(home: Path, workspace: Path, number: int | None) -> str:
             label = _CHANGE.get(item.change, "")
             text = f"第 {item.step} 步 · {item.tool} · {_RESULT[item.outcome]}"
             lines.append(f"{text} · {label}" if label else text)
-    if task.action == "review":
+    if task.resumable:
+        until = datetime.fromtimestamp(task.expires_at).strftime("%m-%d %H:%M")
+        if task.status in {"running", "waiting"}:
+            lines.append(f"\n/task pause {number} 请求暂停")
+        else:
+            if any(r.needs_confirmation for r in task.receipts):
+                lines.append(
+                    f"\n先核对未知操作，再输入 /task resolve {number} done 或 skip。"
+                )
+            lines.append(
+                f"\n/task resume {number} 继续  ·  /task discard {number} 放弃"
+            )
+        lines.append(f"本地暂存至 {until}")
+    elif task.action == "review":
         lines.append("\n请先核对已执行的操作，避免重复写入或发送请求。")
     elif task.action == "continue":
         lines.append("\n可以重新提问。未完成的对话没有加入历史。")

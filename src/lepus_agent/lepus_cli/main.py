@@ -18,6 +18,8 @@ from lepus_agent.observability import report
 from lepus_agent.skills import learn_commands
 from lepus_agent.skills.commands import parse_slash
 from lepus_agent.skills.releases import ReleasePreview
+from lepus_agent.tasks.commands import task_command
+from lepus_agent.tasks.snapshots import TaskPaused
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -38,6 +40,7 @@ HELP = """ /new [名称]      开始新会话
  /history        查看当前对话
  /runs [编号]    查看当前项目最近运行或执行过程
  /tasks [编号]   查看当前项目的任务状态、检查点和待核对操作
+ /task           暂存、暂停、恢复或放弃长任务
  /usage [编号]   查看当前项目或单次运行的模型用量
  /budget         查看当前会话和项目的 Token 配额
  /context [编号] 查看最近一次或指定运行的上下文用量
@@ -306,7 +309,14 @@ def _interactive(chat: Conversation, trace: bool) -> int:
             return 0
         output = _Answer(console if tty and console.is_terminal else None)
         try:
-            if line.startswith("/"):
+            task = None
+            if line.split(maxsplit=1)[0] == "/task":
+                task = asyncio.run(task_command(chat.home, line, _confirm_local))
+                if isinstance(task, str):
+                    print(task)
+                    continue
+                line = task.prompt
+            elif line.startswith("/"):
                 _command(chat, line)
                 continue
             asyncio.run(
@@ -316,11 +326,14 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                     _trace if trace else _progress,
                     skills.review_install,
                     on_answer=output,
+                    resumable=task is not None,
+                    resume_number=task.resume if task else None,
                 )
             )
         except KeyboardInterrupt, asyncio.CancelledError:
+            message = "本轮已中断 · /tasks 查看进度" if task else "本轮已取消"
             print(
-                "\n回答已保存，学习已中止" if output.delivered else "\n本轮已取消",
+                "\n回答已保存，学习已中止" if output.delivered else "\n" + message,
                 file=sys.stderr,
             )
         except TURN_ERRORS as exc:
@@ -336,6 +349,7 @@ def main() -> int:
         parser.error("请输入非空问题")
     logging.basicConfig(format="%(name)s: %(message)s")
     output = _Answer()
+    task = None
     try:
         overrides = tool_overrides(args)
         if args.prompt and args.prompt.split(maxsplit=1)[0] == "/sandbox":
@@ -363,15 +377,27 @@ def main() -> int:
             else:
                 _skills(chat, args.prompt)
             return 0
+        if args.prompt.split(maxsplit=1)[0] == "/task":
+            task = asyncio.run(
+                task_command(profile_home(), args.prompt, _confirm_local)
+            )
+            if isinstance(task, str):
+                print(task)
+                return 0
         settings = Settings.load(
             memory_options=memory_options(args), skill_activation=args.skills
         )
-        session_id = uuid4().hex if args.session is None else args.session
-        print(f"会话 ID：{session_id}", file=sys.stderr)
+        session_id = args.session
+        if not (task and task.resume):
+            if session_id is None:
+                session_id = uuid4().hex
+            print(f"会话 ID：{session_id}", file=sys.stderr)
         asyncio.run(
             ask(
-                args.prompt,
+                task.prompt if task else args.prompt,
                 settings,
+                resumable=task is not None,
+                resume_number=task.resume if task else None,
                 session_id=session_id,
                 on_answer=output,
                 policy=ToolPolicy(overrides, _confirm, skills.review_install),
@@ -380,12 +406,18 @@ def main() -> int:
                 else (_progress if settings.memory.write == "review" else None),
             )
         )
+    except TaskPaused as exc:
+        print(str(exc), file=sys.stderr)
+        return 0
     except TURN_ERRORS as exc:
-        logging.getLogger("lepus").error("%s", exc)
+        hint = " · /tasks 查看进度" if task else ""
+        logging.getLogger("lepus").error("%s%s", exc, hint)
         return 1
     except KeyboardInterrupt, asyncio.CancelledError:
         if output.delivered:
             print("回答已保存，学习已中止", file=sys.stderr)
             return 0
+        if task:
+            print("本轮已中断 · /tasks 查看进度", file=sys.stderr)
         return 130
     return 0

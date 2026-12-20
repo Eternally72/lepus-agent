@@ -83,7 +83,9 @@ def _load(
         f"SELECT messages FROM turns WHERE session_id = ? {scope} ORDER BY id DESC LIMIT ?",
         (session_id, *params, REPLAY_TURNS),
     ).fetchall()
-    return [_decode(item) for (turn,) in reversed(rows) for item in json.loads(turn)]
+    return [
+        decode_message(item) for (turn,) in reversed(rows) for item in json.loads(turn)
+    ]
 
 
 def read_history(
@@ -93,14 +95,14 @@ def read_history(
         return _load(db, session_id, workspace) if db is not None else []
 
 
-def _encode(message: Message) -> dict:
+def encode_message(message: Message) -> dict:
     if isinstance(message, TextMessage):
         return asdict(message)
     role = "assistant" if isinstance(message, AssistantMessage) else "tool"
     return {"role": role, **replay_fields(message)}
 
 
-def _decode(row: dict) -> Message:
+def decode_message(row: dict) -> Message:
     match row["role"]:
         case "user":
             return TextMessage("user", row["content"])
@@ -130,7 +132,7 @@ class SessionHistory:
         self, messages: Sequence[Message], *, turn_id: str | None = None
     ) -> None:
         payload = json.dumps(
-            [_encode(message) for message in messages], ensure_ascii=False
+            [encode_message(message) for message in messages], ensure_ascii=False
         )
         with write_transaction(self.db):
             self.db.execute(

@@ -75,6 +75,7 @@ MIGRATIONS = (
     observability.TOKEN_BALANCES,
     sandbox.CHANGES,
     tasks.CHECKPOINTS + sandbox.RECEIPTS,
+    tasks.SNAPSHOTS,
 )
 
 

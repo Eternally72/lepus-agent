@@ -27,16 +27,25 @@ class TurnRecorder:
         *,
         track_sources: bool,
         on_event: Callable[[RunEvent], None] | None = None,
+        turn_id: str | None = None,
     ):
         self.session = session
         self.track_sources = track_sources
         self.on_event = on_event
-        self.turn_id = uuid4().hex
+        self.turn_id = turn_id or uuid4().hex
         self._sources = ReplaySources()
 
-    def start(self) -> RunEvents:
+    def start(
+        self, *, initial_prompt: str | None = None, resume: bool = False
+    ) -> RunEvents:
         events = RunEvents(self.session.session_id, self.turn_id, self._publish)
-        events.emit("turn.started")
+        if resume:
+            events.emit("task.resumed")
+        else:
+            self._publish(
+                RunEvent("turn.started", events.session_id, self.turn_id),
+                initial_prompt=initial_prompt,
+            )
         return events
 
     def tool_event_id(self) -> int:
@@ -89,9 +98,14 @@ class TurnRecorder:
         *,
         citations: Sequence[Citation] = (),
         repeated_turn_ids: Sequence[str] = (),
+        initial_prompt: str | None = None,
     ) -> None:
         if not self.session.record_event(
-            event, messages, citations=citations, repeated_turn_ids=repeated_turn_ids
+            event,
+            messages,
+            citations=citations,
+            repeated_turn_ids=repeated_turn_ids,
+            initial_prompt=initial_prompt,
         ):
             return
         if self.on_event is not None:
