@@ -24,6 +24,7 @@
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
 - `src/lepus_agent/tasks/` 管任务检查点和只读查询。`application/session.py` 在提交事件时同步推进检查点，`application/turns.py` 将已提交的工具启动事件编号提供给沙箱。工具通过 `Tool.effect` 声明读、写、外部请求或沙箱执行，未分类工具在中断后按需核对处理。迁移 32 增加任务、沙箱结果凭据和未完成写入标记。
+- 迁移 33 为显式长任务增加 `task_snapshots`。`tasks/snapshots.py` 按模型回复和同批工具结果的顺序保存进度。`application/resume.py` 核对会话、工作区、记忆与技能，`tools/replay.py` 只复核允许的本地读取。`application/task_lifecycle.py` 处理放弃和过期。恢复沿用同一个 `turn_id`，每次尝试可以有独立诊断。详见[暂停和恢复长任务](usage.md#暂停和恢复长任务)。
 - `tools/sandbox/` 将执行、文件快照和变更审核分开。`backend.py` 启动独立进程组，`_launch.py` 核对实际资源上限，`_guest.py` 在副本内执行。`snapshot.py` 筛选输入，`patch.py` 校验并写回，`review.py` 管本地审批和撤回。变更表在迁移 31 创建。
 - `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁，`releases.py` 核对发布授权并保留发布记录。
 - `src/lepus_agent/learning/` 负责轮次结束后的分流、原话校验、受限分析请求和审核时的复核。`memory/candidates.py` 管记忆候选，`skills/observations.py` 记录技能证据，`skills/classification.py` 分类工具事件，`skills/admission.py` 归并独立任务，`skills/proposals.py` 生成提案。

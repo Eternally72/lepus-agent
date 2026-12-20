@@ -30,6 +30,8 @@ from lepus_agent.skills.proposals import proposals
 from lepus_agent.skills.releases import ReleasePreview
 from lepus_agent.skills.updates import pending_update
 from lepus_agent.storage.database import STATE_FILE
+from lepus_agent.tasks.commands import TaskRequest, task_command
+from lepus_agent.tasks.snapshots import TaskPaused
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
@@ -235,8 +237,9 @@ class LepusApp(App[None]):
                 await self._append(role, content)
         else:
             await self.transcript.mount(Welcome(id="welcome"))
-        self.editor.load_text("")
-        self._idle()
+        if self.turn is None:
+            self.editor.load_text("")
+            self._idle()
 
     async def _append(self, role: str, text: str) -> None:
         if role == "assistant":
@@ -287,7 +290,10 @@ class LepusApp(App[None]):
             self.push_screen(SkillDetails(f"{title} · 当前项目", text))
             return
         inspecting = command in {"/skill", "/skills", "/learn"}
-        if command == "/sandbox":
+        if command == "/task":
+            self.status.update("正在检查任务…")
+            task = self._task_command(prompt)
+        elif command == "/sandbox":
             self.status.update("正在检查沙箱…")
             task = self._sandbox(prompt)
         elif inspecting:
@@ -335,6 +341,23 @@ class LepusApp(App[None]):
         )
         self.turn = self.run_worker(task, name=name)
         self.refresh_bindings()
+
+    async def _task_command(self, line: str) -> None:
+        async def confirm(question: str, preview: str) -> bool:
+            return bool(
+                await self.push_screen_wait(
+                    SkillDetails("核对任务 · 当前项目", preview, question)
+                )
+            )
+
+        try:
+            request = await task_command(self.chat.home, line, confirm)
+        except TURN_ERRORS as exc:
+            request = str(exc)
+        if isinstance(request, str):
+            await self.push_screen_wait(SkillDetails("长任务 · 当前项目", request))
+        else:
+            await self._respond(request.prompt, task=request)
 
     async def _sandbox(self, prompt: str) -> None:
         async def confirm(question: str, preview: str) -> bool:
@@ -456,21 +479,32 @@ class LepusApp(App[None]):
         self._answered = True
         self.call_later(self._append, "assistant", answer)
 
-    async def _respond(self, prompt: str) -> None:
-        await self.transcript.query("#welcome").remove()
-        self.transcript.scroll_end(animate=False)
-        await self._append("user", prompt)
+    async def _respond(self, prompt: str, *, task: TaskRequest | None = None) -> None:
+        def resumed(answer: str) -> None:
+            self._answered = True
+            self.call_later(self._render_session)
+
+        number = task.resume if task else None
+        if number is None:
+            await self.transcript.query("#welcome").remove()
+            self.transcript.scroll_end(animate=False)
+            await self._append("user", prompt)
         try:
             await self.chat.send(
                 prompt,
                 self._confirm,
                 self._on_event,
                 self._review_install,
-                on_answer=self._show_answer,
+                on_answer=resumed if number else self._show_answer,
+                resumable=task is not None,
+                resume_number=number,
             )
+        except TaskPaused as exc:
+            await self._append("notice", str(exc))
         except TURN_ERRORS as exc:
-            await self._append("error", str(exc))
-            if not self.editor.text:
+            hint = " · /tasks 查看进度" if task else ""
+            await self._append("error", str(exc) + hint)
+            if not task and not self.editor.text:
                 self.editor.load_text(prompt)
             return
 
@@ -478,9 +512,14 @@ class LepusApp(App[None]):
         if event.worker is not self.turn:
             return
         if event.state == WorkerState.CANCELLED:
-            await self._append(
-                "notice", "回答已保存，学习已中止" if self._answered else "本轮已中断"
-            )
+            message = "回答已保存，学习已中止" if self._answered else "本轮已中断"
+            if (
+                event.worker.name == "agent"
+                and self.chat.events
+                and self.chat.events[-1].kind == "task.paused"
+            ):
+                message = "任务已暂停 · /tasks 查看进度"
+            await self._append("notice", message)
         if event.state in (
             WorkerState.SUCCESS,
             WorkerState.ERROR,

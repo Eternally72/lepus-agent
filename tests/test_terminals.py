@@ -517,6 +517,134 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(Path("private.txt").exists())
         self.assertEqual(self.complete.await_count, 2)
 
+    def test_cli_resumes_by_task_number_and_never_sends_control_commands(self):
+        def run(line, code=0):
+            with (
+                patch("sys.argv", ["lepus", line]),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(main(), code, err.getvalue())
+                return out.getvalue() + err.getvalue()
+
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(ToolCall("a", "echo", '{"text":"receipt"}'),)),
+            ProviderError("temporary"),
+            AssistantMessage("finished"),
+        ]
+        run("/task start secret question", 1)
+        self.assertEqual(
+            self.complete.await_args_list[0].args[0][-1].content, "secret question"
+        )
+        with patch.dict(os.environ, {"LEPUS_API_KEY": ""}):
+            detail = run("/tasks 1")
+            self.assertIn("/task resume 1", detail)
+            self.assertNotIn("secret", detail)
+            self.assertIn("暂停", run("/task"))
+        self.assertIn("finished", run("/task resume #1"))
+        self.assertIn("receipt", self.complete.await_args.args[0][-1].content)
+        self.assertEqual(self.complete.await_count, 3)
+        self.assertEqual(len(list_sessions(self.home)), 1)
+        self.assertIn("已完成", run("/tasks 1"))
+
+    async def test_tui_resumes_with_original_session_and_no_commands_in_history(self):
+        self.complete.side_effect = [
+            ProviderError("temporary"),
+            AssistantMessage("finished"),
+        ]
+        app = LepusApp(Conversation("private-session", {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/task start original prompt")
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(app.chat.history, [])
+            self.assertEqual(app.editor.text, "")
+            await app.action_new()
+            app.editor.load_text("/tasks 1")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("/task resume 1", app.screen.text)
+            self.assertNotIn("original prompt", app.screen.text)
+            self.assertNotIn("private-session", app.screen.text)
+            await pilot.press("escape")
+            app.editor.load_text("/task resume 1")
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(app.chat.session_id, "private-session")
+            self.assertEqual(
+                app.chat.history,
+                [("user", "original prompt"), ("assistant", "finished")],
+            )
+            self.assertEqual(self.complete.await_count, 2)
+            self.assertTrue(
+                all(
+                    c.args[0][-1].content == "original prompt"
+                    for c in self.complete.await_args_list
+                )
+            )
+
+    def test_cli_rejects_discard_if_task_advanced_while_confirming(self):
+        from unittest.mock import Mock
+
+        from lepus_agent import api
+
+        scope = {"home": self.home, "workspace": Path.cwd()}
+        self.complete.side_effect = ProviderError("offline")
+        with (
+            patch("sys.argv", ["lepus", "/task start pending"]),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(main(), 1)
+
+        async def advance(*args):
+            with self.assertRaises(ProviderError):
+                await api.resume_task(1, Mock(complete=self.complete), **scope)
+            return True
+
+        with (
+            patch("sys.argv", ["lepus", "/task discard 1"]),
+            patch("lepus_agent.lepus_cli.main._confirm_local", advance),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(), 1)
+        self.assertTrue(api.read_task(number=1, **scope).resumable)
+
+    async def test_tui_cancelled_task_allows_offline_discard_only_on_confirmation(self):
+        from lepus_agent import api
+
+        active = asyncio.Event()
+
+        async def wait_for_cancel(*args, **kwargs):
+            active.set()
+            await asyncio.Event().wait()
+
+        self.complete.side_effect = wait_for_cancel
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/task start private content")
+            await pilot.press("enter")
+            await asyncio.wait_for(active.wait(), timeout=3)
+            await pilot.press("escape")
+            await pilot.pause()
+            del os.environ["LEPUS_API_KEY"]
+            scope = {"home": self.home, "workspace": Path.cwd(), "number": 1}
+            self.assertEqual(api.read_task(**scope).status, "paused")
+            for answer, state in [("n", "paused"), ("y", "discarded")]:
+                app.editor.load_text("/task discard 1")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn("清除", app.screen.question)
+                self.assertNotIn("private", app.screen.text)
+                await pilot.press(answer)
+                await pilot.pause()
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(api.read_task(**scope).status, state)
+            self.assertFalse(app.chat.history)
+            self.assertEqual(self.complete.await_count, 1)
+
     def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
         for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):
             stdin = io.StringIO("/exit\n")

@@ -116,6 +116,8 @@ async def execute_calls(
     step: int | None = None,
     check_active: Callable[[], None] | None = None,
     trace: Trace | None = None,
+    reuse: Callable[[int, ToolCall], ToolResult | None] | None = None,
+    finished: Callable[[ToolResult], None] | None = None,
 ) -> list[ToolResult]:
     """Finish each call before starting the next one in the same assistant turn."""
     # Validate the entire batch before any handler can change external state.
@@ -130,7 +132,10 @@ async def execute_calls(
 
     results = []
     trace = trace if trace is not None else Trace(None)
-    for call in calls:
+    for index, call in enumerate(calls):
+        if reuse and (result := reuse(index, call)) is not None:
+            results.append(result)
+            continue
         with trace.span(
             "tool.execute", step=step, name=call.name, call_id=call.id
         ) as info:
@@ -145,4 +150,6 @@ async def execute_calls(
                     diagnostics=info if trace else None,
                 )
             )
+        if finished:
+            finished(results[-1])
     return results

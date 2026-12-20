@@ -92,6 +92,24 @@ class TokenMeter:
     project: str
     session: str
     used: int = 0
+    save_usage: Callable[[int], None] | None = None
+
+    def check_available(self) -> None:
+        """Do not resume pending work after exhausting a cumulative allowance."""
+        if self.limits.run is not None and self.used >= self.limits.run:
+            raise TokenLimitExceeded("本轮 Token 配额已用完")
+        for scope, key, limit in (
+            ("session", self.session, self.limits.session),
+            ("project", "", self.limits.project),
+        ):
+            if limit is None:
+                continue
+            row = self.db.execute(
+                "SELECT charged + pending FROM token_balances WHERE workspace_key=? AND session_key=?",
+                (self.project, key),
+            ).fetchone()
+            if (row[0] if row else 0) >= limit:
+                raise TokenLimitExceeded(f"{_LABELS[scope]} Token 配额已用完")
 
     def reserve(
         self, messages: Sequence[Message], tools: Sequence[ToolDefinition]
@@ -115,8 +133,10 @@ class TokenMeter:
 
             if self.limits.run is not None:
                 check("run", self.limits.run, self.used)
-            if enabled:
+            if enabled or self.save_usage:
                 with new_transaction(self.db, write=True):
+                    if self.save_usage:
+                        self.save_usage(self.used + amount)
                     for scope, key, limit in enabled:
                         row = self.db.execute(
                             "SELECT charged + pending FROM token_balances WHERE workspace_key=? AND session_key=?",
@@ -136,10 +156,12 @@ class TokenMeter:
                 usage.input_tokens + usage.output_tokens, usage.total_tokens or 0
             )
             self.used += actual - amount
-            if not enabled:
+            if not enabled and not self.save_usage:
                 return
             try:
                 with new_transaction(self.db, write=True):
+                    if self.save_usage:
+                        self.save_usage(self.used)
                     self.db.executemany(
                         """UPDATE token_balances SET charged=charged+?, pending=pending-?
                            WHERE workspace_key=? AND session_key=?""",

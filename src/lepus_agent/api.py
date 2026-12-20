@@ -2,8 +2,9 @@
 
 from .application.migrations import open_state
 from .application.runtime import open_local_memory, open_registry, open_session
+from .application.task_lifecycle import discard_task
 from .config import Settings
-from .core.agent import run_agent
+from .core.agent import resume_task, run_agent
 from .core.context import ContextBudget, ContextBudgetExceeded
 from .core.loop import StepLimitExceeded, TurnResult, run_turn
 from .events import RunEvent
@@ -47,7 +48,9 @@ from .provider.base import (
 from .provider.openai import OpenAIProvider, openai_provider
 from .shared.references import MemoryReference
 from .skills.policy import SkillPolicy
+from .tasks.controls import resolve_task
 from .tasks.history import Checkpoint, Task, ToolReceipt, list_tasks, read_task
+from .tasks.snapshots import TaskPaused, request_pause
 from .tools import Permission, Tool, ToolCall, ToolDefinition, ToolPolicy, ToolResult
 from .tools.permissions import tool_grants
 from .tools.sandbox.backend import SandboxStatus, SandboxUnavailable, sandbox_status
@@ -95,6 +98,7 @@ __all__ = [
     "SkillPolicy",
     "StepLimitExceeded",
     "Task",
+    "TaskPaused",
     "TextMessage",
     "TokenBalance",
     "TokenLimitExceeded",
@@ -114,6 +118,7 @@ __all__ = [
     "assess",
     "decide",
     "declare",
+    "discard_task",
     "domains",
     "list_runs",
     "list_tasks",
@@ -127,6 +132,9 @@ __all__ = [
     "read_run",
     "read_task",
     "recall",
+    "request_pause",
+    "resolve_task",
+    "resume_task",
     "review_profile",
     "review_sandbox",
     "run_agent",

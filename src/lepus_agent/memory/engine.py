@@ -55,12 +55,16 @@ class MemoryEngine:
         self._searched = False
         self._search_mismatch = False
         self.profile_ids: list[str] = []
-        self._retrieved: dict[tuple[str, int], str] = {}
+        self._retrieved: dict[tuple[str, int], tuple[Memory, bool]] = {}
 
     def track(self, items: Iterable[Memory], *, search: bool = False) -> None:
         """Keep retrieval provenance in this turn only, including explicit searches."""
         for item in items:
-            self._retrieved[item.id, item.version] = item.content
+            key = item.id, item.version
+            self._retrieved[key] = (
+                item,
+                search or self._retrieved.get(key, (None, False))[1],
+            )
             if search:
                 # Keep the tool output intact. Check it against the user's
                 # original question, not a possibly much broader tool query.
@@ -70,10 +74,24 @@ class MemoryEngine:
                 if self._details:
                     self._details = self._details.difference(terms(item.content))
 
+    def source_versions(self) -> list[tuple[str, int, int, str, bool]]:
+        """References only. A task must reload the original versions before reuse."""
+        return [
+            (item.id, item.version, item.latest, item.status(), searched)
+            for item, searched in self._retrieved.values()
+        ]
+
+    def restore_sources(self, versions) -> None:
+        for key, version, latest, status, searched in versions:
+            item = self.store.get(key, version=version, history=True)
+            if item.latest != latest or item.status() != status:
+                raise ValueError("引用的记忆已变化，不能继续原任务")
+            self.track([item], search=searched)
+
     def citations(self, *texts: str, replay: Iterable[Source] = ()) -> list[Citation]:
         retrieved = (
-            (key, version, content)
-            for (key, version), content in self._retrieved.items()
+            (item.id, item.version, item.content)
+            for item, _ in self._retrieved.values()
         )
         return cited_versions(*texts, retrieved=retrieved, replay=replay)
 

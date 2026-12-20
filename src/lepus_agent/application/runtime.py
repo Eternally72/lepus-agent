@@ -15,6 +15,7 @@ from lepus_agent.tracing import Observer
 
 from .migrations import open_state, validate_home
 from .session import AgentSession
+from .task_lifecycle import expire_tasks
 
 
 class Operation(StrEnum):
@@ -45,6 +46,7 @@ def open_runtime(
     )
     with guard, open_state(home) as db:
         db.finish_forget()
+        expire_tasks(db, home)
         yield db
 
 

@@ -33,6 +33,7 @@ class AgentSession(SessionHistory):
         *,
         citations: Sequence[Citation] = (),
         repeated_turn_ids: Sequence[str] = (),
+        initial_prompt: str | None = None,
     ) -> bool:
         """Own the commit so a successful insert is safe to publish immediately."""
         with new_transaction(self.db, write=True):
@@ -44,5 +45,11 @@ class AgentSession(SessionHistory):
                 bind_citations(self.db, event.turn_id, citations, repeated_turn_ids)
             if self.workspace is not None:
                 record_usage(self.db, str(self.workspace), event)
-                record_checkpoint(self.db, self.workspace, event, event_id)
+                record_checkpoint(
+                    self.db,
+                    self.workspace,
+                    event,
+                    event_id,
+                    initial_prompt=initial_prompt,
+                )
             return True
