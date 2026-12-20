@@ -8,12 +8,15 @@ from lepus_agent.core.context import (
     ContextBudgetExceeded,
     TurnContext,
 )
-from lepus_agent.core.prompt import DEFAULT_IDENTITY
+from lepus_agent.core.prompt import DEFAULT_IDENTITY, FINAL_ANSWER
 from lepus_agent.events import NO_EVENTS, RunEvents
 from lepus_agent.provider.base import Message, ModelProvider, ProviderError, TextMessage
+from lepus_agent.provider.observed import observed
+from lepus_agent.shared.references import MemoryReference
 from lepus_agent.skills.engine import ActiveSkill, SkillChoices, SkillRevoked
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
 from lepus_agent.tools.skills import skill_view_tool
+from lepus_agent.tracing import Observer, Trace, trace_for
 
 logger = logging.getLogger(__name__)
 
@@ -42,25 +45,36 @@ async def run_turn(
     budget: ContextBudget = DEFAULT_BUDGET,
     events: RunEvents = NO_EVENTS,
     policy: ToolPolicy | None = None,
-    references: Callable[[], Sequence[str]] | None = None,
+    references: Callable[[], Sequence[str | MemoryReference]] | None = None,
+    planned_references: Sequence[dict] = (),
+    cache_history: bool = False,
+    on_trace: Observer | Trace | None = None,
     summary: Callable[[int], str] | None = None,
     skill: ActiveSkill | SkillChoices | None = None,
 ) -> TurnResult:
     """Run one turn without changing the supplied history."""
-    if max_steps < 1:
+    trace = trace_for(on_trace, events.turn_id)
+    provider = observed(provider, trace, "main")
+    if type(max_steps) is not int or max_steps < 1:
         raise ValueError("max_steps 必须大于零")
 
     def make_context(
-        registry: ToolRegistry, active: ActiveSkill | None = None
+        registry: ToolRegistry,
+        active: ActiveSkill | None = None,
+        *,
+        final: bool = False,
     ) -> TurnContext:
         return TurnContext(
-            TextMessage("system", system_prompt),
+            TextMessage(
+                "system", system_prompt + ("\n\n" + FINAL_ANSWER if final else "")
+            ),
             history,
-            registry.definitions,
+            () if final else registry.definitions,
             budget,
             references,
             summary,
             skill=active,
+            cache_history=cache_history,
         )
 
     messages: list[Message] = [TextMessage("user", prompt)]
@@ -94,72 +108,87 @@ async def run_turn(
 
     replayed = 0
     for step in range(1, max_steps + 1):
-        check_active = active.check_active if active else None
-        logger.debug("请求模型，第 %d/%d 步", step, max_steps)
-        try:
-            outbound = context.prepare(messages)
+        with trace.span("turn.step", step=step):
+            check_active = active.check_active if active else None
+            logger.debug("请求模型，第 %d/%d 步", step, max_steps)
+            try:
+                with trace.span("context.prepare") as info:
+                    outbound = context.prepare(
+                        messages,
+                        details=info if trace else None,
+                        planned=planned_references,
+                    )
+                if active and not loaded:
+                    active.check_active()
+            except (ContextBudgetExceeded, SkillRevoked) as exc:
+                if active and not loaded:
+                    reason = "revoked" if isinstance(exc, SkillRevoked) else "budget"
+                    active.emit(events, "skill.skipped", step, detail=reason)
+                raise
             if active and not loaded:
-                active.check_active()
-        except (ContextBudgetExceeded, SkillRevoked) as exc:
-            if active and not loaded:
-                reason = "revoked" if isinstance(exc, SkillRevoked) else "budget"
-                active.emit(events, "skill.skipped", step, detail=reason)
-            raise
-        if active and not loaded:
-            active.emit(events, "skill.loaded", step)
-            loaded = True
-        events.emit("model.started", step=step)
-        if check_active:
-            check_active()
-        # Each request replays a suffix of complete turns. A later tool result
-        # can reduce it, so keep the union of what the model actually saw.
-        replayed = max(
-            replayed,
-            sum(
-                isinstance(m, TextMessage) and m.role == "user"
-                for m in outbound[1 : -len(messages)]
-            ),
-        )
-        reply = await provider.complete(outbound, tools=context.tools)
-        if check_active:
-            check_active()
-        messages.append(reply)
-        if (
-            selector
-            and choices
-            and not any(
-                call.name == selector.definition.name for call in reply.tool_calls
+                active.emit(events, "skill.loaded", step)
+                loaded = True
+            events.emit("model.started", step=step)
+            if check_active:
+                check_active()
+            # Each request replays a suffix of complete turns. A later tool result
+            # can reduce it, so keep the union of what the model actually saw.
+            replayed = max(
+                replayed,
+                sum(
+                    isinstance(m, TextMessage) and m.role == "user"
+                    for m in outbound[1 : -len(messages)]
+                ),
             )
-        ):
-            choices.skipped(events, "not_selected")
-            choices = None
-        if not reply.tool_calls:
-            if not reply.content:
-                raise ProviderError("模型回复缺少文本或工具调用")
-            return TurnResult(reply.content, tuple(messages), replayed)
-        if step == max_steps:
-            break
-        messages.extend(
-            await execute_calls(
-                reply.tool_calls,
-                registry,
-                policy=policy,
-                events=events,
-                step=step,
-                check_active=check_active,
+            reply = await provider.complete(outbound, tools=context.tools)
+            if check_active:
+                check_active()
+            messages.append(reply)
+            if (
+                selector
+                and choices
+                and not any(
+                    call.name == selector.definition.name for call in reply.tool_calls
+                )
+            ):
+                choices.skipped(events, "not_selected")
+                choices = None
+            if not reply.tool_calls:
+                if not reply.content:
+                    raise ProviderError("模型回复缺少文本或工具调用")
+                return TurnResult(reply.content, tuple(messages), replayed)
+            if step == max_steps:
+                break
+            messages.extend(
+                await execute_calls(
+                    reply.tool_calls,
+                    registry,
+                    policy=policy,
+                    events=events,
+                    step=step,
+                    check_active=check_active,
+                    trace=trace,
+                )
             )
-        )
-        if selector:
-            # A selection is only available on the first request, even if ignored.
-            selector = None
-            if choices:
-                active = choices.selected
-                if active:
-                    active.emit(events, "skill.selected", step)
-                else:
-                    choices.skipped(events)
-            registry = ToolRegistry(tools)
-            context = make_context(registry, active)
+            if selector:
+                # A selection is only available on the first request, even if ignored.
+                selector = None
+                if choices:
+                    active = choices.selected
+                    if active:
+                        active.emit(events, "skill.selected", step)
+                    else:
+                        choices.skipped(events)
+                registry = ToolRegistry(tools)
+                context = make_context(registry, active)
+            # No execution slot after the final request. Rebuild so the
+            # instructions and the tool budget agree with the wire request.
+            if step + 1 == max_steps and all(
+                (tool := registry.get(call.name)) is not None
+                and tool.final_answer_on_limit
+                for call in reply.tool_calls
+            ):
+                context = make_context(registry, active, final=True)
 
     raise StepLimitExceeded(f"达到模型请求上限（{max_steps} 次），模型仍请求调用工具")
 

@@ -30,20 +30,37 @@ class ReviewEntry:
 
 
 def describe_inbox(
-    registry: SkillRegistry, memory: MemoryPolicy, skills: SkillPolicy
+    registry: SkillRegistry,
+    memory: MemoryPolicy,
+    skills: SkillPolicy,
+    *,
+    show_ids: bool = True,
 ) -> str:
     """Only show entries visible through the corresponding host-side review."""
+    pending = (
+        candidates.pending(registry.db, Path(registry.workspace), memory)
+        if memory.read != "off"
+        else []
+    )
+    pending_skills = proposals(registry, pending_only=True) if skills.observing else []
+    if not show_ids:
+        lines = ["当前项目 · 待审"]
+        if pending:
+            lines.append(f"记忆候选  {len(pending)} 项    Ctrl+R")
+        if pending_skills:
+            lines.append(f"技能提案  {len(pending_skills)} 项    Ctrl+P")
+        if not pending and not pending_skills:
+            lines.append("暂无可见的待审项")
+        return "\n".join(lines)
     entries = []
     hints = []
     if memory.read != "off":
-        pending = candidates.pending(registry.db, Path(registry.workspace), memory)
         entries.extend(
             ReviewEntry("记忆候选", item.id, (item.turn_id,))
             for item in pending[:_MAX_PER_KIND]
         )
         hints.append("记忆详情   /review 或 Ctrl+R")
     if skills.observing:
-        pending_skills = proposals(registry, pending_only=True)
         entries.extend(
             ReviewEntry(
                 "技能提案",

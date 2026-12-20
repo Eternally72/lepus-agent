@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable, Sequence
 
 from lepus_agent.events import NO_EVENTS, RunEvents
+from lepus_agent.tracing import Trace
 
 from .base import Permission, ToolCall, ToolDeclined, ToolResult
 from .permissions import ToolPolicy
@@ -21,8 +22,11 @@ async def execute_tool(
     events: RunEvents = NO_EVENTS,
     step: int | None = None,
     check_active: Callable[[], None] | None = None,
+    diagnostics: dict | None = None,
 ) -> ToolResult:
     def emit(kind: str, detail: str | None = None) -> None:
+        if diagnostics is not None:
+            diagnostics.update(outcome=kind, reason=detail)
         events.emit(
             kind, step=step, tool_name=call.name, tool_call_id=call.id, detail=detail
         )
@@ -96,6 +100,7 @@ async def execute_calls(
     events: RunEvents = NO_EVENTS,
     step: int | None = None,
     check_active: Callable[[], None] | None = None,
+    trace: Trace | None = None,
 ) -> list[ToolResult]:
     """Finish each call before starting the next one in the same assistant turn."""
     # Validate the entire batch before any handler can change external state.
@@ -109,15 +114,20 @@ async def execute_calls(
         seen.add(call.id)
 
     results = []
+    trace = trace if trace is not None else Trace(None)
     for call in calls:
-        results.append(
-            await execute_tool(
-                call,
-                registry,
-                policy=policy,
-                events=events,
-                step=step,
-                check_active=check_active,
+        with trace.span(
+            "tool.execute", step=step, name=call.name, call_id=call.id
+        ) as info:
+            results.append(
+                await execute_tool(
+                    call,
+                    registry,
+                    policy=policy,
+                    events=events,
+                    step=step,
+                    check_active=check_active,
+                    diagnostics=info if trace else None,
+                )
             )
-        )
     return results

@@ -67,6 +67,70 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.decision.content, str(different))
         self.assertIn("未找到", different[1].args[0][-1].content)
 
+    async def test_dynamic_block_is_not_persisted_or_replayed_after_removal(self):
+        opts = {
+            "session_id": "stable",
+            "memory_policy": MemoryPolicy(cache_history=True),
+        }
+        await self.send(**opts)
+        events = []
+        calls = await self.send(
+            request("echo", text="ping"), on_trace=events.append, **opts
+        )
+        for call in calls:
+            messages = call.args[0]
+            self.assertEqual(
+                messages[1:3], [TextMessage("user", "青禾构建"), AssistantMessage("ok")]
+            )
+            self.assertEqual(messages[3].role, "system")
+            self.assertIn(self.decision.content, messages[3].content)
+            self.assertEqual(messages[4], TextMessage("user", "青禾构建"))
+        self.assertEqual(
+            [
+                e.data["memory_after_history"]
+                for e in events
+                if e.kind == "context.prepare"
+            ],
+            [True, True],
+        )
+        self.store.archive(self.decision.id, self.decision.version)
+        later = await self.send(**opts)
+        self.assertNotIn(self.decision.content, str(later))
+        self.assertEqual(
+            sum(getattr(m, "role", None) == "system" for m in later[0].args[0]), 1
+        )
+
+    async def test_search_keeps_the_record_but_rechecks_its_relevance_to_the_turn(self):
+        note = self.store.record("工单 QA-824 的临时存放点是东楼。")
+        for question, warn in (
+            ("请确认工单 QA-824 的交货地址。", True),
+            ("工单 QA-824 的临时存放点在哪里？", False),
+        ):
+            events = []
+            mock = AsyncMock(
+                side_effect=[
+                    request("memory_search", query="QA-824"),
+                    AssistantMessage("已核对"),
+                ]
+            )
+            await run_agent(
+                question,
+                Mock(complete=mock),
+                home=self.home,
+                workspace=self.workspace,
+                on_trace=events.append,
+            )
+            first, second = [call.args[0] for call in mock.await_args_list]
+            self.assertEqual(note.content not in first[0].content, warn)
+            self.assertIn(note.content, second[-1].content)
+            steps = [
+                [r["key"] for r in e.data["injected"]]
+                for e in events
+                if e.kind == "context.prepare"
+            ]
+            self.assertNotIn("search_mismatch", steps[0])
+            self.assertEqual("search_mismatch" in steps[1], warn)
+
     async def test_auto_and_tool_recall_share_lifecycle_policy(self):
         self.store.rate(self.reason.id, 1, confidence=0.1)
         for enabled in (True, False):
@@ -81,6 +145,27 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(self.reason.content, text)
                     self.assertEqual("待复核（可信度低）" in text, enabled)
         self.assertIsNone(self.store.get(self.reason.id).confirmed_at)
+
+    async def test_only_the_final_request_after_search_is_reserved_for_an_answer(self):
+        searches = [
+            AssistantMessage(
+                tool_calls=(ToolCall(str(n), "memory_search", '{"query":"青禾"}'),)
+            )
+            for n in (1, 2)
+        ]
+        calls = await self.send(*searches, max_steps=3)
+        self.assertTrue(all(call.kwargs["tools"] for call in calls[:2]))
+        self.assertEqual(calls[2].kwargs["tools"], ())
+        self.assertIn("工具调用已结束", calls[2].args[0][0].content)
+        self.assertNotIn("工具调用已结束", calls[1].args[0][0].content)
+        self.assertIn(self.decision.content, calls[2].args[0][-1].content)
+        (first,) = await self.send(max_steps=1)
+        self.assertTrue(first.kwargs["tools"])
+        mixed = AssistantMessage(
+            tool_calls=(*searches[0].tool_calls, ToolCall("e", "echo", '{"text":"X"}'))
+        )
+        last = (await self.send(mixed, max_steps=2))[-1]
+        self.assertTrue(last.kwargs["tools"])
 
     async def test_off_disables_markdown_lookup_and_mutation_even_with_overrides(self):
         MemoryStore(self.home / "memories").update("user", "add", "hidden marker")

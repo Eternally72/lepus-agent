@@ -32,6 +32,7 @@ async def ask(
             workspace=Path.cwd(),
             session_id=session_id,
             budget=settings.budget,
+            max_steps=settings.max_steps,
             policy=policy,
             memory_policy=settings.memory,
             skill_policy=settings.skills,

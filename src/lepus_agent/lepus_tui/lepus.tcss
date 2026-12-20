@@ -1,148 +1,219 @@
-$lepus-base: #11141e;
-$lepus-panel: #1b2030;
-$lepus-light: #e3e7f7;
-$lepus-dim: #a2acc6;
-$lepus-iris: #b5a1ff;
-$lepus-mint: #7fd9cd;
-
 Screen {
-    background: $lepus-base;
-    color: $lepus-light;
+    align-horizontal: center;
+    background: $background;
+    color: $foreground;
 }
+VerticalScroll, OptionList, TextArea {
+    scrollbar-size: 1 1;
+    scrollbar-background: transparent;
+    scrollbar-color: $accent;
+    scrollbar-color-hover: $primary;
+}
+
+/* The frame stays full-width. Keep the reader and the composer aligned. */
 #top {
     height: 3;
-    padding: 1 2;
-    background: $lepus-panel;
+    padding: 1 2 0 2;
+    border-bottom: solid $foreground 12%;
 }
 #brand {
     width: auto;
-    color: #ffffff;
+    color: $primary;
     text-style: bold;
-    padding-right: 2;
 }
-#session {
-    width: 1fr;
-    color: $lepus-dim;
+#separator {
+    width: auto;
+    color: $accent;
+    padding: 0 2;
+}
+#session, #review-count {
+    height: 1;
+    color: $muted;
     text-overflow: ellipsis;
     text-wrap: nowrap;
 }
-#model {
-    width: auto;
-    max-width: 45%;
-    text-overflow: ellipsis;
-    text-wrap: nowrap;
-    color: $lepus-mint;
-    padding-left: 1;
+#session { width: 1fr; }
+#review-count { width: auto; margin-left: 1; color: $primary; }
+#top.minimal #separator, #top.minimal #session { display: none; }
+#top.minimal #brand { width: 1fr; }
+#top.minimal #review-count { max-width: 6; }
+#theme, #send {
+    height: 1;
+    min-width: 9;
+    border: none;
+    color: $primary;
+    background: $tint;
+    text-style: bold;
+    margin-left: 1;
+    padding: 0 1;
 }
-#review-count {
-    width: auto;
-    color: $lepus-iris;
-    text-wrap: nowrap;
+#theme { margin-left: 2; }
+#theme:hover, #send:hover, #theme:focus, #send:focus {
+    background: $primary;
+    color: $surface;
+}
+
+#reader { height: 1fr; }
+#conversation {
+    width: 100%;
+    max-width: 104;
+    height: 1fr;
 }
 #messages {
     height: 1fr;
-    padding: 0 2;
-    scrollbar-size: 1 1;
+    width: 100%;
+    padding: 0 3;
 }
 #welcome {
     height: 1fr;
     content-align: center middle;
-    color: #ffffff;
+    color: $foreground;
+}
+.question {
+    width: 100%;
+    align-horizontal: right;
+    margin-top: 1;
 }
 .user {
-    margin-top: 1;
+    width: auto;
+    max-width: 84%;
     padding: 0 1;
-    border-left: thick $lepus-iris;
-    background: #262337;
+    background: $tint;
+}
+.user-label {
+    width: auto;
+    padding-left: 1;
+    color: $muted;
+    text-style: bold;
 }
 .author {
     margin-top: 1;
     text-style: bold;
-    color: $lepus-mint;
+    color: $primary;
 }
-.error { color: #ff9c9c; }
-.notice { color: $lepus-dim; }
-#status {
-    height: auto;
-    max-height: 3;
-    padding: 0 2;
-    color: $lepus-dim;
-}
+.assistant { padding: 0 0 0 2; }
+.error { color: $error; margin-top: 1; }
+.notice { color: $muted; margin-top: 1; }
+
 #compose {
-    margin: 0 1;
+    margin: 1 2 0 2;
     padding: 0 1;
-    height: 5;
-    border: round #505977;
-    background: $lepus-panel;
+    height: auto;
+    border: round $foreground 25%;
+    border-subtitle-color: $accent;
+    background: $surface;
     align-vertical: middle;
 }
-#compose:focus-within { border: round $lepus-iris; }
+#compose:focus-within { border: round $accent; }
+#chevron {
+    width: 2;
+    color: $primary;
+    text-style: bold;
+}
 #prompt, #prompt:focus {
     width: 1fr;
-    height: 3;
+    height: auto;
+    min-height: 1;
+    max-height: 5;
     padding: 0;
     border: none;
-    background: $lepus-panel;
-    color: $lepus-light;
-    scrollbar-size: 1 1;
+    background: $surface;
+    color: $foreground;
 }
-#send {
-    min-width: 10;
-    border: none;
-    background: $lepus-iris;
-    color: $lepus-base;
-    text-style: bold;
-    margin-left: 1;
+#prompt > .text-area--placeholder { color: $muted; }
+#prompt > .text-area--cursor { color: $foreground; background: $accent; }
+#prompt > .text-area--selection { color: $foreground; background: $tint; }
+#status {
+    padding: 0 3;
+    color: $muted;
+    width: 100%;
+    height: auto;
+    min-height: 1;
+    max-height: 3;
+    text-align: center;
 }
-#send:hover { background: $lepus-mint; }
 Footer {
-    background: $lepus-base;
-    color: $lepus-dim;
-    padding-left: 1;
+    background: $background;
+    color: $muted;
+    height: 1;
+    align-horizontal: center;
 }
-FooterKey .footer-key--key { color: $lepus-iris; background: $lepus-panel; }
+FooterKey, FooterKey .footer-key--key, FooterKey .footer-key--description {
+    background: transparent;
+}
+FooterKey .footer-key--key { color: $primary; }
+FooterKey .footer-key--description { color: $muted; }
+FooterKey:hover { background: $tint; }
+
 ModalScreen {
     align: center middle;
-    background: #080913 70%;
+    background: #15191C 35%;
 }
 .panel {
     width: 88%;
     max-width: 84;
     height: 80%;
-    border: round $lepus-iris;
+    border: round $accent;
     padding: 0 2;
-    background: $lepus-panel;
+    background: $surface;
 }
 .panel VerticalScroll, .panel OptionList {
     height: 1fr;
-    background: $lepus-panel;
+    background: $surface;
     border: none;
-    scrollbar-size: 1 1;
 }
 #skill-search, #skill-search:focus {
     height: 1;
     padding: 0 1;
     border: none;
-    background: $lepus-base;
-    color: $lepus-mint;
+    background: $background;
+    color: $primary;
 }
+.panel OptionList { padding: 0; background-tint: transparent; }
 .panel OptionList > .option-list--option { padding: 0 1; }
-.panel OptionList:focus > .option-list--option-highlighted {
-    color: $lepus-light;
-    background: #443a68;
+.panel OptionList > .option-list--option-highlighted {
+    color: $foreground;
+    background: $tint;
+    text-style: bold;
 }
-.title { color: $lepus-mint; text-style: bold; margin-bottom: 1; }
-.tabs { color: $lepus-iris; margin-bottom: 1; }
-Screen.compact .tabs { margin-bottom: 0; }
-.hint { color: $lepus-dim; margin-top: 1; }
+.title { color: $primary; text-style: bold; margin-bottom: 1; }
+.tabs { color: $primary; margin-bottom: 1; }
+.hint { color: $muted; margin-top: 1; }
 .empty { height: 1fr; }
 #decisions { height: 3; align: right middle; }
-#decisions Button { margin-left: 1; min-width: 12; border: none; }
-#decisions Button:focus { text-style: bold underline; }
-#allow { background: $lepus-iris; color: $lepus-base; border: none; }
+#decisions Button {
+    margin-left: 1;
+    min-width: 12;
+    border: none;
+    background: $tint;
+    color: $foreground;
+}
+#decisions Button:focus, #decisions Button:hover { text-style: bold underline; }
+#decisions #allow { background: $primary; color: $surface; }
 Approval .panel { max-height: 22; }
-Screen.compact #top { height: 1; padding: 0 2; }
-Screen.compact #compose { height: 3; }
-Screen.compact #prompt, Screen.compact #send { height: 1; }
-Screen.compact .title { margin-bottom: 0; }
+ThemePicker { background: #555555 15%; }
+ThemePicker .panel { max-width: 42; height: auto; max-height: 100%; padding: 1 2; }
+ThemePicker .panel OptionList { height: 4; }
+
+Screen.narrow #top { padding: 1 1 0 1; }
+Screen.narrow #theme { padding: 0; margin-left: 1; }
+Screen.narrow #separator { padding: 0 1; }
+Screen.narrow #messages { padding: 0 1; }
+Screen.narrow #compose { margin: 1 1 0 1; }
+Screen.narrow #status { padding: 0 1; }
+Screen.narrow .assistant { padding: 0; }
+Screen.compact #top { height: 1; padding: 0 1; border: none; }
+Screen.compact #compose { margin-top: 0; }
+Screen.compact #prompt { max-height: 3; }
+Screen.compact .title, Screen.compact .tabs { margin-bottom: 0; }
 Screen.compact .hint { margin-top: 0; }
+Screen.compact .panel { padding: 0 1; }
+Screen.narrow Footer {
+    layout: grid;
+    grid-size: 4 2;
+    grid-rows: 1;
+    height: 2;
+}
+Screen.narrow FooterKey { width: 1fr; content-align: center middle; }
+Screen.narrow FooterKey .footer-key--key { padding: 0 1 0 0; }
+Screen.narrow FooterKey .footer-key--description { padding: 0; }

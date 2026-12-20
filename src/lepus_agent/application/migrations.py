@@ -9,7 +9,7 @@ from lepus_agent.learning import schema as lineage
 from lepus_agent.memory import schema as memory
 from lepus_agent.sessions import schema as sessions
 from lepus_agent.skills import schema as skills
-from lepus_agent.storage.database import open_database
+from lepus_agent.storage.database import STATE_FILE, open_database
 from lepus_agent.storage.migration import apply_migrations
 
 from .lifecycle import ProfileConnection
@@ -67,6 +67,7 @@ MIGRATIONS = (
     memory.MEMORY_REVIEWS,
     skills.SKILL_REVOCATIONS,
     _EVENT_WORKSPACES,
+    memory.MEMORY_DECISIONS,
 )
 
 
@@ -74,9 +75,28 @@ def migrate(db: sqlite3.Connection) -> None:
     apply_migrations(db, MIGRATIONS, bootstrap=sessions.LEGACY)
 
 
+def validate_home(home: Path) -> None:
+    """Protect explicit profiles as well as profiles resolved by the CLI."""
+    for name in (
+        ".",
+        STATE_FILE,
+        "locks",
+        "memories",
+        "skills",
+        "SOUL.md",
+        "memories/USER.md",
+        "memories/MEMORY.md",
+    ):
+        path = home / name
+        if path.is_symlink():
+            raise ValueError(f"资料路径不能使用符号链接：{path.name}")
+
+
 @contextmanager
 def open_state(home: Path | None) -> Iterator[ProfileConnection]:
     """Initialize the shared schema without opening a session or running jobs."""
+    if home is not None:
+        validate_home(home)
     with open_database(home, factory=ProfileConnection) as db:
         migrate(db)
         yield db

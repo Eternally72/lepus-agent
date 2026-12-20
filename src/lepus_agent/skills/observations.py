@@ -343,7 +343,9 @@ class SkillObservationStore:
         return [SkillObservation(*row) for row in rows]
 
 
-def describe_observations(items: list[SkillObservation]) -> str:
+def describe_observations(
+    items: list[SkillObservation], *, show_ids: bool = True
+) -> str:
     lines = []
     for item in items:
         skill = (
@@ -370,13 +372,14 @@ def describe_observations(items: list[SkillObservation]) -> str:
                 signal = f"工具 {item.tool_name or '未知'} · {item.outcome}"
             case _:
                 signal = f"对话异常 · {item.outcome}"
-        turn = item.turn_id[:10]
-        if item.turn_id != item.target_turn_id:
-            turn += f" → {item.target_turn_id[:10]}"
-        session = plain(item.session_id.replace("\n", r"\n"))
+        source = ""
+        if show_ids:
+            turn = item.turn_id[:10]
+            if item.turn_id != item.target_turn_id:
+                turn += f" → {item.target_turn_id[:10]}"
+            session = plain(item.session_id.replace("\n", r"\n"))
+            source = f"{session} · 任务 {item.task_id[:10]} · 轮次 {turn} · "
         label = CATEGORIES[item.category]
         reason = REASONS.get(item.reason, REASONS["unclassified"])
-        lines.append(
-            f"{session} · 任务 {item.task_id[:10]} · 轮次 {turn} · {skill} · {signal}\n  {label} · {reason}"
-        )
+        lines.append(f"{source}{skill} · {signal}\n  {label} · {reason}")
     return "\n".join(lines) or "当前范围暂无技能观察记录"

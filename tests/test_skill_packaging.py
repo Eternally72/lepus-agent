@@ -17,6 +17,9 @@ from pathlib import Path
 wheel = Path("unpacked").resolve()
 sys.path.insert(0, str(wheel))
 import lepus_agent
+from lepus_agent import api
+assert all(hasattr(api, name) for name in api.__all__)
+assert "lepus_agent.cli" not in sys.modules and "textual" not in sys.modules
 assert Path(lepus_agent.__file__).resolve().is_relative_to(wheel)
 suite = unittest.defaultTestLoader.discover(sys.argv[1], pattern="test_skill_terminals.py")
 assert suite.countTestCases()
@@ -49,6 +52,14 @@ class SkillPackagingTests(unittest.TestCase):
         ):
             files = {name.partition("/")[2] for name in source.getnames()}
             for path in (
+                "lepus_agent/api.py",
+                "lepus_agent/memory/conflict.py",
+                "lepus_agent/memory/diversity.py",
+                "lepus_agent/memory/grounding.py",
+                "lepus_agent/memory/query.py",
+                "lepus_agent/tracing.py",
+                "lepus_agent/shared/references.py",
+                "lepus_agent/provider/observed.py",
                 "lepus_agent/branding/mark.txt",
                 "lepus_agent/branding/compact.txt",
                 "lepus_agent/branding/ascii.txt",

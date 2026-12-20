@@ -13,6 +13,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_IDENTITY = (
     "你是 Lepus，一个个人 AI 助手。准确回答用户的问题，需要时使用可用工具。"
 )
+FINAL_ANSWER = (
+    "本轮工具调用已结束。现在只用自然语言回答用户的原问题，禁止再调用工具或输出工具标记。"
+    "根据已有证据作答，证据不足时明确说明无法确认的部分。"
+)
 
 
 def skill_instructions(skill: ActiveSkill) -> str:

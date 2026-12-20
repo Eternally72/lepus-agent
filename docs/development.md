@@ -6,9 +6,11 @@
 
 ## 代码入口
 
+对外调用统一使用 [`lepus_agent.api`](python-api.md)。它直接导出执行、记忆、配置和 Provider 接口，导入时不打开终端或资料库。`tracing.py` 定义可选的[阶段事件](observability.md)，`shared/references.py` 负责传递引用和证据版本。`provider/observed.py` 记录逻辑模型请求。数据集、评分和报告由外部项目维护。
+
 - `src/lepus_agent/storage/` 管理 SQLite 连接、事务和迁移执行。`application/migrations.py` 注册全库迁移并提供 `open_state(home)`，`shared/lexical.py` 提供 Memory、Skills 和 Learning 共用的文本处理。详见[存储重构与验证](storage-refactor.md)。
 - `src/lepus_agent/sessions/` 负责会话历史、事件、摘要和会话锁。使用 `application.runtime.open_session()` 打开对话，用 `sessions.history.list_sessions()` 和 `read_history()` 只读浏览。
-- `src/lepus_agent/application/runtime.py` 管理操作锁和数据库连接。管理技能用 `open_registry(home)`，管理记忆用 `open_local_memory(home)`，都无需会话名称。
+- `src/lepus_agent/application/runtime.py` 管理操作锁和数据库连接。管理技能用 `open_registry(home, workspace=...)`，管理记忆用 `open_local_memory(home, workspace=...)`，都无需会话名称。
 - `src/lepus_agent/application/lifecycle.py` 在遗忘提交后处理托管文件并在下次运行时重试。`src/lepus_agent/application/inspection.py` 为手动和空闲巡检提供同一套工具权限。
 - `src/lepus_agent/lepus_cli/main.py` 处理行式对话、斜杠命令和单次问答。
 - `src/lepus_agent/lepus_tui/` 使用 Textual 实现全屏对话、快捷键、工具审批和会话选择。
@@ -37,6 +39,7 @@
 
 ```bash
 uv run python -m unittest discover -s tests -v
+uv run python -m unittest tests.test_memory_experiments tests.test_agent_tracing -v
 uv run lepus-memory evaluate --k 3
 uv run lepus-memory evaluate --k 3 --json
 ```

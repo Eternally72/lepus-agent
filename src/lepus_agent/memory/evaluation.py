@@ -19,6 +19,7 @@ _MODES = (
     "bm25+ppr+life",
     "auto+life",
     "auto+ppr+life",
+    "auto+adaptive+life",
 )
 
 
@@ -189,7 +190,7 @@ def _measure(
                 store,
                 case.query,
                 at=case.at,
-                graph="+ppr" in mode,
+                graph="auto" if "+adaptive" in mode else "+ppr" in mode,
                 lifecycle="+life" in mode,
                 automatic=mode.startswith("auto"),
                 limit=k,

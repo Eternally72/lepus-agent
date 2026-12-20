@@ -10,6 +10,7 @@ from lepus_agent.provider.base import (
     ProviderTimeout,
     TextMessage,
     TokenUsage,
+    economy_request,
     replay_fields,
 )
 from lepus_agent.provider.openai import OpenAIProvider
@@ -57,6 +58,16 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         reply = await self.provider.complete([TextMessage("user", "hi")])
         self.assertEqual(reply.usage, TokenUsage(11, 4))
         self.assertNotIn("usage", replay_fields(reply))
+        response.usage = Mock(
+            prompt_tokens=11,
+            completion_tokens=4,
+            total_tokens=15,
+            prompt_tokens_details=Mock(cached_tokens=0),
+        )
+        reported = await self.provider.complete([reply])
+        self.assertEqual(
+            reported.usage, TokenUsage(11, 4, cached_tokens=0, total_tokens=15)
+        )
         response.usage = Mock(prompt_tokens=10, completion_tokens=None)
         self.assertIsNone((await self.provider.complete([reply])).usage)
         self.assertEqual(
@@ -65,6 +76,70 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         )
         response.usage = Mock(prompt_tokens=True, completion_tokens=-1)
         self.assertIsNone((await self.provider.complete([reply])).usage)
+
+    async def test_raw_tool_syntax_as_a_tool_followup_is_not_an_answer(self):
+        self.provider.model = "deepseek-flash"
+        payload = '\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="memory_search">'
+        self.create.return_value = completion({"content": payload})
+        with self.assertRaisesRegex(ProviderError, "工具标记"):
+            await self.provider.complete([ToolResult("a", "一条记录")])
+        # Avoid suppressing ordinary text discussing the syntax.
+        reply = await self.provider.complete([TextMessage("user", "请给出语法示例")])
+        self.assertEqual(reply.content, payload)
+        self.create.return_value = completion({"content": "证据不足。"})
+        reply = await self.provider.complete([ToolResult("a", "一条记录")])
+        self.assertEqual(reply.content, "证据不足。")
+
+    async def test_flash_only_disables_thinking_for_economical_requests(self):
+        self.create.return_value = completion({"content": "ok"})
+        messages = [TextMessage("user", "test")]
+        with economy_request.set(True):
+            await self.provider.complete(messages)
+            self.assertNotIn("extra_body", self.create.await_args.kwargs)
+            self.provider.model = "deepseek-flash"
+            await self.provider.complete(messages)
+            self.assertEqual(
+                self.create.await_args.kwargs["extra_body"],
+                {"thinking": {"type": "disabled"}},
+            )
+        await self.provider.complete(messages)
+        self.assertNotIn("extra_body", self.create.await_args.kwargs)
+
+    async def test_flash_tool_choice_only_on_final_tool_followup(self):
+        self.create.return_value = completion({"content": "ok"})
+        result = ToolResult("a", "一条记录")
+        tool = ToolDefinition("echo", "回显文本", {"type": "object"})
+        await self.provider.complete([result])
+        self.assertNotIn("tool_choice", self.create.await_args.kwargs)
+        for model in ("deepseek-flash", "deepseek-v4-flash"):
+            self.provider.model = model
+            await self.provider.complete([TextMessage("user", "test")])
+            self.assertNotIn("tool_choice", self.create.await_args.kwargs)
+            await self.provider.complete([result], tools=[tool])
+            self.assertNotIn("tool_choice", self.create.await_args.kwargs)
+            await self.provider.complete([result])
+            self.assertEqual(self.create.await_args.kwargs["tool_choice"], "none")
+            self.assertNotIn("extra_body", self.create.await_args.kwargs)
+
+    async def test_native_cache_usage_preserves_zero_and_rejects_out_of_range(self):
+        response = completion({"content": "ok"})
+        self.create.return_value = response
+        for hit, miss, expected in (
+            (19, 1, 19),
+            (0, 20, 0),
+            (None, 13, 7),
+            (21, None, None),
+            (False, -1, None),
+        ):
+            response.usage = Mock(
+                prompt_tokens=20,
+                completion_tokens=2,
+                prompt_tokens_details=None,
+                prompt_cache_hit_tokens=hit,
+                prompt_cache_miss_tokens=miss,
+            )
+            result = await self.provider.complete([])
+            self.assertEqual(result.usage.cached_tokens, expected)
 
     async def test_tool_call_and_result_can_be_replayed(self):
         function = {"name": "echo", "arguments": '{"text":"hello"}'}

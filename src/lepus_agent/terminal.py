@@ -70,10 +70,16 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
         choices=("explicit", "review", "off"),
         help="长期记忆写入模式，review 模式额外请求一次模型提取待审候选",
     )
-    parser.add_argument(
+    graph = parser.add_mutually_exclusive_group()
+    graph.add_argument(
         "--memory-graph",
         action=argparse.BooleanOptionalAction,
         help="启用或关闭 PPR 图扩散",
+    )
+    graph.add_argument(
+        "--memory-graph-mode",
+        choices=("off", "on", "auto"),
+        help="关闭、固定扩散或按问题选择关系和深度",
     )
     parser.add_argument(
         "--memory-lifecycle",
@@ -92,11 +98,14 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
 
 
 def memory_options(args: argparse.Namespace) -> dict[str, str]:
-    return {
+    options = {
         f"LEPUS_MEMORY_{name.upper()}": str(value).lower()
-        for name in ("read", "write", "graph", "lifecycle")
+        for name in ("read", "write", "graph_mode", "lifecycle")
         if (value := getattr(args, "memory_" + name)) is not None
     }
+    if args.memory_graph is not None:
+        options["LEPUS_MEMORY_GRAPH_MODE"] = "on" if args.memory_graph else "off"
+    return options
 
 
 def tool_arguments(call: ToolCall) -> str:
@@ -204,7 +213,9 @@ class Conversation:
         if self.settings is None:
             return ""
         mode = self.settings.memory
-        graph = " + PPR" if mode.graph and mode.read != "off" else ""
+        graph = ""
+        if mode.read != "off" and mode.graph_mode != "off":
+            graph = " + 自适应 PPR" if mode.graph_mode == "auto" else " + PPR"
         return f"记忆 {mode.read}/{mode.write}{graph} · 会话仍保存"
 
     def sessions(self) -> list[SessionSummary]:
@@ -248,13 +259,17 @@ class Conversation:
         *,
         review: ReviewRelease | None = None,
         progress: Callable[[str], None] | None = None,
+        show_ids: bool = True,
     ) -> str:
         if args.operation == "help":
             return learn_commands.HELP
         if args.operation == "inbox":
             with open_registry(self.home) as registry:
                 return describe_inbox(
-                    registry, self._memory_policy(), self.learning_policy()
+                    registry,
+                    self._memory_policy(),
+                    self.learning_policy(),
+                    show_ids=show_ids,
                 )
 
         async def generate(material: learning.Material, name: str | None):
@@ -279,6 +294,7 @@ class Conversation:
             rewrite=rewrite,
             model_assessment=assess,
             review=review,
+            show_ids=show_ids,
         )
 
     def skill_entries(
@@ -323,30 +339,59 @@ class Conversation:
         with self._inspect() as (store, policy):
             return pending(store.db, Path(store.workspace), policy)
 
-    def review(self, candidate_id: str, *, approve: bool) -> str:
+    def review(
+        self,
+        candidate_id: str,
+        *,
+        approve: bool,
+        action: str | None = None,
+        target_memory_id: str | None = None,
+        target_version: int | None = None,
+    ) -> str:
         with self._inspect() as (store, policy):
             item = decide(
-                store.db, Path(store.workspace), policy, candidate_id, approve=approve
+                store.db,
+                Path(store.workspace),
+                policy,
+                candidate_id,
+                approve=approve,
+                action=action,
+                target_memory_id=target_memory_id,
+                target_version=target_version,
             )
-            return f"已保存记忆 {item.id}" if item else "已拒绝候选"
+            return f"已保存记忆 {item.id} v{item.version}" if item else "已拒绝候选"
 
-    def topic_details(self, label: str | None = None) -> str:
+    def topic_details(self, label: str | None = None, *, show_ids: bool = True) -> str:
         with self._inspect() as (store, policy):
             if policy.read == "off":
                 raise ValueError("已关闭长期记忆读取")
-            return describe_topics(topics(store, label), lifecycle=policy.lifecycle)
+            return describe_topics(
+                topics(store, label),
+                lifecycle=policy.lifecycle,
+                config=policy.retrieval,
+                show_ids=show_ids,
+            )
 
-    def domain_details(self, label: str | None = None) -> str:
+    def domain_details(self, label: str | None = None, *, show_ids: bool = True) -> str:
         with self._inspect() as (store, policy):
             if policy.read == "off":
                 raise ValueError("已关闭长期记忆读取")
-            return describe_domains(domains(store, label), lifecycle=policy.lifecycle)
+            return describe_domains(
+                domains(store, label),
+                lifecycle=policy.lifecycle,
+                config=policy.retrieval,
+                show_ids=show_ids,
+            )
 
-    def stale_details(self) -> str:
+    def stale_details(self, *, show_ids: bool = True) -> str:
         with self._inspect() as (store, policy):
             if policy.read == "off":
                 raise ValueError("已关闭长期记忆读取")
-            return describe_due(store.review_due())
+            return describe_due(
+                store.review_due(config=policy.retrieval),
+                config=policy.retrieval,
+                show_ids=show_ids,
+            )
 
     def profile_items(self) -> list[Profile]:
         with self._inspect() as (store, policy):
@@ -387,14 +432,14 @@ class Conversation:
             ):
                 self.history.append(("assistant", message.content))
 
-    def tool_details(self) -> str:
+    def tool_details(self, *, show_ids: bool = True) -> str:
         latest = {
             (event.step, event.tool_call_id): event
             for event in self.events
             if event.tool_call_id
         }
         lines = [
-            f"{event.tool_call_id} · {describe_event(event)}"
+            (f"{event.tool_call_id} · " if show_ids else "") + describe_event(event)
             for event in latest.values()
         ]
         calls = {}
@@ -404,8 +449,9 @@ class Conversation:
                 calls = {call.id: call for call in message.tool_calls}
             elif isinstance(message, ToolResult) and message.tool_call_id in calls:
                 call = calls[message.tool_call_id]
+                heading = f"{call.name} · {call.id}" if show_ids else call.name
                 entries.append(
-                    f"{call.name} · {call.id}\n参数\n{tool_arguments(call)}\n结果\n{message.content}"
+                    f"{heading}\n参数\n{tool_arguments(call)}\n结果\n{message.content}"
                 )
         if entries:
             lines.append("\n\n".join(reversed(entries)))

@@ -9,7 +9,7 @@ from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvents
 from lepus_agent.memory.candidates import decide, extract_candidates, pending
-from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.memory.policy import ExtractionConfig, MemoryPolicy
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError
@@ -63,6 +63,38 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result, "私有助手回复")
         return provider.complete
+
+    async def test_economy_skips_small_talk_but_not_user_assertions(self):
+        policy = MemoryPolicy(write="review", extraction=ExtractionConfig(economy=True))
+        for text in ("谢谢！", "好", "该项目的负责人是谁？", "Where is the office?"):
+            complete = await self.send(response(), text, policy)
+            self.assertEqual(complete.await_count, 1, text)
+        for text in (
+            "项目在东楼。负责人是谁？",
+            "请记住我的代号是 A？",
+            "我更喜欢 Python，你呢？",
+        ):
+            complete = await self.send(response(), text, policy)
+            self.assertEqual(complete.await_count, 2, text)
+
+    async def test_economy_quotes_are_still_grounded_and_reviewed(self):
+        policy = MemoryPolicy(write="review", extraction=ExtractionConfig(economy=True))
+        text = "星河的发布地点是东楼。"
+        with self.assertLogs("lepus_agent.memory.candidates", level="WARNING"):
+            await self.send(
+                response({"kind": "fact", "evidence": "杜撰的值"}), text, policy
+            )
+        self.assertFalse(pending(self.db, self.root, policy))
+        complete = await self.send(
+            response({"kind": "fact", "evidence": text, "topics": ["星河"]}),
+            text,
+            policy,
+        )
+        self.assertEqual(complete.await_count, 2)
+        [candidate] = pending(self.db, self.root, policy)
+        self.assertEqual(candidate.content, text)
+        self.assertEqual(candidate.claim.value, "东楼")
+        self.assertFalse(recall(AtomicStore(self.db, self.root, "probe"), "星河").hits)
 
     async def test_only_approved_entries_are_visible_and_have_original_provenance(self):
         complete = await self.send(response(PROPOSAL, PROPOSAL))

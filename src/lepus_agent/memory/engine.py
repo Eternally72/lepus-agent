@@ -2,18 +2,25 @@
 
 import logging
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from lepus_agent.learning.lineage import Citation, Source, cited_versions
-from lepus_agent.shared.lexical import match_query, normalize
+from lepus_agent.shared.lexical import match_query, normalize, terms
+from lepus_agent.shared.references import MemoryReference
+from lepus_agent.tracing import Observer, Trace
 
+from .dialogue import asks_for_suggestions
+from .dialogue_index import DialogueIndex
 from .domains import Domain, domains
+from .grounding import PropertyLookup, detail_warning, requested_details
+from .identifiers import IDENTIFIER, record_text, single_identifier
 from .notes import MemoryStore
 from .policy import MemoryPolicy
 from .profiles import profiles
-from .retrieval import Recall, recall
-from .store import AtomicStore, Memory
+from .retrieval import Hit, Recall, recall
+from .selection import disputed_versions, previous_states
+from .store import AtomicStore, Clock, Memory, system_time
 from .topics import Topic, topics
 
 logger = logging.getLogger(__name__)
@@ -27,20 +34,41 @@ class MemoryEngine:
         workspace: Path,
         turn_id: str,
         policy: MemoryPolicy,
+        *,
+        now: Clock = system_time,
+        on_trace: Observer | Trace | None = None,
     ):
         self.policy = policy
-        self.store = AtomicStore(db, workspace, turn_id)
+        self.store = AtomicStore(db, workspace, turn_id, now=now, on_trace=on_trace)
+        self.trace = self.store.trace
+        self.planned: list[dict] = []
         self.notes = MemoryStore(home / "memories")
         self.fixed: dict[str, str] = {}
         self.snapshot = Recall(())
+        self._dialogue = False
+        self._recommend = False
+        self.previous: dict[str, Memory] = {}
         self.group: Topic | None = None
+        self._group_mismatches: set[str] = set()
+        self._property: PropertyLookup | None = None
+        self._details: frozenset[str] = frozenset()
+        self._searched = False
+        self._search_mismatch = False
         self.profile_ids: list[str] = []
         self._retrieved: dict[tuple[str, int], str] = {}
 
-    def track(self, items: Iterable[Memory]) -> None:
+    def track(self, items: Iterable[Memory], *, search: bool = False) -> None:
         """Keep retrieval provenance in this turn only, including explicit searches."""
         for item in items:
             self._retrieved[item.id, item.version] = item.content
+            if search:
+                # Keep the tool output intact. Check it against the user's
+                # original question, not a possibly much broader tool query.
+                self._searched = True
+                if self._property and self._property.exclusion(item):
+                    self._search_mismatch = True
+                if self._details:
+                    self._details = self._details.difference(terms(item.content))
 
     def citations(self, *texts: str, replay: Iterable[Source] = ()) -> list[Citation]:
         retrieved = (
@@ -49,84 +77,227 @@ class MemoryEngine:
         )
         return cited_versions(*texts, retrieved=retrieved, replay=replay)
 
-    def prepare(self, prompt: str) -> None:
+    def prepare(
+        self,
+        prompt: str,
+        *,
+        source_sessions: Mapping[str, str] | None = None,
+        dialogue: DialogueIndex | None = None,
+    ) -> None:
+        self.invalidate()
+        self.fixed.clear()
         if self.policy.read != "auto":
             return
-        for target in ("user", "memory"):
-            text = self.notes.read(target, bounded=True)
-            if text:
-                self.fixed[target] = text
+        with self.trace.span("memory.fixed"):
+            for target in ("user", "memory"):
+                text = self.notes.read(target, bounded=True)
+                if text:
+                    self.fixed[target] = text
         query = normalize(prompt[:4000])
         try:
-            selected = [
-                p for p in profiles(self.store, self.fixed.get("user", "")) if p.active
-            ]
-            selected.sort(
-                key=lambda p: (
-                    p.key not in query,
-                    p.status != "declared",
-                    -p.sources[0].rowid,
+            searchable = len(prompt) <= 4000 and bool(match_query(prompt))
+            if searchable:
+                transcript = (
+                    dialogue.recall(self.store, prompt, self.policy)
+                    if dialogue
+                    else None
                 )
-            )
-            self.profile_ids = [p.id for p in selected[:4]]
-            if len(prompt) > 4000 or not match_query(prompt):
-                return
-            self.snapshot = recall(
-                self.store,
-                prompt,
-                graph=self.policy.graph,
-                lifecycle=self.policy.lifecycle,
-                automatic=True,
-            )
-            # An explicit domain can match even if its name is absent from L0 text.
-            if matches := domains(self.store, query=query, limit=1):
-                self.group = matches[0]
-                return
-            labels = {
-                label
-                for hit in self.snapshot.hits
-                if hit.lexical_rank
-                for label in hit.memory.aliases
-                if len(label) >= 2 and label in query
-            }
-            if labels:
-                matches = topics(
+                self._dialogue = transcript is not None
+                self._recommend = self._dialogue and asks_for_suggestions(prompt)
+                self.snapshot = transcript or recall(
                     self.store,
-                    min(labels, key=lambda name: (-len(name), name)),
-                    limit=1,
+                    prompt,
+                    graph=self.policy.graph,
+                    lifecycle=self.policy.lifecycle,
+                    automatic=True,
+                    config=self.policy.retrieval,
+                    source_sessions=source_sessions,
                 )
-                self.group = matches[0] if matches else None
+                self.previous = previous_states(
+                    self.store,
+                    query,
+                    (h.memory for h in self.snapshot.hits if h.direct),
+                )
+                if not self.previous and all(h.direct for h in self.snapshot.hits):
+                    self._property = PropertyLookup.from_query(query)
+                self._details = requested_details(prompt)
+            with self.trace.span("memory.upper") as info:
+                selected = []
+                if self.policy.profiles:
+                    claims = profiles(self.store, self.fixed.get("user", ""))
+                    selected = [p for p in claims if p.active]
+                    if self.trace:
+                        info.update(
+                            conflicts=sum(bool(p.conflict) for p in claims),
+                            rejected=sum(p.status == "rejected" for p in claims),
+                        )
+                    selected.sort(
+                        key=lambda p: (
+                            p.key not in query,
+                            p.status != "declared",
+                            -p.sources[0].rowid,
+                        )
+                    )
+                    self.profile_ids = [p.id for p in selected[:4]]
+                if searchable and not self.previous:
+                    self.group = self._group(query)
+                    if (
+                        self.group
+                        and self.policy.graph_mode == "auto"
+                        and self.policy.retrieval.graph_weight
+                        and (identifier := single_identifier(query))
+                    ):
+                        # Summaries are direct evidence. Explicit paths are
+                        # verified independently and can cross record IDs.
+                        self._group_mismatches = {
+                            m.id
+                            for m in self.group.members
+                            if identifier not in IDENTIFIER.findall(record_text(m))
+                        }
+                if self.trace:
+                    self.planned = [
+                        MemoryReference("", "L3", _ids(p.sources), p.id).metadata()
+                        for p in selected[:4]
+                    ]
+                    self.planned.extend(
+                        MemoryReference(
+                            "", "L0", _ids((self.previous.get(h.memory.id, h.memory),))
+                        ).metadata()
+                        for h in self.snapshot.hits
+                    )
+                    if self.group:
+                        self.planned.append(
+                            MemoryReference(
+                                "",
+                                self._level,
+                                _ids(self.group.members),
+                                self.group.revision,
+                            ).metadata()
+                        )
+                    info.update(
+                        planned=tuple(p.copy() for p in self.planned),
+                        searchable=searchable,
+                        previous_versions=len(self.previous),
+                        profile_overflow=len(selected[4:]),
+                        topics=self.policy.topics,
+                        domains=self.policy.domains,
+                        profiles=self.policy.profiles,
+                    )
         except sqlite3.OperationalError:
             logger.warning("记忆检索暂不可用，跳过本轮自动召回")
             self.invalidate()
 
+    @property
+    def _level(self) -> str:
+        return "L2" if isinstance(self.group, Domain) else "L1"
+
+    def _group(self, query: str) -> Topic | None:
+        # An explicit domain can match even if its name is absent from L0 text.
+        if self.policy.domains and (
+            matches := domains(self.store, query=query, limit=1)
+        ):
+            return matches[0]
+        if not self.policy.topics:
+            return None
+        labels = {
+            label
+            for hit in self.snapshot.hits
+            if hit.direct
+            for label in hit.memory.aliases
+            if len(label) >= 2 and label in query
+        }
+        if labels:
+            name = min(labels, key=lambda label: (-len(label), label))
+            if matches := topics(self.store, name, limit=1):
+                return matches[0]
+        return None
+
     def invalidate(self) -> None:
         self.snapshot = Recall(())
+        self._dialogue = False
+        self._recommend = False
+        self.previous.clear()
         self.group = None
+        self._group_mismatches.clear()
+        self._property = None
+        self._details = frozenset()
+        self._searched = False
+        self._search_mismatch = False
         self.profile_ids = []
+        self.planned.clear()
 
     def references(self) -> list[str]:
+        """Legacy plain-text interface."""
+        return [ref.content for ref in self.context_references()]
+
+    def context_references(self) -> list[MemoryReference]:
         if self.policy.read != "auto":
             return []
-        user = self.notes.read("user", bounded=True)
-        result = [
-            f"## {self.notes.targets[key][0]}\n{text}"
-            for key, text in self.fixed.items()
-            if key != "user" or text == user
-        ]
-        if not (self.profile_ids or self.snapshot.hits or self.group):
-            return result
-        try:
-            return result + self._current(user)
-        except sqlite3.OperationalError:
-            logger.warning("记忆复核失败，跳过本轮结构化记忆")
+        with self.trace.span("memory.references") as info:
+            user = self.notes.read("user", bounded=True)
+            result = [
+                MemoryReference(
+                    f"## {self.notes.targets[key][0]}\n{text}", "fixed", key=key
+                )
+                for key, text in self.fixed.items()
+                if key != "user" or text == user
+            ]
+            if self.profile_ids or self.snapshot.hits or self.group:
+                try:
+                    result.extend(self._current(user, info))
+                except sqlite3.OperationalError:
+                    info["fallback"] = "unavailable"
+                    logger.warning("记忆复核失败，跳过本轮结构化记忆")
+            if self._search_mismatch:
+                result.append(
+                    MemoryReference(
+                        "本轮搜索命中了其他编号或用途不同的临时记录。记录仍有效不代表它能证明所问属性。"
+                        "没有其他依据时，直接说明无法确认该属性，不重复搜索，勿将无关值列为答案。",
+                        "fixed",
+                        key="search_mismatch",
+                    )
+                )
+            if self._recommend and any(ref.sources for ref in result):
+                result.append(
+                    MemoryReference(
+                        "推荐时优先依据用户本人的偏好、限制和经历，勿把助手以前的建议当作用户偏好。"
+                        "可据此提出新的建议并说明理由，区分建议与历史事实，缺失的个人情况不要臆测。",
+                        "fixed",
+                        key="recommendation",
+                    )
+                )
+            if warning := detail_warning(
+                self._details, result, searched=self._searched
+            ):
+                result.append(warning)
+            if self.trace:
+                info["selected"] = [ref.metadata() for ref in result]
             return result
 
-    def _current(self, user: str) -> list[str]:
-        # Re-check exact versions and review decisions. New data waits until
-        # the next turn; invalidated evidence disappears on the next model step.
+    def _current(self, user: str, info: dict) -> list[MemoryReference]:
+        # Re-check exact versions and review decisions, even when L3 injection is off.
         result = []
         covered: set[str] = set()
+        config = self.policy.retrieval
+        limit = config.max_sources
+        adaptive = self.policy.graph_mode == "auto"
+        graph_limit = config.graph_max_sources if adaptive else limit
+        graph_selected = 0
+        excluded: dict[str, str] = {}
+        candidates = [h.memory for h in self.snapshot.hits]
+        if self.group:
+            candidates.extend(
+                m for m in self.group.members if m.id not in self._group_mismatches
+            )
+        disputed = disputed_versions(self.store, candidates)
+        if disputed:
+            result.append(
+                MemoryReference(
+                    "部分相关事实存在尚未核实的冲突。不要猜测冲突项的值，缺少依据时请说明无法确定。",
+                    "fixed",
+                    key="pending_conflict",
+                )
+            )
         current = profiles(self.store, user)
         active = {p.id: p for p in current if p.active}
         blocked = {
@@ -134,57 +305,136 @@ class MemoryEngine:
             for p in current
             if p.conflict or p.status == "rejected"
         }
-        for key in self.profile_ids:
-            if p := active.get(key):
-                result.append(p.reference())
-                self.track(p.sources)
-                covered.update(m.id for m in p.sources)
 
-        def eligible(m: Memory) -> bool:
-            return (
-                not m.declared
-                and m.id not in covered
-                and (m.workspace, normalize(m.signal)) not in blocked
-            )
+        def drop(level: str, reason: str, items=(), key: str = "") -> None:
+            if self.trace:
+                info.setdefault("dropped", []).append(
+                    {
+                        "level": level,
+                        "reason": reason,
+                        "sources": _ids(items),
+                        "key": key,
+                    }
+                )
+
+        def add(
+            text: str, level: str, items: tuple[Memory, ...], key: str = ""
+        ) -> None:
+            self.track(items)
+            covered.update(m.id for m in items)
+            result.append(MemoryReference(text, level, _ids(items), key))
+
+        for key in self.profile_ids:
+            if not (p := active.get(key)):
+                drop("L3", "inactive", key=key)
+            elif len(covered | {m.id for m in p.sources}) > limit:
+                # A confirmed claim cannot lose one of its two supporting versions.
+                drop("L3", "max_sources", p.sources, key)
+            else:
+                add(p.reference(), "L3", p.sources, key)
+
+        def eligible(m: Memory, level: str) -> bool:
+            if m.id in covered:
+                drop(level, "duplicate", (m,))
+            elif m.id in excluded:
+                drop(level, excluded[m.id], (m,))
+            elif level in ("L1", "L2") and m.id in self._group_mismatches:
+                drop(level, "identifier_mismatch", (m,))
+            elif (m.id, m.version) in disputed:
+                drop(level, "pending_conflict", (m,))
+            elif m.declared:
+                drop(level, "declaration", (m,))
+            elif (m.workspace, normalize(m.signal)) in blocked:
+                drop(level, "conflict_or_rejected", (m,))
+            elif self._property and (reason := self._property.exclusion(m)):
+                drop(level, reason, (m,))
+            else:
+                return True
+            return False
 
         hits = []
         for hit in self.snapshot.hits:
-            if not eligible(hit.memory):
+            if not eligible(hit.memory, "L0"):
                 continue
             try:
                 item = self.store.get(hit.memory.id)
             except ValueError:
-                continue
+                item = None
             if item == hit.memory:
                 hits.append(hit)
+            else:
+                drop("L0", "invalidated", (hit.memory,))
 
-        # Keep the strongest direct hit, then compact the other evidence.
-        if hits and len(covered) < 8:
-            first = hits.pop(0)
-            result.append(first.reference())
-            self.track([first.memory])
-            covered.add(first.memory.id)
-        if self.group and len(covered) < 8:
-            lookup = domains if isinstance(self.group, Domain) else topics
-            matches = lookup(self.store, self.group.label, limit=1)
-            if matches and matches[0].revision == self.group.revision:
-                excluded = tuple(m.id for m in self.group.members if not eligible(m))
-                members = [m for m in self.group.members if m.id not in excluded][
-                    : 8 - len(covered)
-                ]
+        verified = covered | {hit.memory.id for hit in hits}
+
+        def add_hit(hit: Hit) -> None:
+            nonlocal graph_selected
+            item = hit.memory
+            if item.id in covered:
+                drop("L0", "duplicate", (item,))
+                return
+            if len(covered) >= limit:
+                drop("L0", "max_sources", (item,))
+                return
+            if not hit.direct:
+                # Paths alternate memory IDs and relations. A bridge may have
+                # been corrected or forgotten since the snapshot was taken.
+                if (adaptive or self._dialogue) and not verified.issuperset(
+                    hit.path[:-1:2]
+                ):
+                    excluded[item.id] = "invalid_path"
+                elif graph_selected >= graph_limit:
+                    excluded[item.id] = "graph_max_sources"
+                if item.id in excluded:
+                    drop("L0", excluded[item.id], (item,))
+                    return
+                graph_selected += 1
+            prior = self.previous.get(item.id)
+            if prior:
+                add(
+                    f"[{prior.id} v{prior.version} 历史记录，变更前有效] {prior.content}",
+                    "L0",
+                    (prior,),
+                )
+            else:
+                add(hit.reference(), "L0", (item,))
+
+        # Fixed retrieval keeps its original first-hit/summary order.
+        route = adaptive and any(not h.direct for h in hits)
+        split = len(hits) if route or config.diversity_enabled else 1
+        for hit in hits[:split]:
+            add_hit(hit)
+        if self.group:
+            group = self.group
+            level = self._level
+            lookup = domains if isinstance(group, Domain) else topics
+            if len(covered) >= limit:
+                drop(level, "max_sources", group.members)
+            elif (
+                not (matches := lookup(self.store, group.label, limit=1))
+                or matches[0].revision != group.revision
+            ):
+                drop(level, "invalidated", group.members)
+            else:
+                available = [m for m in group.members if eligible(m, level)]
+                room = limit - len(covered)
+                members = tuple(available[:room])
+                if len(available) > room:
+                    drop(level, "max_sources", available[room:])
                 if members:
-                    self.track(members)
-                    result.append(
-                        matches[0].describe(
-                            exclude=excluded,
-                            limit=len(members),
-                            lifecycle=self.policy.lifecycle,
-                        )
+                    text = matches[0].describe(
+                        exclude=tuple(m.id for m in group.members if m not in members),
+                        limit=len(members),
+                        lifecycle=self.policy.lifecycle,
+                        config=self.policy.retrieval,
                     )
-                    covered.update(m.id for m in members)
-        for hit in hits:
-            if hit.memory.id not in covered and len(covered) < 8:
-                result.append(hit.reference())
-                self.track([hit.memory])
-                covered.add(hit.memory.id)
+                    add(text, level, members, group.revision)
+        for hit in hits[split:]:
+            add_hit(hit)
+        if self.trace:
+            info.update(graph_selected=graph_selected, graph_max_sources=graph_limit)
         return result
+
+
+def _ids(items: Iterable[Memory]) -> tuple[tuple[str, int], ...]:
+    return tuple((m.id, m.version) for m in items)

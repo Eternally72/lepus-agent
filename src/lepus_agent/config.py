@@ -64,6 +64,11 @@ class Settings:
     output_parameter: str = "max_completion_tokens"
     memory: MemoryPolicy = DEFAULT_POLICY
     skills: SkillPolicy = DEFAULT_SKILL_POLICY
+    max_steps: int = 3
+
+    def __post_init__(self):
+        if type(self.max_steps) is not int or self.max_steps < 1:
+            raise ValueError("LEPUS_MAX_STEPS 应为正整数")
 
     @classmethod
     def load(
@@ -94,6 +99,10 @@ class Settings:
             raise ValueError(
                 "请检查 LEPUS_CONTEXT_TOKENS 和 LEPUS_OUTPUT_TOKENS"
             ) from exc
+        try:
+            max_steps = int(values.get("LEPUS_MAX_STEPS") or "3")
+        except ValueError as exc:
+            raise ValueError("LEPUS_MAX_STEPS 应为正整数") from exc
         parameter = values.get("LEPUS_OUTPUT_PARAMETER") or "max_completion_tokens"
         if parameter not in ("max_completion_tokens", "max_tokens"):
             raise ValueError(
@@ -108,4 +117,5 @@ class Settings:
             parameter,
             MemoryPolicy.from_values(values | (memory_options or {})),
             skill_policy(values, skill_activation),
+            max_steps,
         )

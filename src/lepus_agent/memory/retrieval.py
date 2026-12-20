@@ -1,15 +1,24 @@
 """Lexical seeding, bounded graph traversal and evidence ranking."""
 
+import json
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
-from time import monotonic, time
+from hashlib import sha256
+from math import isfinite
+from time import monotonic, perf_counter_ns
 
 from lepus_agent.shared.lexical import match_query, normalize, query_terms
 from lepus_agent.storage.transaction import new_transaction
+from lepus_agent.tracing import Observer, trace_for
 
+from .diversity import session_order
 from .graph import pagerank
+from .identifiers import references
 from .lexical import weak_overlap
 from .lifecycle import Signals, assess
+from .policy import DEFAULT_POLICY, RetrievalConfig, graph_mode
+from .query import GraphPlan, plan_graph
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
 
 
@@ -23,13 +32,18 @@ class Hit:
     signals: Signals | None
 
     @property
+    def direct(self) -> bool:
+        return len(self.path) == 1
+
+    @property
     def score(self) -> float:
         return self.base_score * (self.signals.multiplier if self.signals else 1.0)
 
     def reference(self) -> str:
         item = self.memory
         warning = self.signals.warning if self.signals else ""
-        return f"[{item.id} v{item.version} {item.kind}{warning}] {item.content}"
+        via = " 编号引用" if "identifier_reference" in self.path[1::2] else ""
+        return f"[{item.id} v{item.version} {item.kind}{warning}{via}] {item.content}"
 
 
 @dataclass(frozen=True)
@@ -39,15 +53,16 @@ class Recall:
     at: float | None = None
 
 
-def _lexical(db: sqlite3.Connection, query: str, view: View) -> list[Memory]:
+def _lexical(store: AtomicStore, query: str, view: View, limit: int) -> list[Memory]:
     where, params = view.predicate()
+    db = store.db
     match = match_query(query)
     # Exact aliases also cover identifiers with punctuation, e.g. CI-17.
     rows = db.execute(
         f"""SELECT {COLUMNS} FROM {TABLES}
         JOIN memory_aliases a ON a.version_id=v.id
-        WHERE {where} AND a.alias=? ORDER BY v.id DESC LIMIT 20""",
-        (*params, normalize(query)),
+        WHERE {where} AND a.alias=? ORDER BY v.id DESC LIMIT ?""",
+        (*params, normalize(query), limit),
     ).fetchall()
     if match:
         rows.extend(
@@ -55,48 +70,108 @@ def _lexical(db: sqlite3.Connection, query: str, view: View) -> list[Memory]:
                 f"""SELECT {COLUMNS} FROM {TABLES}
             JOIN memory_fts ON memory_fts.rowid=v.id
             WHERE {where} AND memory_fts MATCH ?
-            ORDER BY bm25(memory_fts,1.0,2.0),v.id DESC LIMIT 20""",
-                (*params, match),
+            ORDER BY bm25(memory_fts,1.0,2.0),v.id DESC LIMIT ?""",
+                (*params, match, limit),
             )
         )
     elif len(query) <= 2:
         rows.extend(
             db.execute(
                 f"""SELECT {COLUMNS} FROM {TABLES}
-            WHERE {where} AND instr(lower(v.content),?)>0 ORDER BY v.id DESC LIMIT 20""",
-                (*params, normalize(query)),
+            WHERE {where} AND instr(lower(v.content),?)>0 ORDER BY v.id DESC LIMIT ?""",
+                (*params, normalize(query), limit),
             )
         )
-    return list({row[0]: Memory(*row) for row in rows}.values())[:20]
+    return list({row[0]: store.memory(row) for row in rows}.values())[:limit]
 
 
-def _expand(db: sqlite3.Connection, view: View, seeds: list[Memory], deadline: float):
+def _expand(
+    store: AtomicStore,
+    view: View,
+    plan: GraphPlan,
+    deadline: float,
+    config: RetrievalConfig,
+    stats: dict | None,
+):
+    db = store.db
     where, params = view.predicate()
-    records = {item.rowid: item for item in seeds}
-    paths = {item.rowid: (item.id,) for item in seeds}
+    records = {item.rowid: item for item in plan.seeds}
+    paths = {item.rowid: (item.id,) for item in plan.seeds}
+    # An unnumbered lexical hit can break ties between visible graph neighbors.
+    # It still needs a valid edge and consumes the same graph budget.
+    tie_break = ""
+    hint_params = ()
+    if plan.neighbor_hints:
+        tie_break = "(e.dst IN (SELECT value FROM json_each(?))) DESC,"
+        hint_params = (json.dumps(plan.neighbor_hints),)
+
+    def neighbors(src: int, relations: tuple[str, ...], limit: int):
+        if monotonic() >= deadline:
+            raise TimeoutError
+        relation_filter = ""
+        if relations:
+            placeholders = ",".join("?" for _ in relations)
+            relation_filter = f"AND e.relation IN ({placeholders})"
+        return db.execute(
+            f"""SELECT {COLUMNS}, e.relation, e.weight FROM {TABLES}
+            JOIN memory_edges e ON e.dst=v.id
+            WHERE {where} AND e.src=? {relation_filter}
+            ORDER BY e.weight DESC, {tie_break} v.id DESC, e.relation LIMIT ?""",
+            (*params, src, *relations, *hint_params, limit),
+        )
+
     edges: dict[int, dict[int, float]] = {}
-    frontier = list(records)
-    for _ in range(2):
+    frontier = [(src, plan.relations) for src in records]
+    for hop in range(1, plan.hops + 1):
+        if not frontier:
+            break
+        if stats is not None:
+            stats["hops"] = hop
         pending = []
-        for src in frontier:
-            if monotonic() >= deadline:
-                raise TimeoutError
-            rows = db.execute(
-                f"""SELECT {COLUMNS}, e.relation, e.weight FROM {TABLES}
-                JOIN memory_edges e ON e.dst=v.id
-                WHERE {where} AND e.src=? ORDER BY e.weight DESC, v.id DESC, e.relation LIMIT 5""",
-                (*params, src),
-            )
+        for src, relations in frontier:
+            if plan.intent == "mixed":
+                # Reserve one place per requested relation within the same cap.
+                # Only follow a missing relation through the first match.
+                rows = []
+                for relation in relations:
+                    rows.extend(neighbors(src, (relation,), 1))
+                    if len(rows) == config.graph_neighbors:
+                        break
+                follow = tuple(
+                    r for r in relations if all(row[-2] != r for row in rows)
+                )
+            else:
+                rows = neighbors(src, relations, config.graph_neighbors)
+                follow = plan.continuation or relations
             for row in rows:
-                item = Memory(*row[:-2])
+                item = store.memory(row[:-2])
                 relation, weight = row[-2:]
                 dst = item.rowid
                 edges.setdefault(src, {}).setdefault(dst, weight)
+                if stats is not None:
+                    stats["edges"] += 1
                 if dst not in records:
+                    if stats is not None:
+                        stats["nodes"] += 1
                     records[dst] = item
                     paths[dst] = (*paths[src], relation, item.id)
-                    pending.append(dst)
+                    if plan.intent != "mixed" or follow:
+                        pending.append((dst, follow))
         frontier = pending
+    # A text-only import may have explicit references but no typed edges.
+    # Never use these hints to extend or replace an existing typed path.
+    if not edges and plan.reference_anchor:
+        for source, item, depth in references(
+            store, view, plan.seeds, plan.reference_anchor, plan.hops, deadline
+        ):
+            records[item.rowid] = item
+            paths[item.rowid] = (*paths[source.rowid], "identifier_reference", item.id)
+            edges[source.rowid] = {item.rowid: 1.0}
+            if stats is not None:
+                stats["reference_edges"] += 1
+                stats["edges"] += 1
+                stats["nodes"] = len(records)
+                stats["hops"] = depth
     return records, paths, edges
 
 
@@ -106,42 +181,121 @@ def recall(
     *,
     history: bool = False,
     at: float | None = None,
-    graph: bool = True,
+    graph: bool | str = True,
     lifecycle: bool = True,
     automatic: bool = False,
-    limit: int = 8,
-    graph_timeout: float = 0.1,
+    limit: int | None = None,
+    graph_timeout: float | None = None,
+    config: RetrievalConfig = DEFAULT_POLICY.retrieval,
+    source_sessions: Mapping[str, str] | None = None,
+    on_trace: Observer | None = None,
 ) -> Recall:
     """One consistent read, including visibility filtering before both Top-K steps."""
     if not isinstance(query, str) or not 0 < len(query.strip()) <= 4000:
         raise ValueError("检索词须为 1～4000 个字符")
     if type(history) is not bool or (history and at is not None):
         raise ValueError("history 和 at 不能同时指定")
-    if type(limit) is not int or not 1 <= limit <= 20:
-        raise ValueError("limit 必须为 1～20")
-    now = time()
-    view = View(store.workspace, history, now if at is None and not history else at)
-    db = store.db
-    with new_transaction(db, write=False):
-        direct = _lexical(db, query.strip(), view)
+    mode = graph_mode(graph)
+    limit = config.recall_limit if limit is None else limit
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("limit 必须为 1～100")
+    graph_timeout = (
+        config.graph_timeout_ms / 1000 if graph_timeout is None else graph_timeout
+    )
+    # Zero is the original API's immediate timeout, useful for fallback tests.
+    if (
+        type(graph_timeout) not in (int, float)
+        or not isfinite(graph_timeout)
+        or graph_timeout < 0
+    ):
+        raise ValueError("graph_timeout 必须为非负有限秒数")
+    now = store.now()
+    view = store.view(history, now if at is None and not history else at)
+    trace = store.trace if on_trace is None else trace_for(on_trace, store.turn_id)
+    if store.db.in_transaction:
+        trace = trace_for(None)
+    with trace.span("memory.recall") as details, new_transaction(store.db, write=False):
+        if trace:
+            start = perf_counter_ns()
+        direct = _lexical(store, query.strip(), view, config.candidate_limit)
+        initial = direct
         if automatic and not history and at is None:
             words = set(query_terms(query))
             direct = [
                 m for m in direct if not weak_overlap(words, m.content, m.aliases)
             ]
+        if trace:
+            plan_start = perf_counter_ns()
+            lexical_ms = (plan_start - start) / 1e6
+            weak_filtered = len(initial) - len(direct)
+        plan = plan_graph(query, direct, mode, history, config)
+        if plan.ignored:
+            direct = [m for m in direct if m.rowid not in plan.ignored]
         ranks = {item.rowid: rank for rank, item in enumerate(direct, 1)}
+        if trace:
+            planning_ms = (perf_counter_ns() - plan_start) / 1e6
+            details.update(
+                automatic=automatic,
+                history=history,
+                at=at,
+                now=now,
+                candidate_count=len(initial),
+                weak_filtered=weak_filtered,
+                intent_filtered=len(plan.ignored),
+                identifier_filtered=len(plan.mismatched),
+                lexical_search_ms=lexical_ms,
+                candidate_limit=config.candidate_limit,
+                terms=[sha256(t.encode()).hexdigest() for t in query_terms(query)],
+                candidates=[
+                    {
+                        "id": m.id,
+                        "version": m.version,
+                        "rank": i,
+                        "alias": normalize(query) in m.aliases,
+                        "filtered": "identifier_mismatch"
+                        if m.rowid in plan.mismatched
+                        else "intent_only"
+                        if m.rowid in plan.ignored
+                        else None
+                        if m.rowid in ranks
+                        else "weak_overlap",
+                    }
+                    for i, m in enumerate(initial, 1)
+                ],
+            )
         records = {item.rowid: item for item in direct}
         paths = {item.rowid: (item.id,) for item in direct}
         probabilities = {}
+        connected = set()
         fallback = None
 
         # Unbounded history can span incompatible time periods. Traverse only
         # a current or explicitly dated snapshot.
-        if direct and graph and not history:
+        seeds = plan.seeds
+        stats = None
+        if trace:
+            expansion_start = perf_counter_ns()
+            stats = {
+                "mode": mode,
+                "enabled": mode != "off",
+                "intent": plan.intent,
+                "planning_ms": planning_ms,
+                "relations": list(plan.relations),
+                "continuation": list(plan.continuation),
+                "planned_hops": plan.hops,
+                "skipped": plan.skipped,
+                "seeds": [(m.id, m.version) for m in seeds],
+                "hops": 0,
+                "nodes": len(seeds),
+                "edges": 0,
+                "reference_edges": 0,
+            }
+        if seeds:
             deadline = monotonic() + graph_timeout
-            seeds = direct[:5]
             try:
-                neighbors, routes, edges = _expand(db, view, seeds, deadline)
+                neighbors, routes, edges = _expand(
+                    store, view, plan, deadline, config, stats
+                )
                 if not edges:
                     fallback = "no_edges"
                 else:
@@ -156,16 +310,31 @@ def recall(
                         probabilities = result
                         records = neighbors | records
                         paths = routes | paths
+                        if mode == "auto" and plan.intent != "topic":
+                            # Prefer connected paths over dangling seeds. An
+                            # inferred cross-reference keeps its own path label.
+                            connected.update(edges)
+                            for destinations in edges.values():
+                                connected.update(destinations)
             except TimeoutError:
                 fallback = "graph_timeout"
             except sqlite3.OperationalError:
                 fallback = "graph_unavailable"
 
+        if stats is not None:
+            stats.update(
+                fallback=fallback,
+                connected_nodes=len(connected),
+                added=len(records) - len(direct),
+                elapsed_ms=(perf_counter_ns() - expansion_start) / 1e6,
+            )
+            details["graph"] = stats
+            rank_start = perf_counter_ns()
         scores = {n: 1 / (20 + r) for n, r in ranks.items()}
         for r, n in enumerate(
             sorted(probabilities, key=probabilities.get, reverse=True), 1
         ):
-            scores[n] = scores.get(n, 0) + 0.5 / (20 + r)
+            scores[n] = scores.get(n, 0) + config.graph_weight / (20 + r)
         # A historical request should never be reranked by a later assessment.
         adjust = lifecycle and not history and at is None
         hits = [
@@ -175,12 +344,10 @@ def recall(
                 ranks.get(n),
                 probabilities.get(n),
                 scores[n],
-                assess(item, now) if adjust else None,
+                assess(item, now, config=config) if adjust else None,
             )
             for n, item in records.items()
         ]
-        if not hits:
-            return Recall((), fallback, at)
 
         # Keep the strongest direct evidence ahead of graph-only candidates.
         # An exact alias always wins over a fuzzy match.
@@ -190,6 +357,109 @@ def recall(
             weight = hit.signals.multiplier if hit.signals else 1.0
             return exact in hit.memory.aliases, weight / (20 + ranks[hit.memory.rowid])
 
-        best = max((h for h in hits if h.lexical_rank), key=priority)
-        hits.sort(key=lambda hit: (hit is not best, -hit.score, hit.memory.rowid))
+        best = max((h for h in hits if h.lexical_rank), key=priority, default=None)
+
+        def ranking_key(hit: Hit, first: Hit | None, score: float) -> tuple:
+            return (
+                hit is not first,
+                hit.memory.rowid not in connected,
+                -score,
+                hit.memory.rowid,
+            )
+
+        hits.sort(key=lambda hit: ranking_key(hit, best, hit.score))
+        if trace:
+            rank_ms = (perf_counter_ns() - rank_start) / 1e6
+            lifecycle_ranks = {h.memory.rowid: i for i, h in enumerate(hits, 1)}
+            diversity = {
+                "enabled": config.diversity_enabled,
+                "changed": False,
+                "max_per_session": config.max_per_session,
+                "keep_top": config.diversity_keep_top,
+            }
+            details["diversity"] = diversity
+        if config.diversity_enabled and not history and at is None and len(direct) > 1:
+            if trace:
+                diversity_start = perf_counter_ns()
+            # Leave graph-only hops in their original positions.
+            lexical = {h.memory.rowid: h for h in hits if h.lexical_rank}
+            order = iter(
+                session_order(
+                    store,
+                    list(lexical),
+                    source_sessions=source_sessions,
+                    max_per_session=config.max_per_session,
+                    keep_top=config.diversity_keep_top,
+                    limit=sum(h.lexical_rank is not None for h in hits[:limit]),
+                    stats=diversity if trace else None,
+                )
+            )
+            hits = [lexical[next(order)] if h.lexical_rank else h for h in hits]
+            if trace:
+                diversity["elapsed_ms"] = (perf_counter_ns() - diversity_start) / 1e6
+        if trace:
+            # Compare the same fused candidates without lifecycle adjustment.
+            direct_hits = [h for h in hits if h.lexical_rank]
+            first = min(
+                direct_hits,
+                key=lambda h: (exact not in h.memory.aliases, h.lexical_rank),
+                default=None,
+            )
+            before = sorted(hits, key=lambda h: ranking_key(h, first, h.base_score))
+            base_ranks = {h.memory.rowid: i for i, h in enumerate(before, 1)}
+            details.update(
+                lifecycle_rank_ms=rank_ms,
+                lifecycle=adjust,
+                lifecycle_weights={
+                    "freshness": config.freshness_weight,
+                    "importance": config.importance_weight,
+                    "confidence": config.confidence_weight,
+                }
+                if adjust
+                else None,
+                limit=limit,
+                ranked=[
+                    _rank_detail(
+                        hit,
+                        i,
+                        limit,
+                        hit is best,
+                        base_ranks[hit.memory.rowid],
+                        lifecycle_ranks[hit.memory.rowid],
+                    )
+                    for i, hit in enumerate(hits, 1)
+                ],
+                returned=[(h.memory.id, h.memory.version) for h in hits[:limit]],
+            )
         return Recall(tuple(hits[:limit]), fallback, at)
+
+
+def _rank_detail(
+    hit: Hit,
+    rank: int,
+    limit: int,
+    protected: bool,
+    base_rank: int,
+    lifecycle_rank: int,
+) -> dict:
+    signals = hit.signals
+    return {
+        "id": hit.memory.id,
+        "version": hit.memory.version,
+        "path": hit.path,
+        "lexical_rank": hit.lexical_rank,
+        "rank": rank,
+        "protected": protected,
+        "base_rank": base_rank,
+        "lifecycle_rank": lifecycle_rank,
+        "rank_delta": base_rank - rank,
+        "origin": "lexical" if hit.lexical_rank else "graph",
+        "probability": hit.probability,
+        "base_score": hit.base_score,
+        "score": hit.score,
+        "freshness": signals.freshness if signals else None,
+        "confidence": signals.confidence if signals else None,
+        "importance": signals.importance if signals else None,
+        "multiplier": signals.multiplier if signals else 1.0,
+        "filtered": "recall_limit" if rank > limit else None,
+    }
