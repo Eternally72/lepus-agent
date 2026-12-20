@@ -27,6 +27,7 @@ def build_tools(
     home: Path,
     engine: MemoryEngine | None = None,
     policy: ToolPolicy | None = None,
+    tool_event_id: Callable[[], int] | None = None,
     now: Callable[[], float] = time,
 ) -> tuple[Tool, ...]:
     """Bind tools to the same profile and workspace as the prompt."""
@@ -44,7 +45,7 @@ def build_tools(
             clock_tool(now),
             *git_tools(root, profile),
             *web_tools(policy.search_url),
-            sandbox_tool(root, profile),
+            sandbox_tool(root, profile, tool_event_id),
         )
         tools.extend(
             t

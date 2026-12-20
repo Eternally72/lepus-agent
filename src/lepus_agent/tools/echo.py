@@ -20,4 +20,5 @@ ECHO = Tool(
     ),
     echo,
     Permission.ALLOW,
+    effect="read",
 )

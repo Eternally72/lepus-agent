@@ -1,10 +1,32 @@
 """Non-blocking, profile-local file locks."""
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from filelock import FileLock, Timeout
+
+
+def lock_held(home: Path, name: str) -> bool:
+    """Observe an existing local lock. Never create a profile or truncate the file."""
+    try:
+        file = home / "locks" / f"{name}.lock"
+        if os.name != "posix":
+            return file.exists()
+        import fcntl
+
+        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # If the OS can't verify a lock, never recommend resuming a live writer.
+        return True
 
 
 @contextmanager

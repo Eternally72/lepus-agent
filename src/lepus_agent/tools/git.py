@@ -212,6 +212,7 @@ def git_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
             git_status,
             Permission.ALLOW,
             final_answer_on_limit=True,
+            effect="read",
         ),
         Tool(
             ToolDefinition(
@@ -230,5 +231,6 @@ def git_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
             git_diff,
             Permission.ALLOW,
             final_answer_on_limit=True,
+            effect="read",
         ),
     )

@@ -5,12 +5,13 @@ from decimal import Decimal
 from pathlib import Path
 
 from lepus_agent.config import context_budget, environment
+from lepus_agent.tasks.report import render_tasks
 from lepus_agent.tracing import TraceEvent
 
 from .history import RunSummary, UsageSummary, list_runs, read_run, usage_summary
 from .limits import TokenLimits, token_balance
 
-COMMANDS = {"/runs", "/usage", "/budget", "/context"}
+COMMANDS = {"/runs", "/usage", "/budget", "/context", "/tasks"}
 EMPTY = "当前项目暂无运行记录。可在 .env 中设置 LEPUS_RECORD_RUNS=true 后再提问。"
 _STATUS = {"ok": "完成", "cancelled": "已取消", "error": "失败"}
 _PURPOSE = {
@@ -200,8 +201,14 @@ def render(home: Path, line: str, session_id: str | None = None) -> str:
     if args:
         value = args[0].removeprefix("#")
         if len(args) > 1 or not value.isdecimal() or len(value) > 18 or int(value) < 1:
-            raise ValueError(f"用法 {command} [运行编号]")
+            raise ValueError(
+                "用法 /tasks [任务编号]"
+                if command == "/tasks"
+                else f"用法 {command} [运行编号]"
+            )
         number = int(value)
+    if command == "/tasks":
+        return render_tasks(home, Path.cwd(), number)
     scope = {"home": home, "workspace": Path.cwd()}
     if command == "/context" and number is None:
         runs = list_runs(**scope, limit=1, session_id=session_id)

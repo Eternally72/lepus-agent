@@ -74,7 +74,7 @@ async def execute_tool(
     # A confirmation may have suspended the turn while its grant was revoked.
     if check_active:
         check_active()
-    emit("tool.started")
+    emit("tool.started", tool.effect)
     try:
         if tool.include_call_id:
             content = tool.handler(call_id=call.id, **arguments)

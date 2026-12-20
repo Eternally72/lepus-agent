@@ -1,19 +1,27 @@
 """Approval-gated command execution for the model. No workspace mutation tools."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 from ..base import Tool, ToolDefinition, ToolExecutionError
 from .backend import SandboxUnavailable
-from .runner import run_sandbox
+from .runner import run_job
 
 
-def sandbox_tool(root: Path, profile: Path) -> Tool:
+def sandbox_tool(
+    root: Path, profile: Path, tool_event_id: Callable[[], int] | None = None
+) -> Tool:
     async def execute(
         argv: list[str], files: list[str] | None = None, timeout: float = 15
     ) -> str:
         try:
-            result = await run_sandbox(
-                argv, workspace=root, home=profile, files=files, timeout=timeout
+            result = await run_job(
+                argv,
+                workspace=root,
+                home=profile,
+                files=files,
+                timeout=timeout,
+                event_id=tool_event_id() if tool_event_id else None,
             )
         except SandboxUnavailable as exc:
             raise ToolExecutionError(str(exc)) from exc
@@ -59,5 +67,6 @@ def sandbox_tool(root: Path, profile: Path) -> Tool:
         ),
         execute,
         standalone=True,
+        effect="sandbox",
         final_answer_on_limit=True,
     )

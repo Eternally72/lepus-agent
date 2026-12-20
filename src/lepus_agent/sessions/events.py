@@ -8,8 +8,17 @@ from lepus_agent.events import RunEvent
 from lepus_agent.storage.migration import schema_version
 
 
-def insert_event(db: sqlite3.Connection, event: RunEvent, workspace: Path | None) -> bool:
+def insert_event(
+    db: sqlite3.Connection, event: RunEvent, workspace: Path | None
+) -> bool:
     """Return False on duplicate delivery, including repeated tool results."""
+    return append_event(db, event, workspace) is not None
+
+
+def append_event(
+    db: sqlite3.Connection, event: RunEvent, workspace: Path | None
+) -> int | None:
+    """Return the new event's durable position or None for duplicate delivery."""
     inserted = db.execute(
         """
         INSERT INTO run_events(session_id,turn_id,kind,timestamp,step,tool_name,
@@ -24,7 +33,7 @@ def insert_event(db: sqlite3.Connection, event: RunEvent, workspace: Path | None
         asdict(event),
     )
     if not inserted.rowcount:
-        return False
+        return None
     if (
         workspace is not None
         and event.kind in ("turn.completed", "turn.failed", "turn.cancelled")
@@ -34,4 +43,4 @@ def insert_event(db: sqlite3.Connection, event: RunEvent, workspace: Path | None
             "UPDATE run_events SET workspace=? WHERE id=?",
             (str(workspace), inserted.lastrowid),
         )
-    return True
+    return inserted.lastrowid

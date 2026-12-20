@@ -47,6 +47,7 @@ from .provider.base import (
 from .provider.openai import OpenAIProvider, openai_provider
 from .shared.references import MemoryReference
 from .skills.policy import SkillPolicy
+from .tasks.history import Checkpoint, Task, ToolReceipt, list_tasks, read_task
 from .tools import Permission, Tool, ToolCall, ToolDefinition, ToolPolicy, ToolResult
 from .tools.permissions import tool_grants
 from .tools.sandbox.backend import SandboxStatus, SandboxUnavailable, sandbox_status
@@ -58,6 +59,7 @@ __all__ = [
     "AssistantMessage",
     "AtomicStore",
     "Candidate",
+    "Checkpoint",
     "Claim",
     "Clock",
     "ContextBudget",
@@ -92,6 +94,7 @@ __all__ = [
     "Signals",
     "SkillPolicy",
     "StepLimitExceeded",
+    "Task",
     "TextMessage",
     "TokenBalance",
     "TokenLimitExceeded",
@@ -101,6 +104,7 @@ __all__ = [
     "ToolCall",
     "ToolDefinition",
     "ToolPolicy",
+    "ToolReceipt",
     "ToolResult",
     "Topic",
     "TraceEvent",
@@ -112,6 +116,7 @@ __all__ = [
     "declare",
     "domains",
     "list_runs",
+    "list_tasks",
     "open_local_memory",
     "open_registry",
     "open_session",
@@ -120,6 +125,7 @@ __all__ = [
     "pending",
     "profiles",
     "read_run",
+    "read_task",
     "recall",
     "review_profile",
     "review_sandbox",

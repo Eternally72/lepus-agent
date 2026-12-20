@@ -225,6 +225,7 @@ def web_tools(search_url: str | None) -> tuple[Tool, ...]:
             ),
             _fetch,
             final_answer_on_limit=True,
+            effect="network",
         ),
         Tool(
             ToolDefinition(
@@ -242,5 +243,6 @@ def web_tools(search_url: str | None) -> tuple[Tool, ...]:
             ),
             web_search,
             final_answer_on_limit=True,
+            effect="network",
         ),
     )

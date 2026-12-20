@@ -195,6 +195,7 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
             list_files,
             Permission.ALLOW,
             final_answer_on_limit=True,
+            effect="read",
         ),
         Tool(
             ToolDefinition(
@@ -210,6 +211,7 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
             search_files,
             Permission.ALLOW,
             final_answer_on_limit=True,
+            effect="read",
         ),
         Tool(
             ToolDefinition(
@@ -229,5 +231,6 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
             search_text,
             Permission.ALLOW,
             final_answer_on_limit=True,
+            effect="read",
         ),
     )

@@ -36,4 +36,5 @@ def clock_tool(now: Callable[[], float]) -> Tool:
         current_time,
         Permission.ALLOW,
         final_answer_on_limit=True,
+        effect="read",
     )

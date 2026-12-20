@@ -97,6 +97,26 @@ answer = await api.run_agent(
 
 也可使用 `api.ToolPolicy(api.tool_grants("workspace,git"))` 按组启用。需要网页搜索时，为 `web_search` 指定权限，并给 `ToolPolicy` 传入 `search_url`。按组启用搜索时，`api.tool_grants("web", search_url=url)` 与 `ToolPolicy` 使用同一个地址。未配置服务时仅提供网页读取。请参考[工具配置与限制](usage.md#可选工具组)。完整的离线示例见 [general_tools.py](../tests/scenarios/general_tools.py)。
 
+## 查看任务检查点
+
+`run_agent` 从开始一轮问答起记录任务。查询接口同步、只读，缺少资料库或尚未升级时返回空结果。`run_turn` 不创建会话，也不创建任务。
+
+```python
+from pathlib import Path
+from lepus_agent import api
+
+scope = {"workspace": Path.cwd(), "home": Path.cwd() / ".lepus"}
+for task in api.list_tasks(**scope, limit=10):
+    print(task.number, task.status, task.action, task.step)
+    for receipt in task.receipts:
+        print(receipt.step, receipt.tool, receipt.outcome, receipt.change)
+task = api.read_task(number=1, **scope)  # 不存在或属于其他项目时返回 None
+```
+
+`status` 表示问答状态，可为 `running`、`waiting`、`completed`、`failed`、`cancelled` 或 `interrupted`。`action` 给出当前处理建议，分别为等待 `wait`、已完成 `done`、可重新提问 `continue` 或先核对 `review`。只有完成提交才能认定回答已保存。`continue` 不包含自动恢复或自动重试的授权。
+
+`turn_id` 可关联本轮事件。`run_number` 仅在对应运行诊断可用时返回。`checkpoints` 为按提交顺序排列的事件类型、步骤和时间。`receipts` 按工具真正启动的顺序排列，`event_id` 是启动事件编号。`outcome=unknown` 表示没有收到终态。`change` 指示沙箱提案的最新状态，可能为 `pending`、`applied`、`discarded`、`undone`、`uncertain` 或 `None`。`uncertain` 需先使用 `await api.review_sandbox("check", **scope)` 核对文件，确认后调用 `await api.review_sandbox("reconcile", confirm=review, **scope)` 更新记录。
+
 ## 在断网副本中执行命令
 
 模型调用通过 `api.ToolPolicy(api.tool_grants("sandbox"), confirm=confirm)` 接入。`confirm` 接收 `ToolCall`，只授权本次执行。即便显式指定 `sandbox_run=allow`，没有确认也不会启动进程。Python 主动调用 `run_sandbox` 时，调用方负责批准命令和输入范围。示例只在空目录运行系统 Python，无需模型。
