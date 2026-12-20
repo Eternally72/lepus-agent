@@ -31,15 +31,25 @@ def lock_held(home: Path, name: str) -> bool:
 
 @contextmanager
 def exclusive_lock(home: Path, name: str, *, busy: str) -> Iterator[None]:
+    with try_exclusive_lock(home, name) as acquired:
+        if not acquired:
+            raise ValueError(busy)
+        yield
+
+
+@contextmanager
+def try_exclusive_lock(home: Path, name: str) -> Iterator[bool]:
+    """A competing scheduler may skip one pass instead of treating contention as an error."""
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     locks = home / "locks"
     locks.mkdir(mode=0o700, exist_ok=True)
     lock = FileLock(locks / f"{name}.lock")
     try:
         lock.acquire(timeout=0)
-    except Timeout as exc:
-        raise ValueError(busy) from exc
+    except Timeout:
+        yield False
+        return
     try:
-        yield
+        yield True
     finally:
         lock.release()

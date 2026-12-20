@@ -20,6 +20,7 @@
 - `src/lepus_agent/terminal.py` 为两个界面提供会话切换、历史读取、事件展示和工具详情。`src/lepus_agent/cli.py` 保留 `lepus` 命令入口和调用 Agent 的 `ask()`。
 - `src/lepus_agent/core/agent.py` 的 `run_agent()` 负责打开会话、准备提示和工具。
 - `src/lepus_agent/application/turns.py` 读取历史和来源快照，由 `application/session.py` 一次提交完成事件、消息、引用和技能使用状态，随后通知监听器。
+- `src/lepus_agent/schedules/` 管理计划、领取事务和终端命令。`application/scheduling.py` 逐项调用 `run_agent()`，`application/schedule_history.py` 关联计划执行与任务检查点，再由 `sessions/history.py` 读取原轮次的回答。详见[定时执行](usage.md#定时执行)。
 - `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。

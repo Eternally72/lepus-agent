@@ -41,6 +41,7 @@ HELP = """ /new [名称]      开始新会话
  /runs [编号]    查看当前项目最近运行或执行过程
  /tasks [编号]   查看当前项目的任务状态、检查点和待核对操作
  /task           暂存、暂停、恢复或放弃长任务
+ /schedule       管理定时计划、执行到期任务或查看回答
  /usage [编号]   查看当前项目或单次运行的模型用量
  /budget         查看当前会话和项目的 Token 配额
  /context [编号] 查看最近一次或指定运行的上下文用量
@@ -177,6 +178,12 @@ def _command(chat: Conversation, line: str) -> None:
     name = rest[0] if rest else ""
     if command in report.COMMANDS:
         print(report.render(chat.home, line, chat.session_id))
+    elif command == "/schedule":
+
+        def progress(message: str) -> None:
+            print(message + " · Ctrl+C 停止", flush=True)
+
+        print(asyncio.run(chat.schedule_command(line, progress)))
     elif command == "/sandbox":
         print(asyncio.run(sandbox_command(chat.home, line, _confirm_local)))
     elif command == "/sessions":
@@ -351,7 +358,6 @@ def main() -> int:
     output = _Answer()
     task = None
     try:
-        overrides = tool_overrides(args)
         if args.prompt and args.prompt.split(maxsplit=1)[0] == "/sandbox":
             print(
                 asyncio.run(
@@ -363,24 +369,28 @@ def main() -> int:
             print(report.render(profile_home(), args.prompt, args.session))
             return 0
         if args.prompt is None or args.prompt.split(maxsplit=1)[0] in {
+            "/schedule",
             "/skill",
             "/skills",
             "/learn",
         }:
             chat = Conversation(
                 args.session,
-                overrides,
+                lambda: tool_overrides(args),
                 memory_options(args),
                 args.skills,
                 detect_loops=args.detect_loops,
             )
             if args.prompt is None:
                 return _interactive(chat, args.trace)
-            if args.prompt.split(maxsplit=1)[0] == "/learn":
+            if args.prompt.split(maxsplit=1)[0] == "/schedule":
+                _command(chat, args.prompt)
+            elif args.prompt.split(maxsplit=1)[0] == "/learn":
                 _learn(chat, args.prompt)
             else:
                 _skills(chat, args.prompt)
             return 0
+        overrides = tool_overrides(args)
         if args.prompt.split(maxsplit=1)[0] == "/task":
             task = asyncio.run(
                 task_command(profile_home(), args.prompt, _confirm_local)

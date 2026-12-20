@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+from lepus_agent.application.schedule_history import ScheduleRun
+from lepus_agent.application.scheduling import run_due_schedules
 from lepus_agent.config import Settings
 from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvent
@@ -14,6 +16,27 @@ from lepus_agent.skills.edits import Suggestion, model_edit
 from lepus_agent.skills.models import SkillDocument
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.tools import ToolPolicy
+
+
+def _turn_options(
+    settings: Settings, policy: ToolPolicy | None, detect_loops: bool
+) -> dict:
+    """Keep foreground and scheduled turns on the same host configuration."""
+    if policy and not policy.search_url and settings.search_url:
+        policy = replace(policy, search_url=settings.search_url)
+    return {
+        "home": settings.home,
+        "workspace": Path.cwd(),
+        "budget": settings.budget,
+        "max_steps": settings.max_steps,
+        "detect_loops": detect_loops,
+        "policy": policy,
+        "memory_policy": settings.memory,
+        "skill_policy": settings.skills,
+        "limits": settings.limits,
+        "price": settings.price,
+        "record_runs": settings.record_runs,
+    }
 
 
 async def ask(
@@ -28,28 +51,26 @@ async def ask(
     resume_number: int | None = None,
     detect_loops: bool = True,
 ) -> str:
-    if policy and not policy.search_url and settings.search_url:
-        policy = replace(policy, search_url=settings.search_url)
     async with openai_provider(settings) as provider:
         return await run_agent(
             prompt,
             provider,
-            home=settings.home,
-            workspace=Path.cwd(),
+            **_turn_options(settings, policy, detect_loops),
             session_id=session_id,
-            budget=settings.budget,
-            max_steps=settings.max_steps,
-            detect_loops=detect_loops,
-            policy=policy,
-            memory_policy=settings.memory,
-            skill_policy=settings.skills,
             on_event=on_event,
             on_answer=on_answer,
-            record_runs=settings.record_runs,
-            price=settings.price,
-            limits=settings.limits,
             resumable=resumable,
             resume_number=resume_number,
+        )
+
+
+async def scheduled_turns(
+    settings: Settings, *, policy: ToolPolicy, detect_loops: bool
+) -> list[ScheduleRun]:
+    async with openai_provider(settings) as provider:
+        return await run_due_schedules(
+            provider,
+            **_turn_options(settings, policy, detect_loops),
         )
 
 

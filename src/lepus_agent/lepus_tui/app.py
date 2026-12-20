@@ -290,7 +290,10 @@ class LepusApp(App[None]):
             self.push_screen(SkillDetails(f"{title} · 当前项目", text))
             return
         inspecting = command in {"/skill", "/skills", "/learn"}
-        if command == "/task":
+        if command == "/schedule":
+            self.status.update("正在检查定时计划…")
+            task = self._schedule(prompt)
+        elif command == "/task":
             self.status.update("正在检查任务…")
             task = self._task_command(prompt)
         elif command == "/sandbox":
@@ -337,10 +340,22 @@ class LepusApp(App[None]):
         self.send_button.label = "中断"
         self._answered = False
         name = (
-            "sandbox" if command == "/sandbox" else "skills" if inspecting else "agent"
+            "skills"
+            if inspecting
+            else {"/sandbox": "sandbox", "/schedule": "schedule"}.get(command, "agent")
         )
         self.turn = self.run_worker(task, name=name)
         self.refresh_bindings()
+
+    async def _schedule(self, line: str) -> None:
+        def progress(message: str) -> None:
+            self.status.update("Esc 停止调度 · " + message)
+
+        try:
+            text = await self.chat.schedule_command(line, progress)
+        except TURN_ERRORS as exc:
+            text = str(exc)
+        await self.push_screen_wait(SkillDetails("定时计划 · 当前项目", text))
 
     async def _task_command(self, line: str) -> None:
         async def confirm(question: str, preview: str) -> bool:
@@ -513,6 +528,8 @@ class LepusApp(App[None]):
             return
         if event.state == WorkerState.CANCELLED:
             message = "回答已保存，学习已中止" if self._answered else "本轮已中断"
+            if event.worker.name == "schedule":
+                message = "已停止调度 · /schedule list 查看计划"
             if (
                 event.worker.name == "agent"
                 and self.chat.events
