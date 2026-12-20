@@ -5,6 +5,7 @@ from lepus_agent.terminal import (
     Conversation,
     memory_options,
     terminal_parser,
+    tool_overrides,
 )
 
 
@@ -21,7 +22,7 @@ def main() -> int:
 
     try:
         chat = Conversation(
-            args.session, dict(args.tool_permission), memory_options(args), args.skills
+            args.session, tool_overrides(args), memory_options(args), args.skills
         )
         app = LepusApp(chat)
         app.run()

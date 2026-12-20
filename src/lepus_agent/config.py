@@ -80,6 +80,7 @@ class Settings:
     record_runs: bool = False
     price: ModelPrice | None = None
     limits: TokenLimits | None = None
+    search_url: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if type(self.max_steps) is not int or self.max_steps < 1:
@@ -132,4 +133,5 @@ class Settings:
             record_runs=record == "true",
             price=ModelPrice.select(values.get("LEPUS_PRICES_CNY"), model),
             limits=TokenLimits.from_values(values),
+            search_url=(values.get("LEPUS_SEARCH_URL") or "").strip() or None,
         )

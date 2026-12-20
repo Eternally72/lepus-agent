@@ -12,7 +12,13 @@ from lepus_agent.skills import SkillPreview, management
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.proposals import Proposal, describe_proposal
 from lepus_agent.skills.reviews import PendingReview, accepted, pending
-from lepus_agent.terminal import TURN_ERRORS, Conversation, SkillEntry, tool_arguments
+from lepus_agent.terminal import (
+    TURN_ERRORS,
+    Conversation,
+    SkillEntry,
+    approval_question,
+    tool_arguments,
+)
 from lepus_agent.tools import ToolCall
 
 
@@ -413,11 +419,7 @@ class Approval(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
-            title = (
-                "允许读取或下载技能以供预览？"
-                if self.call.name == "skill_install"
-                else f"允许执行 {self.call.name}？"
-            )
+            title = approval_question(self.call)
             yield Static(title, markup=False, classes="title")
             with VerticalScroll():
                 yield Static(tool_arguments(self.call), markup=False)

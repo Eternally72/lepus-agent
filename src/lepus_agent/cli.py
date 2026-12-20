@@ -1,6 +1,7 @@
 """Public command entry point and one-shot Agent invocation."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from lepus_agent.config import Settings
@@ -24,6 +25,8 @@ async def ask(
     on_event: Callable[[RunEvent], None] | None = None,
     on_answer: Callable[[str], None] | None = None,
 ) -> str:
+    if policy and not policy.search_url and settings.search_url:
+        policy = replace(policy, search_url=settings.search_url)
     async with openai_provider(settings) as provider:
         return await run_agent(
             prompt,

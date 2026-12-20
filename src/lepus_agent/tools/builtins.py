@@ -1,9 +1,16 @@
+from collections.abc import Callable
 from pathlib import Path
+from time import time
 from typing import TYPE_CHECKING
 
-from .base import Tool
+from .base import Permission, Tool
+from .clock import clock_tool
 from .echo import ECHO
+from .files import file_tools
+from .git import git_tools
+from .permissions import ToolPolicy
 from .read_file import read_file_tool
+from .web import web_tools
 
 if TYPE_CHECKING:
     from lepus_agent.memory.engine import MemoryEngine
@@ -18,6 +25,8 @@ def build_tools(
     workspace: Path,
     home: Path,
     engine: MemoryEngine | None = None,
+    policy: ToolPolicy | None = None,
+    now: Callable[[], float] = time,
 ) -> tuple[Tool, ...]:
     """Bind tools to the same profile and workspace as the prompt."""
     from .memory import atomic_tools, memory_tool
@@ -27,4 +36,18 @@ def build_tools(
         tools.append(memory_tool(memory))
     if engine is not None:
         tools.extend(atomic_tools(engine))
+    if policy and policy.overrides:
+        root, profile = workspace.resolve(), home.resolve()
+        extras = (
+            *file_tools(root, profile),
+            clock_tool(now),
+            *git_tools(root, profile),
+            *web_tools(policy.search_url),
+        )
+        tools.extend(
+            t
+            for t in extras
+            if policy.optional_permission(t.definition.name)
+            in (Permission.ALLOW, Permission.ASK)
+        )
     return tuple(tools)
