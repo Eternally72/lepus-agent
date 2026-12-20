@@ -3,7 +3,12 @@
 from collections.abc import Sequence
 
 from lepus_agent.events import RunEvent
-from lepus_agent.learning.lineage import Citation, Source, bind_citations, capture_replay
+from lepus_agent.learning.lineage import (
+    Citation,
+    Source,
+    bind_citations,
+    capture_replay,
+)
 from lepus_agent.provider.base import Message
 from lepus_agent.sessions.events import insert_event
 from lepus_agent.sessions.history import REPLAY_TURNS, SessionHistory

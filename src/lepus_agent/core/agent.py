@@ -16,7 +16,12 @@ from lepus_agent.memory.dialogue_index import DialogueIndex
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.store import Clock, system_time
+from lepus_agent.observability.history import recording
+from lepus_agent.observability.limits import TokenLimits, TokenMeter
+from lepus_agent.observability.pricing import ModelPrice
+from lepus_agent.observability.scope import scope_key
 from lepus_agent.provider.base import ModelProvider
+from lepus_agent.provider.observed import LimitedProvider
 from lepus_agent.sessions.summary import summarize_prefix
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
@@ -43,29 +48,46 @@ async def run_agent(
     max_steps: int = 3,
     now: Clock = system_time,
     on_trace: Observer | None = None,
+    record_runs: bool = False,
+    price: ModelPrice | None = None,
+    limits: TokenLimits | None = None,
     tool_policy: ToolPolicy | None = None,
 ) -> str:
     """Run one turn against a profile and commit its messages on success."""
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("max_steps 必须为正整数")
+    if type(record_runs) is not bool:
+        raise ValueError("record_runs 必须为布尔值")
     if policy is not None and tool_policy is not None:
         raise ValueError("policy 和 tool_policy 不能同时指定")
     policy = tool_policy if tool_policy is not None else policy
-    trace = Trace(on_trace)
     if session_id is None:
         session_id = uuid4().hex
+    if record_runs:
+        on_trace = recording(home, workspace, session_id, on_trace, price)
+    trace = Trace(on_trace)
     start = perf_counter_ns() if trace else 0
     with trace.span("agent.total", committed=False) as total, ExitStack() as stack:
         with trace.span("database.open"):
             session = stack.enter_context(open_session(home, session_id, workspace))
-        recorder = TurnRecorder(
-            session,
-            track_sources=(
-                skill_policy.learning != "off" and skill_policy.activation != "off"
-            ),
-            on_event=on_event,
-        )
-        trace.turn_id = recorder.turn_id
+            recorder = TurnRecorder(
+                session,
+                track_sources=(
+                    skill_policy.learning != "off" and skill_policy.activation != "off"
+                ),
+                on_event=on_event,
+            )
+            trace.turn_id = recorder.turn_id
+        if limits is not None:
+            meter = TokenMeter(
+                limits,
+                budget,
+                trace,
+                session.db,
+                scope_key(str(workspace.resolve())),
+                scope_key(session_id),
+            )
+            provider = LimitedProvider(provider, meter.reserve)
         events = recorder.start()
         completed = False
         try:

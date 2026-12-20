@@ -33,7 +33,7 @@ for name in sys.modules:
         raise AssertionError(name)
 """
         result = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True, text=True
+            [sys.executable, "-c", script], capture_output=True, text=True, check=False
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 

@@ -2,6 +2,29 @@
 
 `on_trace` 默认关闭。将同步回调传给 [Python API](python-api.md) 的 `run_agent`、`run_turn`、`MemoryEngine`、`AtomicStore`、`open_local_memory`、`recall` 或 `decide` 即可订阅。`recall` 默认沿用 Store 的回调，显式传入会覆盖这一次检索的订阅。示例中的 `events.append` 只把事件留在内存中。
 
+## 本地运行记录
+
+在 `run_agent(..., record_runs=True)` 启用，可与 `on_trace` 同时使用。CLI 和 TUI 的开关与[查看命令](usage.md#运行诊断)独立于 `--trace`。两个开关默认均关闭。
+
+会话打开后取得轮次标识，运行结束时按阶段开始顺序还原链路。诊断写入 `state.db` 的 `diagnostic_runs` 和 `diagnostic_spans`，与业务提交分开。每个工作区保留最近 1000 条，关闭开关不删除旧记录。写锁最多等 50 毫秒。资料库无法打开、进程被强制结束或诊断写入失败时可能没有记录。工具是否真正执行仍以运行事件和外部实际状态为准。
+
+保存的字段包括工作区和会话的摘要键、运行与轮次关联、时间和状态、注册工具名和结果、审批耗时、模型请求序号与用途、实报 Token。未知工具统一显示 `unknown`。诊断表不复制对话、原始路径、检索词、证据标识、模型参数、工具参数与结果正文、调用 ID 或异常消息。工作区隔离依靠查询范围，同一资料库仍需由受信用户管理，摘要键不提供加密。原有消息、事件和记忆仍按各自规则存储。
+
+查询只读，旧资料库未升级时返回空列表。`list_runs` 默认取最近 10 条，可传 `limit=1..1000`。`read_run` 返回字段受限的 `TraceEvent` 序列。`usage_summary` 可用 `session_id` 或 `number` 缩小范围。`reported/requests` 是用量覆盖数，`cache_reported` 是给出缓存数的请求数。汇总只累加有值的请求，全部缺报时为 `None`。缓存命中已计入输入。
+
+```python
+from lepus_agent import api
+
+scope = dict(home=home, workspace=workspace)
+answer = await api.run_agent(prompt, provider, **scope, record_runs=True)
+for run in api.list_runs(**scope):
+    stages = api.read_run(**scope, number=run.number)
+    print(run.status, run.committed, run.elapsed_ms, len(stages))
+    print(api.usage_summary(**scope, number=run.number))
+```
+
+程序调用方可在启用运行记录时传入 `price=api.ModelPrice("example-model", input_cny="2", output_cny="6", cached_cny="0.5")`。Provider 需暴露相同的 `model` 字符串。`model.request` 保留适用的 `rates_cny` 快照和可计算的 `estimated_cny` 十进制字符串。`usage_summary` 返回的 `estimated_cny` 为 `Decimal` 或 `None`，`priced` 是可估价的请求数。外部观测回调仍按原协议提供实报字段。
+
 ## 关联一次运行
 
 每个 `TraceEvent` 是一个已经结束的阶段。收到子阶段后会陆续收到父阶段。可用 `dataclasses.asdict(event)` 转为字典，序列化前评估本地隐私要求。
@@ -10,7 +33,7 @@
 | --- | --- |
 | `kind` | 阶段名称，见下表 |
 | `run_id` | 一次 Agent 调用、单独循环或本地 Store 实例的标识 |
-| `turn_id` | 已分配的来源轮次 ID。资料库刚打开时或独立操作中可能为空 |
+| `turn_id` | 已分配的来源轮次 ID。打开资料库失败或独立操作时可能为空 |
 | `step` | 主循环步数，从 1 开始。循环外为 `None` |
 | `span_id`、`parent_id` | 同一 `run_id` 内的阶段编号及父阶段编号。根阶段的 `parent_id` 为空 |
 | `elapsed_ms` | 单调时钟测得的毫秒数，包含子阶段耗时 |
@@ -68,6 +91,10 @@ for event in events:
 ## 成本口径
 
 `context.prepare` 使用配置的 `window` 和 `output_reserve`。`estimated_bytes` 将开销拆成 `system`、`tools`、`framing`、`history`、`summary`、`memory`、`current`。`remaining` 是扣除预留和这些估算值后的可用预算。开销使用 UTF-8 字节和固定封装余量做保守估算，不能与计费 Token 相加。
+
+传入 `ContextBudget(..., count_tokens=...)` 时，回调使用 `estimated_tokens`。`boundary` 记录拼接后的计数与逐段计数之间的差值。`replayed_turns` 是本次发送的历史轮数，摘要读取失败时 `summary_failed=True`。本地运行记录只保留各分项计数、窗口、剩余量、轮数和裁剪数量，不保留候选、引用或工具调用标识。
+
+启用配额后，`budget.reserve` 记录请求的 `tokens` 预留量，触发本地上限时以 `blocked` 区分 `run`、`session`、`project`。本地拒绝不会产生 `model.started` 或 `model.request`。`token_balance` 展示跨轮次的已结算量和未结算预留，独立于诊断记录开关与保留期。
 
 `model.request` 统计一次逻辑调用。`request` 在运行内递增，`purpose` 区分 `main`、`memory_extraction` 和 `skill_observation`。`model`、`tools`、`tool_calls` 以及 `parameters` 中的输出上限、超时和重试配置按 Provider 可用信息记录。已识别的请求超时带 `timeout=True`。内置 OpenAI 连接超时为 30 秒，SDK 重试上限为 0。自定义 Provider 内部的网络尝试、重试次数和计费金额无法从逻辑请求数推断。
 

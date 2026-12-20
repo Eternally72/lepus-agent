@@ -1,7 +1,7 @@
 """Measure logical model calls without retaining messages, arguments or responses."""
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 
 from lepus_agent.tools.base import ToolDefinition
 from lepus_agent.tracing import Trace
@@ -11,6 +11,7 @@ from .base import (
     Message,
     ModelProvider,
     ProviderTimeout,
+    TokenUsage,
     economy_request,
 )
 
@@ -71,5 +72,49 @@ class _ObservedProvider:
             return reply
 
 
+type Reserve = Callable[
+    [Sequence[Message], Sequence[ToolDefinition]], Callable[[TokenUsage], None]
+]
+
+
+@dataclass
+class LimitedProvider:
+    provider: ModelProvider
+    reserve: Reserve
+
+    async def complete(
+        self, messages: Sequence[Message], *, tools: Sequence[ToolDefinition] = ()
+    ) -> AssistantMessage:
+        return await dispatch(self, messages, tools=tools)
+
+
+async def dispatch(
+    provider: ModelProvider,
+    messages: Sequence[Message],
+    *,
+    tools: Sequence[ToolDefinition],
+    on_start: Callable[[], None] | None = None,
+) -> AssistantMessage:
+    """Publish the start only once the request has a reservation."""
+    settle = None
+    if isinstance(provider, LimitedProvider):
+        settle = provider.reserve(messages, tools)
+        provider = provider.provider
+    if on_start:
+        try:
+            on_start()
+        except BaseException:
+            if settle:
+                settle(TokenUsage(0, 0))  # Revoked before any request was sent.
+            raise
+    reply = await provider.complete(messages, tools=tools)
+    if settle and reply.usage is not None:
+        settle(reply.usage)
+    return reply
+
+
 def observed(provider: ModelProvider, trace: Trace, purpose: str) -> ModelProvider:
+    if isinstance(provider, LimitedProvider):
+        # A local refusal must not appear as a dispatched model request.
+        return replace(provider, provider=observed(provider.provider, trace, purpose))
     return _ObservedProvider(provider, trace, purpose) if trace else provider

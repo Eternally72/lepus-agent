@@ -20,6 +20,20 @@ from .memory.profiles import Profile, declare, profiles, review_profile
 from .memory.retrieval import Hit, Recall, recall
 from .memory.store import AtomicStore, Clock, Memory
 from .memory.topics import Topic, topics
+from .observability.history import (
+    RunSummary,
+    UsageSummary,
+    list_runs,
+    read_run,
+    usage_summary,
+)
+from .observability.limits import (
+    TokenBalance,
+    TokenLimitExceeded,
+    TokenLimits,
+    token_balance,
+)
+from .observability.pricing import ModelPrice
 from .provider.base import (
     AssistantMessage,
     Message,
@@ -55,6 +69,7 @@ __all__ = [
     "MemoryPolicy",
     "MemoryReference",
     "Message",
+    "ModelPrice",
     "ModelProvider",
     "Observer",
     "OpenAIProvider",
@@ -65,11 +80,15 @@ __all__ = [
     "Recall",
     "RetrievalConfig",
     "RunEvent",
+    "RunSummary",
     "Settings",
     "Signals",
     "SkillPolicy",
     "StepLimitExceeded",
     "TextMessage",
+    "TokenBalance",
+    "TokenLimitExceeded",
+    "TokenLimits",
     "TokenUsage",
     "Tool",
     "ToolCall",
@@ -80,10 +99,12 @@ __all__ = [
     "TraceEvent",
     "TransientProviderError",
     "TurnResult",
+    "UsageSummary",
     "assess",
     "decide",
     "declare",
     "domains",
+    "list_runs",
     "open_local_memory",
     "open_registry",
     "open_session",
@@ -91,9 +112,12 @@ __all__ = [
     "openai_provider",
     "pending",
     "profiles",
+    "read_run",
     "recall",
     "review_profile",
     "run_agent",
     "run_turn",
+    "token_balance",
     "topics",
+    "usage_summary",
 ]

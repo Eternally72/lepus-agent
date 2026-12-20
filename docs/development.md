@@ -1,5 +1,7 @@
 # 开发指南
 
+[后续开发计划与验收进度](development-plan.md)
+
 [项目首页](../README.md) · [终端](usage.md) · [记忆](memory.md) · [技能](skills.md) · [学习与审核](skill-learning.md) · **开发**
 
 [代码入口](#代码入口) · [工具调度](#工具如何执行) · [离线测试](#离线测试) · [存储和事务边界](storage-refactor.md)

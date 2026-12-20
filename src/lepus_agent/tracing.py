@@ -1,4 +1,4 @@
-"""Opt-in, per-invocation diagnostics. Never persisted with conversation events."""
+"""Per-invocation diagnostics. A separate opt-in subscriber saves selected metrics."""
 
 import asyncio
 from collections.abc import Callable, Iterator

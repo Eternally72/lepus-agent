@@ -3,6 +3,7 @@ import inspect
 import json
 import logging
 from collections.abc import Callable, Sequence
+from time import perf_counter_ns
 
 from lepus_agent.events import NO_EVENTS, RunEvents
 from lepus_agent.tracing import Trace
@@ -35,6 +36,8 @@ async def execute_tool(
     if tool is None:
         emit("tool.failed", "unknown_tool")
         return ToolResult(call.id, f"工具调用失败：未知工具 {call.name}")
+    if diagnostics is not None:
+        diagnostics["registered_name"] = tool.definition.name
 
     logger.debug("执行工具 %s，调用 ID %s", call.name, call.id)
     try:
@@ -50,11 +53,15 @@ async def execute_tool(
     allowed = permission == Permission.ALLOW
     if permission == Permission.ASK:
         emit("tool.approval_requested")
+        started = perf_counter_ns()
         try:
             allowed = policy.confirm is not None and await policy.confirm(call)
         except asyncio.CancelledError:
             emit("tool.cancelled")
             raise
+        finally:
+            if diagnostics is not None:
+                diagnostics["approval_ms"] = (perf_counter_ns() - started) / 1e6
     if not allowed:
         emit("tool.denied")
         return ToolResult(call.id, f"权限拒绝：{call.name} 未执行")
