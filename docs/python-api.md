@@ -73,6 +73,28 @@ with TemporaryDirectory() as directory:
     asyncio.run(main(Path(directory)))
 ```
 
+## 在完整问答中按需启用工具
+
+Python 调用方通过 `ToolPolicy` 逐项选择附加工具。`run_agent` 不会从终端的 `LEPUS_TOOLS` 读取授权。下面的例子允许搜索和查看 Git 状态，读取网页时调用方须提供异步确认函数 `confirm(call) -> bool`。没有确认函数时，`ASK` 会拒绝请求。
+
+```python
+policy = api.ToolPolicy(
+    overrides={
+        "search_files": api.Permission.ALLOW,
+        "search_text": api.Permission.ALLOW,
+        "git_status": api.Permission.ALLOW,
+        "web_fetch": api.Permission.ASK,
+    },
+    confirm=confirm,
+)
+answer = await api.run_agent(
+    "找到启动入口和测试位置。", provider, home=home, workspace=workspace,
+    tool_policy=policy,
+)
+```
+
+也可使用 `api.ToolPolicy(api.tool_grants("workspace,git"))` 按组启用。需要网页搜索时，为 `web_search` 指定权限，并给 `ToolPolicy` 传入 `search_url`。按组启用搜索时，`api.tool_grants("web", search_url=url)` 与 `ToolPolicy` 使用同一个地址。未配置服务时仅提供网页读取。请参考[工具配置与限制](usage.md#可选工具组)。完整的离线示例见 [general_tools.py](../tests/scenarios/general_tools.py)。
+
 ## 读取带发言人和会话边界的原始对话
 
 如果资料库由一份按时间排列的对话原文构成，可以显式创建 `DialogueIndex`。下例在独立的临时资料库中运行。每条原文仍由 `AtomicStore` 保存，索引和推断的关系只在内存中存在。

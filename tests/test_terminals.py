@@ -153,6 +153,93 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("剩余 4", out.getvalue())
         self.complete.assert_not_awaited()
 
+    def test_cli_selects_workspace_group_and_respects_overrides(self):
+        self.complete.return_value = AssistantMessage("好")
+
+        def tools(*flags):
+            with (
+                patch("sys.argv", ["lepus", *flags, "问题"]),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(), 0)
+            return {t.name for t in self.complete.await_args.kwargs["tools"]}
+
+        baseline = tools()
+        extra = {"list_files", "search_files", "search_text", "current_time"}
+        self.assertEqual(tools("--tools", "workspace") - baseline, extra)
+        os.environ["LEPUS_TOOLS"] = "workspace"
+        self.assertEqual(tools() - baseline, extra)
+        self.assertEqual(tools("--tools", "none"), baseline)
+        self.assertEqual(
+            tools("--tool-permission", "search_text=deny") - baseline,
+            extra - {"search_text"},
+        )
+
+    def test_cli_web_is_separate_and_requires_consent_even_when_search_configured(self):
+        self.complete.side_effect = [
+            AssistantMessage("no search"),
+            AssistantMessage(
+                tool_calls=(ToolCall("s", "web_search", '{"query":"查找词"}'),)
+            ),
+            AssistantMessage("取消"),
+        ]
+
+        def run():
+            with (
+                patch("sys.argv", ["lepus", "--tools", "git,web", "问题"]),
+                patch("sys.stdin", io.StringIO("y\n")),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(), 0)
+            return {t.name for t in self.complete.await_args.kwargs["tools"]}
+
+        self.assertEqual(
+            run() & {"git_diff", "git_status", "web_fetch", "web_search"},
+            {"git_diff", "git_status", "web_fetch"},
+        )
+        os.environ["LEPUS_SEARCH_URL"] = "https://example.org/search"
+        with patch("socket.getaddrinfo") as dns:
+            self.assertIn("web_search", run())
+            dns.assert_not_called()
+        self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
+
+    async def test_tui_lists_files_then_asks_before_searching_web(self):
+        from textual.widgets import Static
+
+        from lepus_agent.tools import Permission
+
+        Path("guide.md").write_text("测试")
+        os.environ["LEPUS_SEARCH_URL"] = "https://example.org/search"
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(ToolCall("file", "list_files", "{}"),)),
+            AssistantMessage(
+                tool_calls=(ToolCall("s", "web_search", '{"query":"查找词"}'),)
+            ),
+            AssistantMessage("没有联网"),
+        ]
+        app = LepusApp(
+            Conversation(
+                "web",
+                {
+                    "list_files": Permission.ALLOW,
+                    "web_search": Permission.ASK,
+                },
+            )
+        )
+        async with app.run_test() as pilot:
+            await pilot.press("a", "enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, Approval)
+            self.assertIn(
+                "搜索服务", str(app.screen.query_one(".title", Static).content)
+            )
+            self.assertIn("guide.md", self.complete.await_args.args[0][-1].content)
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
+
     def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
         for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):
             stdin = io.StringIO("/exit\n")

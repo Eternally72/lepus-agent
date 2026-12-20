@@ -1,9 +1,11 @@
 """Skill library maintenance via the same host commands as the terminals."""
 
+import os
 import unittest
 from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from lepus_agent.application.runtime import open_session
 from lepus_agent.skills import SkillRegistry, management
@@ -151,6 +153,24 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
             "read_file",
         ):
             self.assertNotIn(private, result)
+
+    async def test_standalone_check_resolves_groups_but_respects_explicit_empty_selection(
+        self,
+    ):
+        self.add(
+            "project/discover",
+            header="metadata:\n  lepus:\n    required-tools: [search_text, web_search]\n",
+        )
+        args = parse_slash("/skills check")
+        with patch.dict(
+            os.environ,
+            LEPUS_TOOLS="workspace,web",
+            LEPUS_SEARCH_URL="https://example.org/search",
+        ):
+            self.assertNotIn("必需工具不可用", await execute(self.home, args))
+            closed = await execute(self.home, args, overrides={})
+            for name in ("search_text", "web_search"):
+                self.assertIn("必需工具不可用 · " + name, closed)
 
     async def test_check_uses_effective_tools_and_audits_invalid_configuration(self):
         self.add(

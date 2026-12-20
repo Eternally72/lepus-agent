@@ -34,6 +34,11 @@ async def execute_tool(
 
     tool = registry.get(call.name)
     if tool is None:
+        if policy and policy.optional_permission(call.name) == Permission.DENY:
+            if diagnostics is not None:
+                diagnostics["registered_name"] = call.name
+            emit("tool.denied")
+            return ToolResult(call.id, f"权限拒绝：{call.name} 未执行")
         emit("tool.failed", "unknown_tool")
         return ToolResult(call.id, f"工具调用失败：未知工具 {call.name}")
     if diagnostics is not None:
@@ -88,11 +93,11 @@ async def execute_tool(
     except asyncio.CancelledError:
         emit("tool.cancelled")
         raise
-    except Exception as exc:
-        emit(
-            "tool.failed",
-            "timeout" if isinstance(exc, TimeoutError) else "execution_error",
-        )
+    except TimeoutError:
+        emit("tool.failed", "timeout")
+        return ToolResult(call.id, f"工具调用失败：{call.name} 执行超时")
+    except Exception:
+        emit("tool.failed", "execution_error")
         logger.exception("工具 %s 执行异常，调用 ID %s", call.name, call.id)
         return ToolResult(call.id, f"工具调用失败：{call.name} 执行异常")
     emit("tool.succeeded")

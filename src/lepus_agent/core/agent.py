@@ -100,10 +100,15 @@ async def run_agent(
                 now=now,
                 on_trace=trace,
             )
-            tools = build_tools(
-                memory=memory.notes, workspace=workspace, home=home, engine=memory
-            )
             tool_policy = (policy or ToolPolicy()).for_memory(memory_policy)
+            tools = build_tools(
+                memory=memory.notes,
+                workspace=workspace,
+                home=home,
+                engine=memory,
+                policy=tool_policy,
+                now=now,
+            )
             ref, prompt = parse_invocation(prompt, skill_policy)
             skill = None
             if (

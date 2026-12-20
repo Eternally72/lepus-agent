@@ -21,11 +21,13 @@ from lepus_agent.skills.releases import ReleasePreview
 from lepus_agent.terminal import (
     TURN_ERRORS,
     Conversation,
+    approval_question,
     describe_event,
     memory_options,
     render_answer,
     terminal_parser,
     tool_arguments,
+    tool_overrides,
 )
 from lepus_agent.tools import ToolCall, ToolPolicy
 
@@ -80,11 +82,7 @@ HELP = """ /new [名称]      开始新会话
 async def _confirm(call: ToolCall) -> bool:
     if not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
-    question = (
-        "允许读取或下载技能以供预览？"
-        if call.name == "skill_install"
-        else f"允许执行 {call.name}？"
-    )
+    question = approval_question(call)
     print(
         f"{question}\n{tool_arguments(call)}\n仅本次允许 [y/N] ",
         file=sys.stderr,
@@ -331,7 +329,7 @@ def main() -> int:
     logging.basicConfig(format="%(name)s: %(message)s")
     output = _Answer()
     try:
-        overrides = dict(args.tool_permission)
+        overrides = tool_overrides(args)
         if args.prompt and args.prompt.split(maxsplit=1)[0] in report.COMMANDS:
             print(report.render(profile_home(), args.prompt, args.session))
             return 0

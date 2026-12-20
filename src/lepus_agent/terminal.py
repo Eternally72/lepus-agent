@@ -43,6 +43,7 @@ from lepus_agent.skills.management import label
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import ReviewRelease
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
+from lepus_agent.tools.permissions import tool_grants
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
 
@@ -54,9 +55,23 @@ def _permission(value: str) -> tuple[str, Permission]:
     return name, Permission(mode)
 
 
+def tool_overrides(args: argparse.Namespace) -> dict[str, Permission]:
+    values = environment()
+    groups = args.tools if args.tools is not None else values.get("LEPUS_TOOLS") or ""
+    return tool_grants(
+        groups,
+        dict(args.tool_permission),
+        search_url=(values.get("LEPUS_SEARCH_URL") or "").strip(),
+    )
+
+
 def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
+    parser.add_argument(
+        "--tools",
+        help="可选工具组 workspace、git、web，以逗号分隔。none 关闭附加工具组，覆盖 LEPUS_TOOLS",
+    )
     parser.add_argument(
         "--skills",
         choices=("off", "explicit", "auto"),
@@ -106,6 +121,14 @@ def memory_options(args: argparse.Namespace) -> dict[str, str]:
     if args.memory_graph is not None:
         options["LEPUS_MEMORY_GRAPH_MODE"] = "on" if args.memory_graph else "off"
     return options
+
+
+def approval_question(call: ToolCall) -> str:
+    return {
+        "skill_install": "允许读取或下载技能以供预览？",
+        "web_fetch": "允许联网读取以下网页？",
+        "web_search": "允许向已配置的搜索服务发送以下搜索词？",
+    }.get(call.name, f"允许执行 {call.name}？")
 
 
 def tool_arguments(call: ToolCall) -> str:
@@ -305,14 +328,25 @@ class Conversation:
     ) -> list[SkillEntry]:
         """Check enabled skills, using the same grants as an explicit turn."""
         workspace = Path.cwd()
+        values = environment(expected_home=self.home)
         with open_registry(self.home) as registry:
             memory = MemoryEngine(
-                registry.db, self.home, workspace, uuid4().hex, self._memory_policy()
+                registry.db,
+                self.home,
+                workspace,
+                uuid4().hex,
+                MemoryPolicy.from_values(values | (self.memory_options or {})),
             )
+            policy = ToolPolicy(
+                self.overrides, confirm, search_url=values.get("LEPUS_SEARCH_URL")
+            ).for_memory(memory.policy)
             tools = build_tools(
-                memory=memory.notes, workspace=workspace, home=self.home, engine=memory
+                memory=memory.notes,
+                workspace=workspace,
+                home=self.home,
+                engine=memory,
+                policy=policy,
             )
-            policy = ToolPolicy(self.overrides, confirm).for_memory(memory.policy)
             entries = []
             for item in registry.list(include_disabled=include_disabled):
                 if not item.enabled:

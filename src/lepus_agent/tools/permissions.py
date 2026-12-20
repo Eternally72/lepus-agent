@@ -10,15 +10,59 @@ if TYPE_CHECKING:
     from lepus_agent.skills import ReviewInstall
 
 
+_GROUPS = {
+    "workspace": ("list_files", "search_files", "search_text", "current_time"),
+    "git": ("git_status", "git_diff"),
+    "web": ("web_fetch", "web_search"),
+}
+_OPTIONAL = frozenset(name for names in _GROUPS.values() for name in names)
+
+
+def tool_grants(
+    groups: str,
+    overrides: Mapping[str, Permission] | None = None,
+    *,
+    search_url: str | None = None,
+) -> dict[str, Permission]:
+    """Expand explicitly selected groups, then honor individual grants or denials."""
+    grants = {}
+    if groups.strip() not in {"", "none"}:
+        for value in groups.split(","):
+            group = value.strip()
+            if group not in _GROUPS:
+                raise ValueError("未知工具组，可选 " + "、".join(_GROUPS) + " 或 none")
+            mode = Permission.ASK if group == "web" else Permission.ALLOW
+            grants.update(dict.fromkeys(_GROUPS[group], mode))
+    grants.update(overrides or {})
+    if not search_url or not search_url.strip():
+        grants.pop("web_search", None)
+    return grants
+
+
 @dataclass(frozen=True)
 class ToolPolicy:
     overrides: Mapping[str, Permission] = field(default_factory=dict)
     confirm: Callable[[ToolCall], Awaitable[bool]] | None = None
     review_install: ReviewInstall | None = None
+    search_url: str | None = field(default=None, repr=False)
+
+    def optional_permission(self, name: str) -> Permission | None:
+        """Distinguish a disabled optional tool from an unknown tool."""
+        if name not in _OPTIONAL:
+            return None
+        if name == "web_search" and not (self.search_url or "").strip():
+            return Permission.DENY
+        return self._effective(name, Permission.DENY)
 
     def permission_for(self, tool: Tool) -> Permission:
-        name = tool.definition.name
-        permission = Permission(self.overrides.get(name, tool.permission))
+        return self._effective(tool.definition.name, tool.permission)
+
+    def _effective(self, name: str, default: Permission) -> Permission:
+        permission = Permission(self.overrides.get(name, default))
+        if name in {"search_text", "git_diff"} and permission != Permission.DENY:
+            read = Permission(self.overrides.get("read_file", Permission.ALLOW))
+            if read != Permission.ALLOW:
+                return read
         if name == "skill_install" and permission == Permission.ALLOW:
             return Permission.ASK
         return permission
@@ -47,11 +91,13 @@ class ToolPolicy:
 
     def validate(self, registry: ToolRegistry) -> None:
         for name, mode in self.overrides.items():
+            if mode not in Permission:
+                raise ValueError(f"工具 {name} 的权限配置无效")
+            if self.optional_permission(name) == Permission.DENY:
+                continue
             # Skill tools only appear on eligible turns.
             if registry.get(name) is None and name not in {
                 "skill_view",
                 "skill_install",
             }:
                 raise ValueError(f"权限配置指定了未注册工具：{name}")
-            if mode not in Permission:
-                raise ValueError(f"工具 {name} 的权限配置无效")

@@ -48,6 +48,7 @@ from .provider.openai import OpenAIProvider, openai_provider
 from .shared.references import MemoryReference
 from .skills.policy import SkillPolicy
 from .tools import Permission, Tool, ToolCall, ToolDefinition, ToolPolicy, ToolResult
+from .tools.permissions import tool_grants
 from .tracing import Observer, TraceEvent
 
 __all__ = [
@@ -118,6 +119,7 @@ __all__ = [
     "run_agent",
     "run_turn",
     "token_balance",
+    "tool_grants",
     "topics",
     "usage_summary",
 ]

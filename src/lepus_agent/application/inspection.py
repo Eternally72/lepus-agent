@@ -9,6 +9,7 @@ from lepus_agent.skills.audit import recording
 from lepus_agent.skills.checks import MAX_ITEMS, inspect_page
 from lepus_agent.skills.store import SkillRegistry
 from lepus_agent.tools import Permission, ToolPolicy, build_tools
+from lepus_agent.tools.permissions import tool_grants
 
 
 def _available_tools(
@@ -16,13 +17,21 @@ def _available_tools(
     overrides: dict[str, Permission] | None = None,
     memory_options: dict[str, str] | None = None,
 ) -> set[str]:
-    policy = MemoryPolicy.from_values(environment() | (memory_options or {}))
+    values = environment()
+    policy = MemoryPolicy.from_values(values | (memory_options or {}))
+    search_url = (values.get("LEPUS_SEARCH_URL") or "").strip() or None
+    if overrides is None:
+        overrides = tool_grants(values.get("LEPUS_TOOLS") or "", search_url=search_url)
     workspace = Path(registry.workspace)
     memory = MemoryEngine(registry.db, registry.home, workspace, "__check__", policy)
+    permissions = ToolPolicy(overrides, search_url=search_url).for_memory(policy)
     tools = build_tools(
-        memory=memory.notes, workspace=workspace, home=registry.home, engine=memory
+        memory=memory.notes,
+        workspace=workspace,
+        home=registry.home,
+        engine=memory,
+        policy=permissions,
     )
-    permissions = ToolPolicy(overrides or {}).for_memory(policy)
     return {
         t.definition.name
         for t in tools
