@@ -10,6 +10,7 @@ from .files import file_tools
 from .git import git_tools
 from .permissions import ToolPolicy
 from .read_file import read_file_tool
+from .sandbox.tool import sandbox_tool
 from .web import web_tools
 
 if TYPE_CHECKING:
@@ -43,6 +44,7 @@ def build_tools(
             clock_tool(now),
             *git_tools(root, profile),
             *web_tools(policy.search_url),
+            sandbox_tool(root, profile),
         )
         tools.extend(
             t

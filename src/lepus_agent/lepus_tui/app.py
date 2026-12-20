@@ -35,6 +35,7 @@ from lepus_agent.terminal import (
     Conversation,
     describe_event,
     render_answer,
+    sandbox_command,
 )
 from lepus_agent.tools import ToolCall
 
@@ -285,7 +286,10 @@ class LepusApp(App[None]):
             self.push_screen(SkillDetails("运行诊断 · 当前项目", text))
             return
         inspecting = command in {"/skill", "/skills", "/learn"}
-        if inspecting:
+        if command == "/sandbox":
+            self.status.update("正在检查沙箱…")
+            task = self._sandbox(prompt)
+        elif inspecting:
             try:
                 args = (
                     parse_learn(prompt) if command == "/learn" else parse_slash(prompt)
@@ -325,8 +329,25 @@ class LepusApp(App[None]):
         self.theme_button.disabled = True
         self.send_button.label = "中断"
         self._answered = False
-        self.turn = self.run_worker(task, name="skills" if inspecting else "agent")
+        name = (
+            "sandbox" if command == "/sandbox" else "skills" if inspecting else "agent"
+        )
+        self.turn = self.run_worker(task, name=name)
         self.refresh_bindings()
+
+    async def _sandbox(self, prompt: str) -> None:
+        async def confirm(question: str, preview: str) -> bool:
+            return bool(
+                await self.push_screen_wait(
+                    SkillDetails("沙箱变更 · 当前项目", preview, question)
+                )
+            )
+
+        try:
+            text = await sandbox_command(self.chat.home, prompt, confirm)
+        except TURN_ERRORS as exc:
+            text = str(exc)
+        await self.push_screen_wait(SkillDetails("沙箱 · 当前项目", text))
 
     async def _review_install(self, preview: SkillPreview) -> bool:
         return bool(await self.push_screen_wait(SkillReview(preview, installing=True)))

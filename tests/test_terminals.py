@@ -167,8 +167,11 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
 
         baseline = tools("--tools", "none")
         extra = {"list_files", "search_files", "search_text", "current_time"}
-        self.assertEqual(tools() - baseline, extra | {"web_fetch"})
-        self.assertEqual(tools("--tool-permission", "web_fetch=deny") - baseline, extra)
+        from lepus_agent.api import tool_grants
+
+        local = extra | (set(tool_grants("auto")) & {"sandbox_run"})
+        self.assertEqual(tools() - baseline, local | {"web_fetch"})
+        self.assertEqual(tools("--tool-permission", "web_fetch=deny") - baseline, local)
         self.assertEqual(
             tools("--tool-permission", "read_file=deny") - baseline,
             (extra - {"search_text"}) | {"web_fetch"},
@@ -176,7 +179,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tools("--tools", "workspace") - baseline, extra)
         os.environ["LEPUS_TOOLS"] = "workspace"
         self.assertEqual(tools() - baseline, extra)
-        self.assertEqual(tools("--tools", "auto") - baseline, extra | {"web_fetch"})
+        self.assertEqual(tools("--tools", "auto") - baseline, local | {"web_fetch"})
         self.assertEqual(tools("--tools", "none"), baseline)
         self.assertEqual(
             tools("--tool-permission", "search_text=deny") - baseline,
@@ -294,6 +297,159 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://example.org/approved", err.getvalue())
         self.assertIn("https://example.org/denied", err.getvalue())
         self.assertEqual(err.getvalue().count("仅本次允许"), 2)
+
+    async def test_tui_displays_sandbox_argv_and_input_scope_before_launch(self):
+        from textual.widgets import Static
+
+        from lepus_agent.api import tool_grants
+
+        self.complete.side_effect = [
+            AssistantMessage(
+                tool_calls=(
+                    ToolCall("s", "sandbox_run", '{"argv":["python3","main.py"]}'),
+                )
+            ),
+            AssistantMessage("已取消"),
+        ]
+        app = LepusApp(Conversation("sandbox", tool_grants("sandbox")))
+        async with app.run_test() as pilot:
+            await pilot.press("a", "enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, Approval)
+            title = str(app.screen.query_one(".title", Static).content)
+            self.assertIn("断网沙箱", title)
+            self.assertIn("可见文本", title)
+            self.assertIn(
+                "main.py",
+                str(app.screen.query_one("VerticalScroll Static", Static).content),
+            )
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
+
+    def test_cli_sandbox_approval_shows_the_requested_files_and_rejects_pipes(self):
+        request = AssistantMessage(
+            tool_calls=(
+                ToolCall(
+                    "s",
+                    "sandbox_run",
+                    '{"argv":["python3","hello.py"],"files":["hello.py"]}',
+                ),
+            )
+        )
+        for interactive in (False, True):
+            self.complete.side_effect = [request, AssistantMessage("未运行")]
+            stdin, err = io.StringIO("n\n" if interactive else "y\n"), io.StringIO()
+            with (
+                patch("sys.argv", ["lepus", "--tools", "sandbox", "测试"]),
+                patch("sys.stdin", stdin),
+                patch.object(stdin, "isatty", return_value=interactive),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(err),
+                patch.object(err, "isatty", return_value=interactive),
+            ):
+                self.assertEqual(main(), 0)
+            self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
+            if interactive:
+                self.assertIn("只复制指定文件", err.getvalue())
+                self.assertIn("hello.py", err.getvalue())
+            else:
+                self.assertEqual(stdin.tell(), 0)
+
+    def test_cli_sandbox_status_and_diff_never_require_a_model(self):
+        del os.environ["LEPUS_API_KEY"]
+        for command, expected in (
+            ("/sandbox", "/sandbox diff"),
+            ("/sandbox diff", "没有待审"),
+        ):
+            with (
+                patch("sys.argv", ["lepus", command]),
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(), 0)
+                self.assertIn(expected, output.getvalue())
+        self.assertFalse((self.home / "state.db").exists())
+        self.complete.assert_not_awaited()
+
+    async def test_tui_sandbox_review_stays_local(self):
+        del os.environ["LEPUS_API_KEY"]
+        app = LepusApp(Conversation("local", {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/sandbox diff")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("没有待审", app.screen.text)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertFalse(app.chat.history)
+            self.assertIsNone(app.turn)
+        self.complete.assert_not_awaited()
+
+    def test_cli_proposal_can_be_reviewed_in_the_tui_and_undone_in_the_cli(self):
+        from lepus_agent import api
+
+        status = asyncio.run(api.sandbox_status())
+        if not status.available:
+            if os.environ.get("LEPUS_REQUIRE_SANDBOX") == "1":
+                self.fail(status.detail)
+            self.skipTest(status.detail)
+        self.complete.side_effect = [
+            AssistantMessage(
+                tool_calls=(
+                    ToolCall(
+                        "s",
+                        "sandbox_run",
+                        json.dumps(
+                            {"argv": ["sh", "-c", "echo approved > review.txt"]}
+                        ),
+                    ),
+                )
+            ),
+            AssistantMessage("请预览"),
+        ]
+        target = Path("review.txt")
+
+        def cli(prompt, interactive=True):
+            stdin, err = io.StringIO("y\n"), io.StringIO()
+            with (
+                patch("sys.argv", ["lepus", prompt]),
+                patch("sys.stdin", stdin),
+                patch.object(stdin, "isatty", return_value=interactive),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(err),
+                patch.object(err, "isatty", return_value=interactive),
+            ):
+                self.assertEqual(main(), 0, err.getvalue())
+            return out.getvalue() + err.getvalue()
+
+        self.assertIn("断网沙箱", cli("执行"))
+        self.assertFalse(target.exists())
+        del os.environ["LEPUS_API_KEY"]
+        self.assertIn("+approved", cli("/sandbox diff", False))
+        self.assertIn("已取消", cli("/sandbox apply", False))
+        self.assertFalse(target.exists())
+
+        async def review():
+            app = LepusApp(Conversation("new-session", {}))
+            async with app.run_test() as pilot:
+                for key in ("n", "y"):
+                    app.editor.load_text("/sandbox apply")
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    self.assertIn("+approved", app.screen.text)
+                    self.assertIn("确认写回", app.screen.question)
+                    await pilot.press(key)
+                    await pilot.pause()
+                    self.assertEqual(target.exists(), key == "y")
+                    await pilot.press("escape")
+                    await pilot.pause()
+
+        asyncio.run(review())
+        self.assertEqual(target.read_text(), "approved\n")
+        self.assertIn("-approved", cli("/sandbox undo"))
+        self.assertFalse(target.exists())
+        self.assertEqual(self.complete.await_count, 2)
 
     def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
         for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):

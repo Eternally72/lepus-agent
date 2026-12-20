@@ -49,6 +49,9 @@ from .shared.references import MemoryReference
 from .skills.policy import SkillPolicy
 from .tools import Permission, Tool, ToolCall, ToolDefinition, ToolPolicy, ToolResult
 from .tools.permissions import tool_grants
+from .tools.sandbox.backend import SandboxStatus, SandboxUnavailable, sandbox_status
+from .tools.sandbox.review import review_sandbox
+from .tools.sandbox.runner import SandboxResult, run_sandbox
 from .tracing import Observer, TraceEvent
 
 __all__ = [
@@ -82,6 +85,9 @@ __all__ = [
     "RetrievalConfig",
     "RunEvent",
     "RunSummary",
+    "SandboxResult",
+    "SandboxStatus",
+    "SandboxUnavailable",
     "Settings",
     "Signals",
     "SkillPolicy",
@@ -116,8 +122,11 @@ __all__ = [
     "read_run",
     "recall",
     "review_profile",
+    "review_sandbox",
     "run_agent",
+    "run_sandbox",
     "run_turn",
+    "sandbox_status",
     "token_balance",
     "tool_grants",
     "topics",
