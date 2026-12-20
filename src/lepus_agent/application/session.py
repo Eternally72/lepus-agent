@@ -10,10 +10,11 @@ from lepus_agent.learning.lineage import (
     capture_replay,
 )
 from lepus_agent.provider.base import Message
-from lepus_agent.sessions.events import insert_event
+from lepus_agent.sessions.events import append_event
 from lepus_agent.sessions.history import REPLAY_TURNS, SessionHistory
 from lepus_agent.skills.usage import record_usage
 from lepus_agent.storage.transaction import new_transaction
+from lepus_agent.tasks.checkpoints import record_checkpoint
 
 
 class AgentSession(SessionHistory):
@@ -35,11 +36,13 @@ class AgentSession(SessionHistory):
     ) -> bool:
         """Own the commit so a successful insert is safe to publish immediately."""
         with new_transaction(self.db, write=True):
-            if not insert_event(self.db, event, self.workspace):
+            event_id = append_event(self.db, event, self.workspace)
+            if event_id is None:
                 return False
             if completed_turn is not None:
                 self.append_turn(completed_turn, turn_id=event.turn_id)
                 bind_citations(self.db, event.turn_id, citations, repeated_turn_ids)
             if self.workspace is not None:
                 record_usage(self.db, str(self.workspace), event)
+                record_checkpoint(self.db, self.workspace, event, event_id)
             return True

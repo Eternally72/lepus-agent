@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 
 
 class Permission(StrEnum):
@@ -46,3 +47,5 @@ class Tool:
     standalone: bool = False
     # A result can be summarized without offering another tool on the last step.
     final_answer_on_limit: bool = False
+    # New capabilities require review after interruption until classified.
+    effect: Literal["read", "write", "network", "sandbox", "unknown"] = "unknown"

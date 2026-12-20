@@ -36,6 +36,12 @@ async def compare(root: Path) -> None:
     runs = api.list_runs(**recorded, limit=1000)
     assert len(runs) == 1000 and runs[-1].number == 2 and runs[0].number == 1001
     assert not api.read_run(**recorded, number=1)
+    # The warm-up was task #1, before diagnostic recording began. Trimming
+    # diagnostic run #1 must not remove task #2 or point it to another run.
+    expired = api.read_task(**recorded, number=2)
+    assert expired.status == "completed" and expired.run_number is None
+    assert api.list_tasks(**recorded, limit=1)[0].run_number == 1001
+    assert api.list_tasks(**scopes[0], limit=1)[0].run_number is None
     (usage,) = api.usage_summary(**recorded)
     assert usage.requests == usage.reported == 1000
     assert usage.total_tokens == 33000

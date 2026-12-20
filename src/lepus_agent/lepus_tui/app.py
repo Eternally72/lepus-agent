@@ -283,7 +283,8 @@ class LepusApp(App[None]):
                 self.status.update(str(exc))
                 return
             self.editor.load_text("")
-            self.push_screen(SkillDetails("运行诊断 · 当前项目", text))
+            title = "任务检查点" if command == "/tasks" else "运行诊断"
+            self.push_screen(SkillDetails(f"{title} · 当前项目", text))
             return
         inspecting = command in {"/skill", "/skills", "/learn"}
         if command == "/sandbox":

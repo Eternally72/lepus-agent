@@ -12,6 +12,7 @@ from lepus_agent.sessions import schema as sessions
 from lepus_agent.skills import schema as skills
 from lepus_agent.storage.database import STATE_FILE, open_database
 from lepus_agent.storage.migration import apply_migrations
+from lepus_agent.tasks import schema as tasks
 from lepus_agent.tools.sandbox import schema as sandbox
 
 from .lifecycle import ProfileConnection
@@ -73,6 +74,7 @@ MIGRATIONS = (
     observability.HISTORY,
     observability.TOKEN_BALANCES,
     sandbox.CHANGES,
+    tasks.CHECKPOINTS + sandbox.RECEIPTS,
 )
 
 

@@ -451,6 +451,72 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(target.exists())
         self.assertEqual(self.complete.await_count, 2)
 
+    def test_cli_tasks_are_local_scoped_and_work_without_tracing(self):
+        from lepus_agent import api
+
+        os.environ["LEPUS_RECORD_RUNS"] = "false"
+        self.complete.return_value = AssistantMessage("private answer")
+
+        def run(prompt):
+            with (
+                patch("sys.argv", ["lepus", prompt]),
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(), 0)
+                return output.getvalue()
+
+        self.assertIn("暂无任务", run("/tasks"))
+        self.assertFalse(self.home.exists())
+        run("private prompt")
+        del os.environ["LEPUS_API_KEY"]
+        self.assertFalse(api.list_runs(home=self.home, workspace=Path.cwd()))
+        self.assertIn("已完成", run("/tasks"))
+        detail = run("/tasks #1")
+        self.assertIn("第 1 步", detail)
+        self.assertIn("回答已保存", detail)
+        self.assertNotIn("private", detail)
+        self.assertIn("没有", run("/tasks 99"))
+        self.assertEqual(self.complete.await_count, 1)
+
+    async def test_tui_tasks_show_review_links_without_sending_user_text(self):
+        from lepus_agent.api import tool_grants
+
+        self.complete.side_effect = [
+            AssistantMessage(
+                tool_calls=(ToolCall("internal", "sandbox_run", '{"argv":["true"]}'),)
+            ),
+            AssistantMessage("private reply"),
+        ]
+        os.environ["LEPUS_RECORD_RUNS"] = "true"
+        app = LepusApp(Conversation("internal-session", tool_grants("sandbox")))
+        reply = b'{"exit_code":0,"truncated":false,"output":"","changes":{"private.txt":"hello"}}'
+        with patch("lepus_agent.tools.sandbox.runner.exchange", return_value=reply):
+            async with app.run_test() as pilot:
+                await pilot.press("x", "enter")
+                await pilot.pause()
+                await pilot.press("y")
+                await app.workers.wait_for_complete()
+                events = app.chat.events.copy()
+                for cmd, visible in (
+                    ("/tasks", "需核对"),
+                    ("/tasks 1", "/sandbox diff"),
+                ):
+                    app.editor.load_text(cmd)
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    self.assertIn("任务", app.screen.heading)
+                    self.assertIn(visible, app.screen.text)
+                    if cmd.endswith("1"):
+                        self.assertIn("/runs 1", app.screen.text)
+                        self.assertIn("sandbox_run", app.screen.text)
+                    self.assertNotIn("internal", app.screen.text)
+                    self.assertNotIn("private", app.screen.text)
+                    await pilot.press("escape")
+                self.assertEqual(app.chat.events, events)
+        self.assertFalse(Path("private.txt").exists())
+        self.assertEqual(self.complete.await_count, 2)
+
     def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
         for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):
             stdin = io.StringIO("/exit\n")

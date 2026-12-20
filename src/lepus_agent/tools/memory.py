@@ -38,6 +38,7 @@ def memory_tool(store: MemoryStore) -> Tool:
             },
         ),
         store.update,
+        effect="write",
     )
 
 
@@ -140,6 +141,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 search,
                 Permission.ASK if policy.read == "manual" else Permission.ALLOW,
                 final_answer_on_limit=True,
+                effect="read",
             )
         )
 
@@ -230,6 +232,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 ),
                 write,
                 include_call_id=True,
+                effect="write",
             )
         )
     return tools

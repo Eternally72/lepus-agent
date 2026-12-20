@@ -39,6 +39,17 @@ class TurnRecorder:
         events.emit("turn.started")
         return events
 
+    def tool_event_id(self) -> int:
+        """The serial executor commits tool.started before entering the handler."""
+        row = self.session.db.execute(
+            """SELECT e.id FROM task_checkpoints t JOIN run_events e ON e.id=t.last_event
+               WHERE t.turn_id=? AND t.status='running' AND e.kind='tool.started'""",
+            (self.turn_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("缺少本次工具执行的检查点")
+        return row[0]
+
     def history(self) -> list[Message]:
         """Read history and sources from the same snapshot before the model await."""
         session = self.session
@@ -55,7 +66,9 @@ class TurnRecorder:
     def complete(self, prompt: str, result: TurnResult, memory: MemoryEngine) -> None:
         citations = (
             memory.citations(
-                prompt, result.answer, replay=self._sources.inputs(result.replayed_turns)
+                prompt,
+                result.answer,
+                replay=self._sources.inputs(result.replayed_turns),
             )
             if self.track_sources
             else ()

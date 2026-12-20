@@ -107,6 +107,7 @@ async def run_agent(
                 home=home,
                 engine=memory,
                 policy=tool_policy,
+                tool_event_id=recorder.tool_event_id,
                 now=now,
             )
             ref, prompt = parse_invocation(prompt, skill_policy)

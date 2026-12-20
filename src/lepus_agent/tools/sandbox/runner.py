@@ -28,6 +28,25 @@ async def run_sandbox(
     files: list[str] | None = None,
 ) -> SandboxResult:
     """Run an approved command on a copy and stage eligible edits for local review."""
+    return await run_job(
+        argv,
+        workspace=workspace,
+        home=home,
+        timeout=timeout,
+        files=files,
+        event_id=None,
+    )
+
+
+async def run_job(
+    argv: Sequence[str],
+    *,
+    workspace: Path,
+    home: Path,
+    timeout: float,
+    files: list[str] | None,
+    event_id: int | None,
+) -> SandboxResult:
     if (
         not isinstance(argv, (tuple, list))
         or not 1 <= len(argv) <= 64
@@ -75,7 +94,7 @@ async def run_sandbox(
             notice = "未保留变更，输出包含链接、非文本或超出限额"
         elif edits:
             try:
-                changes = stage(root, profile, sources, edits)
+                changes = stage(root, profile, sources, edits, event_id)
             except ValueError as exc:
                 notice = f"未保留变更，{exc}"
     return SandboxResult(code, output, truncated, changes, notice)

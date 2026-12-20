@@ -138,7 +138,8 @@ async def sandbox_command(
         return (
             f"{status.detail}\n"
             "/sandbox diff  预览待审变更\n/sandbox apply  确认写回\n"
-            "/sandbox discard  放弃待审变更\n/sandbox undo  撤回最近一次写回"
+            "/sandbox discard  放弃待审变更\n/sandbox undo  撤回最近一次写回\n"
+            "/sandbox check  检查中断的写入\n/sandbox reconcile  核对并补记结果"
         )
 
     async def review(preview: str) -> bool:
@@ -146,6 +147,7 @@ async def sandbox_command(
             "apply": "确认写回以下变更？将替换上次的撤回记录。",
             "undo": "确认撤回最近一次写回？",
             "discard": "确认放弃这些待审变更？",
+            "reconcile": "确认按当前文件状态更新记录？不会写入文件。",
         }[action]
         return await confirm(question, preview)
 

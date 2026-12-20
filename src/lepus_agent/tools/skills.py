@@ -86,6 +86,7 @@ def skill_install_tool(
         install,
         Permission.ASK,
         standalone=True,
+        effect="write",
     )
 
 
@@ -146,5 +147,10 @@ def skill_view_tool(
         logger.info("上下文预算不足，跳过技能候选")
         return None
     return Tool(
-        definition, select, Permission.ALLOW, include_call_id=True, standalone=True
+        definition,
+        select,
+        Permission.ALLOW,
+        include_call_id=True,
+        standalone=True,
+        effect="read",
     )
