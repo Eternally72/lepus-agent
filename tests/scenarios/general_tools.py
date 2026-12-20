@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import subprocess
-from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -68,7 +67,7 @@ async def compare(root: Path) -> None:
     (workspace / "README.md").write_text("示例项目\n启动命令为 ./launch.sh\n")
     (workspace / "launch.sh").write_text("echo demo\n")
     (workspace / "tests/test_launch.py").write_text("def test_launch():\n    pass\n")
-    sizes = []
+    sizes = {}
     for label, group, search_url in selections(workspace):
         grants = api.tool_grants(group, workspace=workspace, search_url=search_url)
         events = []
@@ -81,7 +80,7 @@ async def compare(root: Path) -> None:
             on_trace=events.append,
         )
         first = next(e for e in events if e.kind == "context.prepare")
-        sizes.append(first.data["estimated_bytes"]["tools"])
+        sizes[label] = first.data["estimated_bytes"]["tools"]
         requests = sum(
             e.kind == "model.request" and e.data["purpose"] == "main" for e in events
         )
@@ -93,12 +92,23 @@ async def compare(root: Path) -> None:
         assert requests == (3 if grants else 2)
         print(
             label,
-            f"{sizes[-1]} B",
+            f"{sizes[label]} B",
             f"requests={requests}",
             f"tools={successes}/{len(outcomes)}",
             f"evidence={evidence}/2",
         )
-    assert all(a < b for a, b in pairwise(sizes))
+    assert (
+        sizes["none"]
+        < sizes["workspace"]
+        < sizes["workspace,git"]
+        < sizes["workspace,git,web"]
+    )
+    assert sizes["auto-directory"] > sizes["workspace"]
+    if "auto-repository" in sizes:
+        assert (
+            sizes["auto-repository"] - sizes["auto-directory"]
+            == sizes["workspace,git"] - sizes["workspace"]
+        )
 
 
 if __name__ == "__main__":

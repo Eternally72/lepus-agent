@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from .base import Permission, Tool, ToolCall
 from .git import git_available
 from .registry import ToolRegistry
+from .sandbox.backend import installed as sandbox_installed
 
 if TYPE_CHECKING:
     from lepus_agent.memory.policy import MemoryPolicy
@@ -16,6 +17,7 @@ _GROUPS = {
     "workspace": ("list_files", "search_files", "search_text", "current_time"),
     "git": ("git_status", "git_diff"),
     "web": ("web_fetch", "web_search"),
+    "sandbox": ("sandbox_run",),
 }
 _OPTIONAL = frozenset(name for names in _GROUPS.values() for name in names)
 
@@ -35,13 +37,15 @@ def tool_grants(
             if git_available(workspace or Path.cwd())
             else "workspace,web"
         )
+        if sandbox_installed():
+            groups += ",sandbox"
     grants = {}
     if groups not in {"", "none"}:
         for value in groups.split(","):
             group = value.strip()
             if group not in _GROUPS:
                 raise ValueError("请用 auto、none 或逗号分隔的 " + "、".join(_GROUPS))
-            mode = Permission.ASK if group == "web" else Permission.ALLOW
+            mode = Permission.ASK if group in {"web", "sandbox"} else Permission.ALLOW
             grants.update(dict.fromkeys(_GROUPS[group], mode))
     grants.update(overrides or {})
     if not search_url or not search_url.strip():
@@ -69,11 +73,14 @@ class ToolPolicy:
 
     def _effective(self, name: str, default: Permission) -> Permission:
         permission = Permission(self.overrides.get(name, default))
-        if name in {"search_text", "git_diff"} and permission != Permission.DENY:
+        if (
+            name in {"search_text", "git_diff", "sandbox_run"}
+            and permission != Permission.DENY
+        ):
             read = Permission(self.overrides.get("read_file", Permission.ALLOW))
             if read != Permission.ALLOW:
                 return read
-        if name == "skill_install" and permission == Permission.ALLOW:
+        if name in {"skill_install", "sandbox_run"} and permission == Permission.ALLOW:
             return Permission.ASK
         return permission
 

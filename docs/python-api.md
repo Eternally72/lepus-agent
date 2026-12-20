@@ -97,6 +97,37 @@ answer = await api.run_agent(
 
 也可使用 `api.ToolPolicy(api.tool_grants("workspace,git"))` 按组启用。需要网页搜索时，为 `web_search` 指定权限，并给 `ToolPolicy` 传入 `search_url`。按组启用搜索时，`api.tool_grants("web", search_url=url)` 与 `ToolPolicy` 使用同一个地址。未配置服务时仅提供网页读取。请参考[工具配置与限制](usage.md#可选工具组)。完整的离线示例见 [general_tools.py](../tests/scenarios/general_tools.py)。
 
+## 在断网副本中执行命令
+
+模型调用通过 `api.ToolPolicy(api.tool_grants("sandbox"), confirm=confirm)` 接入。`confirm` 接收 `ToolCall`，只授权本次执行。即便显式指定 `sandbox_run=allow`，没有确认也不会启动进程。Python 主动调用 `run_sandbox` 时，调用方负责批准命令和输入范围。示例只在空目录运行系统 Python，无需模型。
+
+```python
+import asyncio
+from pathlib import Path
+from lepus_agent import api
+
+
+async def main():
+    scope = {"workspace": Path.cwd(), "home": Path.cwd() / ".lepus"}
+    status = await api.sandbox_status()
+    if not status.available:
+        print(status.detail)
+        return
+    result = await api.run_sandbox(
+        ["python3", "-c", "print(6 * 7)"], files=[], timeout=5, **scope
+    )
+    print(result.exit_code, result.output, result.truncated, result.notice)
+    if result.changes:
+        print(await api.review_sandbox("diff", **scope))
+
+
+asyncio.run(main())
+```
+
+`files=None` 自动筛选文本。无法建立隔离时抛出 `api.SandboxUnavailable`，命令超时抛出 `TimeoutError`。非零退出、输出超限和不支持的变更都不会产生新提案。检查 `result.changes` 获取已暂存的相对文件名，`result.notice` 说明无法暂存的原因。
+
+在本地调用 `await api.review_sandbox("apply", confirm=review, **scope)` 时，`review` 是接收完整差异字符串并返回布尔值的异步函数。显式返回 `True` 才执行。`discard` 和 `undo` 需要同样的本地确认。不要将该回调交给模型。审批期间不持有数据库事务，文件或提案发生变化时拒绝写回并抛出 `ValueError`。详见[限制及数据保留范围](usage.md#断网沙箱)。
+
 ## 读取带发言人和会话边界的原始对话
 
 如果资料库由一份按时间排列的对话原文构成，可以显式创建 `DialogueIndex`。下例在独立的临时资料库中运行。每条原文仍由 `AtomicStore` 保存，索引和推断的关系只在内存中存在。

@@ -23,6 +23,7 @@
 - `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。
 - `src/lepus_agent/core/loop.py` 的 `run_turn()` 依次调度模型和工具，返回包含回答与本轮新增消息的 `TurnResult`。需要直接获得字符串并更新传入的历史列表时可使用 `run()`。两者均可通过 `max_steps` 设置模型请求上限。
 - `src/lepus_agent/tools/` 包含工具类型、注册表、执行器和内置工具。
+- `tools/sandbox/` 将执行、文件快照和变更审核分开。`backend.py` 启动独立进程组，`_launch.py` 核对实际资源上限，`_guest.py` 在副本内执行。`snapshot.py` 筛选输入，`patch.py` 校验并写回，`review.py` 管本地审批和撤回。变更表在迁移 31 创建。
 - `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁，`releases.py` 核对发布授权并保留发布记录。
 - `src/lepus_agent/learning/` 负责轮次结束后的分流、原话校验、受限分析请求和审核时的复核。`memory/candidates.py` 管记忆候选，`skills/observations.py` 记录技能证据，`skills/classification.py` 分类工具事件，`skills/admission.py` 归并独立任务，`skills/proposals.py` 生成提案。
 - `skills/checks.py` 检查本地技能，`skills/maintenance.py` 处理合并预览和归档，`skills/audit.py` 记录依据，`skills/idle.py` 在用户开启后安排空闲检查。

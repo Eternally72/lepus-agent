@@ -44,6 +44,8 @@ from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import ReviewRelease
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 from lepus_agent.tools.permissions import tool_grants
+from lepus_agent.tools.sandbox.backend import sandbox_status
+from lepus_agent.tools.sandbox.review import review_sandbox
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
 
@@ -73,7 +75,7 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
     parser.add_argument(
         "--tools",
-        help="默认 auto 自动选择工具，联网逐次询问。可指定 workspace、git、web，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
+        help="默认 auto 自动选择工具，联网和沙箱执行逐次询问。可指定 workspace、git、web、sandbox，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
     )
     parser.add_argument(
         "--skills",
@@ -126,7 +128,37 @@ def memory_options(args: argparse.Namespace) -> dict[str, str]:
     return options
 
 
+async def sandbox_command(
+    home: Path, line: str, confirm: Callable[[str, str], Awaitable[bool]]
+) -> str:
+    parts = line.split(maxsplit=1)
+    action = parts[1].strip() if len(parts) == 2 else "status"
+    if action == "status":
+        status = await sandbox_status()
+        return (
+            f"{status.detail}\n"
+            "/sandbox diff  预览待审变更\n/sandbox apply  确认写回\n"
+            "/sandbox discard  放弃待审变更\n/sandbox undo  撤回最近一次写回"
+        )
+
+    async def review(preview: str) -> bool:
+        question = {
+            "apply": "确认写回以下变更？将替换上次的撤回记录。",
+            "undo": "确认撤回最近一次写回？",
+            "discard": "确认放弃这些待审变更？",
+        }[action]
+        return await confirm(question, preview)
+
+    return await review_sandbox(action, workspace=Path.cwd(), home=home, confirm=review)
+
+
 def approval_question(call: ToolCall) -> str:
+    if call.name == "sandbox_run":
+        files = json.loads(call.arguments).get("files")
+        scope = (
+            "复制可见文本" if files is None else "只复制指定文件" if files else "空目录"
+        )
+        return f"允许在断网沙箱执行？{scope}，输出返回模型，不自动写回。"
     return {
         "skill_install": "允许读取或下载技能以供预览？",
         "web_fetch": "允许联网读取以下网页？",
@@ -140,7 +172,10 @@ def tool_arguments(call: ToolCall) -> str:
     except ValueError:
         # The history may include a failed call with malformed arguments.
         return call.arguments
-    return json.dumps(arguments, ensure_ascii=False, indent=2)
+    text = json.dumps(arguments, ensure_ascii=False, indent=2)
+    if not text.replace("\n", "").isprintable():
+        return json.dumps(arguments, ensure_ascii=True, indent=2)
+    return text
 
 
 def render_answer(text: str) -> Markdown:

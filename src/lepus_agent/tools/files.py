@@ -42,7 +42,7 @@ def visible(root: Path, profile: Path, path: Path) -> bool:
     )
 
 
-async def _entries(
+async def discover_files(
     root: Path, profile: Path, path: str, pattern: str | None = None
 ) -> tuple[list[str], bool]:
     if (
@@ -114,7 +114,7 @@ def _check_limit(limit: int) -> None:
 def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
     async def list_files(path: str = ".", limit: int = MAX_RESULTS) -> str:
         _check_limit(limit)
-        return _report(*await _entries(root, profile, path), limit)
+        return _report(*await discover_files(root, profile, path), limit)
 
     async def search_files(
         pattern: str, path: str = ".", limit: int = MAX_RESULTS
@@ -122,7 +122,7 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
         _check_limit(limit)
         if not isinstance(pattern, str):
             raise TypeError("pattern 应为文件名或通配符")
-        return _report(*await _entries(root, profile, path, pattern), limit)
+        return _report(*await discover_files(root, profile, path, pattern), limit)
 
     async def search_text(
         query: str, path: str = ".", pattern: str = "*", limit: int = 30
@@ -138,7 +138,7 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
             raise ValueError("query 应为 1～200 字的单行文本")
         if not isinstance(pattern, str):
             raise TypeError("pattern 应为文件名或通配符")
-        names, partial = await _entries(root, profile, path, pattern)
+        names, partial = await discover_files(root, profile, path, pattern)
         matches = []
         remaining = MAX_BYTES
         for index, name in enumerate(names):

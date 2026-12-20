@@ -8,7 +8,7 @@ from time import perf_counter_ns
 from lepus_agent.events import NO_EVENTS, RunEvents
 from lepus_agent.tracing import Trace
 
-from .base import Permission, ToolCall, ToolDeclined, ToolResult
+from .base import Permission, ToolCall, ToolDeclined, ToolExecutionError, ToolResult
 from .permissions import ToolPolicy
 from .registry import ToolRegistry
 
@@ -87,6 +87,9 @@ async def execute_tool(
     except ToolDeclined:
         emit("tool.denied")
         return ToolResult(call.id, f"用户拒绝了 {call.name} 的变更")
+    except ToolExecutionError as exc:
+        emit("tool.failed", "execution_error")
+        return ToolResult(call.id, f"工具执行失败：{exc}")
     except (ValueError, TypeError) as exc:
         emit("tool.failed", "invalid_input")
         return ToolResult(call.id, f"工具调用失败：{exc}")

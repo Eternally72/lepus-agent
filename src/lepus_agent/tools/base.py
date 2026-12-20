@@ -13,6 +13,10 @@ class ToolDeclined(Exception):
     """A user rejected a proposed change after the tool's initial inspection."""
 
 
+class ToolExecutionError(Exception):
+    """A bounded failure report intended for the model, never for diagnostics."""
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     name: str

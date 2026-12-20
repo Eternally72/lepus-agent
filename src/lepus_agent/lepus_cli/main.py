@@ -25,6 +25,7 @@ from lepus_agent.terminal import (
     describe_event,
     memory_options,
     render_answer,
+    sandbox_command,
     terminal_parser,
     tool_arguments,
     tool_overrides,
@@ -51,6 +52,7 @@ HELP = """ /new [名称]      开始新会话
  /approve ID     批准候选。改写请追加 update|correct 目标ID 版本
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
+ /sandbox        检查隔离环境，使用 diff、apply、discard、undo 管理变更
  /learn          创建技能草稿、编辑规则和审核补丁
  /learn inbox    查看本项目待审记忆和技能提案的来源
  /learn edit [--model] 目标 修改要求    仅生成指定规则的补丁
@@ -79,17 +81,20 @@ HELP = """ /new [名称]      开始新会话
  /exit           退出"""
 
 
-async def _confirm(call: ToolCall) -> bool:
+async def _confirm_local(question: str, details: str) -> bool:
     if not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
-    question = approval_question(call)
     print(
-        f"{question}\n{tool_arguments(call)}\n仅本次允许 [y/N] ",
+        f"{question}\n{details}\n仅本次允许 [y/N] ",
         file=sys.stderr,
         end="",
         flush=True,
     )
     return sys.stdin.readline().strip().casefold() in {"y", "yes", "是"}
+
+
+async def _confirm(call: ToolCall) -> bool:
+    return await _confirm_local(approval_question(call), tool_arguments(call))
 
 
 def _trace(event: RunEvent) -> None:
@@ -168,6 +173,8 @@ def _command(chat: Conversation, line: str) -> None:
     name = rest[0] if rest else ""
     if command in report.COMMANDS:
         print(report.render(chat.home, line, chat.session_id))
+    elif command == "/sandbox":
+        print(asyncio.run(sandbox_command(chat.home, line, _confirm_local)))
     elif command == "/sessions":
         sessions = chat.sessions()
         for session in sessions:
@@ -330,6 +337,13 @@ def main() -> int:
     output = _Answer()
     try:
         overrides = tool_overrides(args)
+        if args.prompt and args.prompt.split(maxsplit=1)[0] == "/sandbox":
+            print(
+                asyncio.run(
+                    sandbox_command(profile_home(), args.prompt, _confirm_local)
+                )
+            )
+            return 0
         if args.prompt and args.prompt.split(maxsplit=1)[0] in report.COMMANDS:
             print(report.render(profile_home(), args.prompt, args.session))
             return 0
