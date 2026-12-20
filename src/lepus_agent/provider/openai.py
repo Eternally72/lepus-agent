@@ -26,6 +26,8 @@ from lepus_agent.provider.base import (
     ProviderTimeout,
     TextMessage,
     TokenUsage,
+    TransientProviderError,
+    economy_request,
 )
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 
@@ -102,8 +104,26 @@ def _decode_response(response: ChatCompletion) -> AssistantMessage:
     usage = getattr(response, "usage", None)
     prompt = getattr(usage, "prompt_tokens", None)
     output = getattr(usage, "completion_tokens", None)
+    cached = getattr(
+        getattr(usage, "prompt_tokens_details", None), "cached_tokens", None
+    )
+    total = getattr(usage, "total_tokens", None)
+    if type(prompt) is int and prompt >= 0:
+        hit = getattr(usage, "prompt_cache_hit_tokens", None)
+        miss = getattr(usage, "prompt_cache_miss_tokens", None)
+        if type(hit) is int and 0 <= hit <= prompt:
+            cached = hit
+        elif type(cached) is not int or not 0 <= cached <= prompt:
+            cached = (
+                prompt - miss if type(miss) is int and 0 <= miss <= prompt else None
+            )
     counts = (
-        TokenUsage(prompt, output)
+        TokenUsage(
+            prompt,
+            output,
+            cached if type(cached) is int and cached >= 0 else None,
+            total if type(total) is int and total >= 0 else None,
+        )
         if all(type(count) is int and count >= 0 for count in (prompt, output))
         else None
     )
@@ -120,10 +140,18 @@ class OpenAIProvider:
         output_parameter: str = "max_completion_tokens",
     ):
         self._client = client
-        self._model = model
+        self.model = model
         self._output_limit = (
             {output_parameter: output_tokens} if output_tokens is not None else {}
         )
+
+    @property
+    def request_options(self) -> dict:
+        return {
+            **self._output_limit,
+            "max_retries": getattr(self._client, "max_retries", None),
+            "timeout": getattr(self._client, "timeout", None),
+        }
 
     async def complete(
         self, messages: Sequence[Message], *, tools: Sequence[ToolDefinition] = ()
@@ -140,24 +168,52 @@ class OpenAIProvider:
             for tool in tools
         ]
         try:
+            options = {}
+            if self.model in {"deepseek-flash", "deepseek-v4-flash"}:
+                if economy_request.get():
+                    options["extra_body"] = {"thinking": {"type": "disabled"}}
+                if (
+                    not definitions
+                    and messages
+                    and isinstance(messages[-1], ToolResult)
+                ):
+                    options["tool_choice"] = "none"
             response = await self._client.chat.completions.create(
-                model=self._model,
+                model=self.model,
                 messages=[_encode_message(message) for message in messages],
                 tools=definitions or omit,
+                **options,
                 **self._output_limit,
             )
         except APITimeoutError as exc:
             raise ProviderTimeout("模型请求超时") from exc
         except APIConnectionError as exc:
-            raise ProviderError(
+            raise TransientProviderError(
                 "无法连接模型服务，请检查 LEPUS_BASE_URL 和网络"
             ) from exc
         except APIStatusError as exc:
-            raise ProviderError(f"模型服务返回 HTTP {exc.status_code}") from exc
+            error = (
+                TransientProviderError
+                if exc.status_code in {408, 429, 500, 502, 503, 504}
+                else ProviderError
+            )
+            raise error(f"模型服务返回 HTTP {exc.status_code}") from exc
         except APIError as exc:
             raise ProviderError("模型服务响应异常") from exc
 
-        return _decode_response(response)
+        reply = _decode_response(response)
+        # Some compatible gateways put an unparsed call in the text channel
+        # after a tool result. Never execute or commit it as a user answer.
+        if (
+            messages
+            and isinstance(messages[-1], ToolResult)
+            and reply.content
+            and reply.content.lstrip().startswith(
+                ("<｜｜DSML｜｜", "<｜DSML｜", "<||DSML||")
+            )
+        ):
+            raise ProviderError("模型返回了未解析的工具标记，无法作为回答")
+        return reply
 
 
 @asynccontextmanager

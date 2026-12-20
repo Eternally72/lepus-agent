@@ -1,20 +1,13 @@
 """Read-time ranking signals. Age never alters evidence or its validity interval."""
 
-from dataclasses import dataclass
-from time import time
+from dataclasses import InitVar, dataclass, field
 from typing import TYPE_CHECKING
+
+from .policy import DEFAULT_POLICY, RetrievalConfig
 
 if TYPE_CHECKING:
     from .store import Memory
 
-# Initial policy in days. Events, experience and explicit declarations do not age.
-_HALF_LIFE = {
-    "plan": 30,
-    "fact": 180,
-    "decision": 365,
-    "constraint": 365,
-    "preference": 365,
-}
 _IMPORTANCE = {"constraint": 0.7, "decision": 0.65, "preference": 0.6}
 
 
@@ -31,16 +24,19 @@ class Signals:
     freshness: float
     importance: float
     confidence: float | None
+    config: InitVar[RetrievalConfig] = DEFAULT_POLICY.retrieval
+    multiplier: float = field(init=False)
 
-    @property
-    def multiplier(self) -> float:
+    def __post_init__(self, config: RetrievalConfig):
         reliability = self.confidence if self.confidence is not None else 0.5
-        return (
+        multiplier = (
             1
-            + 0.3 * (self.importance - 0.5)
-            + 0.2 * (reliability - 0.5)
-            - 0.35 * (1 - self.freshness)
+            + config.importance_weight * (self.importance - 0.5)
+            + config.confidence_weight * (reliability - 0.5)
+            - config.freshness_weight * (1 - self.freshness)
         )
+
+        object.__setattr__(self, "multiplier", multiplier)
 
     @property
     def warning(self) -> str:
@@ -52,18 +48,26 @@ class Signals:
         return " · 待复核（" + "、".join(reasons) + "）" if reasons else ""
 
 
-def assess(item: Memory, now: float | None = None) -> Signals:
-    half_life = _HALF_LIFE.get(item.kind)
+def assess(
+    item: Memory,
+    now: float | None = None,
+    *,
+    config: RetrievalConfig = DEFAULT_POLICY.retrieval,
+) -> Signals:
+    # Events, experience and explicit declarations never decay.
+    half_life = getattr(config, "half_life_" + item.kind, None)
     freshness = 1.0
     if half_life and not item.declared:
         anchor = (
             item.confirmed_at if item.confirmed_at is not None else item.recorded_at
         )
-        age = max(0, (time() if now is None else now) - max(item.valid_from, anchor))
+        age = max(
+            0, (item.now() if now is None else now) - max(item.valid_from, anchor)
+        )
         freshness = 2 ** (-age / (86400 * half_life))
     importance = (
         item.importance
         if item.importance is not None
         else _IMPORTANCE.get(item.kind, 0.5)
     )
-    return Signals(freshness, importance, item.confidence)
+    return Signals(freshness, importance, item.confidence, config)

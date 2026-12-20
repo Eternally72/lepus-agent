@@ -1,17 +1,22 @@
 import argparse
-from pathlib import Path
 from typing import ClassVar
 
+from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
-from textual.message import Message
-from textual.widgets import Button, Footer, Static, TextArea
+from textual.containers import (
+    Center,
+    Horizontal,
+    HorizontalGroup,
+    Vertical,
+    VerticalScroll,
+)
+from textual.theme import Theme
+from textual.widgets import Button, Footer, Static
 from textual.worker import Worker, WorkerState
 
 from lepus_agent.application.runtime import open_registry
-from lepus_agent.branding import terminal_logo
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import READ_ONLY, execute, parse_slash
@@ -42,40 +47,37 @@ from .dialogs import (
     SkillReview,
     ToolDetails,
 )
+from .surface import Composer, Welcome
+from .themes import LABELS, THEMES, ThemePicker, load_theme, markdown_theme, save_theme
 
 
-class Welcome(Static):
-    def on_resize(self, event: events.Resize) -> None:
-        self.update(terminal_logo(*event.size, caption=Path.cwd().name), layout=False)
-
-
-class Composer(TextArea):
-    class Submitted(Message):
-        pass
-
-    def on_key(self, event: events.Key) -> None:
-        if event.key in ("enter", "shift+enter", "ctrl+j"):
-            event.stop()
-            event.prevent_default()
-            if event.key == "enter":
-                self.post_message(self.Submitted())
-            else:
-                self.insert("\n")
+class Shortcuts(Footer):
+    def compose(self) -> ComposeResult:
+        # Preserve our order even when the editor also binds Ctrl+K and Ctrl+Q.
+        order = {binding.key: i for i, binding in enumerate(self.app.BINDINGS)}
+        yield from sorted(
+            super().compose(), key=lambda key: order.get(key.key, len(order))
+        )
+        # Textual sets one grid column per binding. Narrow terminals use two rows.
+        self.styles.grid_size_columns = 4
 
 
 class LepusApp(App[None]):
     TITLE = "Lepus"
     CSS_PATH = "lepus.tcss"
     ENABLE_COMMAND_PALETTE = False
+    HORIZONTAL_BREAKPOINTS: ClassVar = [(0, "narrow"), (72, "wide")]
     VERTICAL_BREAKPOINTS: ClassVar = [(0, "compact"), (19, "regular")]
     BINDINGS: ClassVar = [
-        Binding("ctrl+n", "new", "新会话", priority=True),
+        Binding("f2", "appearance", "主题", show=False, priority=True),
+        Binding("ctrl+j", "newline", "换行", priority=True),
+        Binding("ctrl+n", "new", "新建", priority=True),
         Binding("ctrl+s", "sessions", "会话", priority=True),
         Binding("ctrl+t", "tools", "工具", priority=True),
         Binding("ctrl+k", "skills", "技能", priority=True),
         Binding("ctrl+p", "proposals", "提案", priority=True),
         Binding("ctrl+r", "memory", "记忆", priority=True),
-        Binding("escape", "cancel", "中断"),
+        Binding("escape", "cancel", "中断", key_display="Esc"),
         Binding("ctrl+q", "quit", "退出", priority=True),
         Binding("pageup", "scroll_up", show=False, priority=True),
         Binding("pagedown", "scroll_down", show=False, priority=True),
@@ -84,47 +86,114 @@ class LepusApp(App[None]):
     def __init__(self, chat: Conversation):
         super().__init__()
         self.chat = chat
+        for theme in THEMES.values():
+            self.register_theme(theme)
+        self.theme = load_theme(chat.home)
+        self.header = Horizontal(id="top")
+        self.theme_button = Button(
+            f"F2 {LABELS[self.theme]} ▾", id="theme", tooltip="切换主题", compact=True
+        )
         self.turn: Worker | None = None
         self._answered = False
         self.transcript = VerticalScroll(id="messages")
         self.editor = Composer(
-            placeholder="输入问题…", id="prompt", highlight_cursor_line=False
+            placeholder=" 输入消息…", id="prompt", highlight_cursor_line=False
         )
         self.status = Static(markup=False, id="status")
         self.session_label = Static(markup=False, id="session")
         self.review_label = Static(markup=False, id="review-count")
-        self.model_label = Static(markup=False, id="model")
-        self.send_button = Button("发送 ↵", id="send")
+        self.review_label.tooltip = "Ctrl+P 审核技能提案"
+        self.send_button = Button(
+            "发送 ↵", id="send", compact=True, tooltip="Enter 发送，Ctrl+J 换行"
+        )
 
     def compose(self) -> ComposeResult:
-        with Horizontal(id="top"):
-            yield Static("✦ LEPUS", id="brand")
+        with self.header:
+            yield Static("✦ Lepus", id="brand")
+            yield Static("·", id="separator")
             yield self.session_label
             yield self.review_label
-            yield self.model_label
-        yield self.transcript
-        yield self.status
-        with Horizontal(id="compose"):
-            yield self.editor
-            yield self.send_button
-        yield Footer()
+            yield self.theme_button
+        with Center(id="reader"), Vertical(id="conversation"):
+            yield self.transcript
+            with Horizontal(id="compose") as box:
+                box.border_subtitle = "· ˚ ✧"
+                yield Static("›", id="chevron")
+                yield self.editor
+                yield self.send_button
+            yield self.status
+        yield Shortcuts()
+
+    def get_key_display(self, binding: Binding) -> str:
+        if binding.key.startswith("ctrl+"):
+            width = self.size.width
+            prefix = "Ctrl+" if width >= 104 or 48 <= width < 72 else "^"
+            return prefix + binding.key[-1].upper()
+        return super().get_key_display(binding)
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.header.set_class(event.size.width < 40, "minimal")
+        self.refresh_bindings()
 
     async def on_mount(self) -> None:
+        self.console.push_theme(markdown_theme(self.current_theme))
+        self.theme_changed_signal.subscribe(self, self._restyle)
+        self.editor.cursor_blink = False
+        if self.animation_level == "full":
+            self.set_interval(0.125, self._advance_frame)
         await self._render_session()
+
+    def _advance_frame(self) -> None:
+        if not self.app_focus or self.focused is not self.editor:
+            return
+        self.editor.advance()
+        if (
+            self.editor.pulse % 4 == 0
+            and not self.editor.text
+            and not self.chat.history
+            and self.turn is None
+        ):
+            for welcome in self.transcript.query(Welcome):
+                welcome.advance()
+
+    def _restyle(self, theme: Theme) -> None:
+        self.theme_button.label = f"F2 {LABELS[theme.name]} ▾"
+        self.console.pop_theme()
+        self.console.push_theme(markdown_theme(theme))
+        for reply in self.transcript.query(Static).filter(".assistant"):
+            reply.content.code_theme = "monokai" if theme.dark else "friendly"
+            reply.refresh()
+
+    def action_newline(self) -> None:
+        self.editor.focus()
+        self.editor.insert("\n")
+
+    def action_appearance(self) -> None:
+        previous = self.theme
+
+        def finish(name: str | None) -> None:
+            self.theme = name or previous
+            self.editor.focus()
+            if name is not None:
+                try:
+                    save_theme(self.chat.home, name)
+                except OSError:
+                    self.notify("无法保存主题，本次仍可使用", severity="warning")
+
+        self.push_screen(ThemePicker(previous), finish)
 
     def on_unmount(self) -> None:
         self.chat.maintenance.cancel()
 
     def _idle(self) -> None:
         self.chat.maintenance.schedule()
-        self.model_label.update(self.chat.model)
+        self._session_title()
         self._review_count()
-        if self.chat.configuration_error:
+        if self.chat.settings is None:
             self.status.update(f"{self.chat.configuration_error} · 保存后重新发送")
         else:
-            self.status.update(
-                f"Enter 发送   Ctrl+J 换行   ·   {self.chat.memory_status}"
-            )
+            self.status.update("")
+        self.theme_button.disabled = False
         self.send_button.label = "发送 ↵"
         self.refresh_bindings()
         self.editor.focus()
@@ -133,18 +202,27 @@ class LepusApp(App[None]):
         try:
             if not self.chat.learning_policy().observing:
                 self.review_label.update("")
+                self.review_label.display = False
                 return
             count = 0
             if (self.chat.home / STATE_FILE).is_file():
                 with open_registry(self.chat.home) as registry:
                     count = len(proposals(registry, pending_only=True))
-            self.review_label.update(f"待审 {count} · Ctrl+P")
+            self.review_label.update(f"待审 {count}")
+            self.review_label.display = count > 0
         except TURN_ERRORS:
-            self.review_label.update("待审 ? · Ctrl+P")
+            self.review_label.update("审核暂不可用")
+            self.review_label.display = True
+
+    def _session_title(self) -> None:
+        prompt = next((text for role, text in self.chat.history if role == "user"), "")
+        title = Text(" ".join(prompt.split()) or "新会话")
+        title.truncate(42, overflow="ellipsis")
+        self.session_label.update(title.plain)
 
     async def _render_session(self) -> None:
-        self.session_label.update(self.chat.session_id)
         await self.transcript.remove_children()
+        self.transcript.anchor()
         if self.chat.history:
             for role, content in self.chat.history:
                 await self._append(role, content)
@@ -155,19 +233,32 @@ class LepusApp(App[None]):
 
     async def _append(self, role: str, text: str) -> None:
         if role == "assistant":
+            answer = render_answer(text)
+            if not self.current_theme.dark:
+                answer.code_theme = "friendly"
             await self.transcript.mount(
-                Static("Lepus", classes="author"),
-                Static(render_answer(text), classes="assistant"),
+                Static("✦ Lepus", classes="author"),
+                Static(answer, classes="assistant"),
+            )
+        elif role == "user":
+            await self.transcript.mount(
+                HorizontalGroup(
+                    Static(text, markup=False, classes="user"),
+                    Static("你", classes="user-label"),
+                    classes="question",
+                )
             )
         else:
             await self.transcript.mount(Static(text, markup=False, classes=role))
-        self.call_after_refresh(self.transcript.scroll_end, animate=False)
 
     def on_composer_submitted(self) -> None:
         self._send()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button is self.send_button:
+        if event.button is self.theme_button:
+            if self.turn is None:
+                self.action_appearance()
+        elif event.button is self.send_button:
             if self.turn is not None:
                 self.action_cancel()
             else:
@@ -216,6 +307,7 @@ class LepusApp(App[None]):
             task = self._respond(prompt)
         self.chat.maintenance.cancel()
         self.editor.load_text("")
+        self.theme_button.disabled = True
         self.send_button.label = "中断"
         self._answered = False
         self.turn = self.run_worker(task, name="skills" if inspecting else "agent")
@@ -263,7 +355,10 @@ class LepusApp(App[None]):
                     ):
                         return
                 result = await self.chat.learn(
-                    args, review=self._review_release, progress=self.status.update
+                    args,
+                    review=self._review_release,
+                    progress=self.status.update,
+                    show_ids=False,
                 )
                 await self.push_screen_wait(SkillDetails("技能学习 · 当前项目", result))
                 return
@@ -307,7 +402,12 @@ class LepusApp(App[None]):
         return bool(await self.push_screen_wait(Approval(call)))
 
     def _on_event(self, event: RunEvent) -> None:
-        summary = describe_event(event)
+        if event.kind == "model.started":
+            summary = "正在思考…"
+        elif event.kind == "skill.paused":
+            summary = "有技能收到负面反馈，已暂停自动批准的版本"
+        else:
+            summary = describe_event(event)
         if summary:
             self.status.update(summary)
         if event.kind == "memory.proposed":
@@ -321,6 +421,7 @@ class LepusApp(App[None]):
 
     async def _respond(self, prompt: str) -> None:
         await self.transcript.query("#welcome").remove()
+        self.transcript.scroll_end(animate=False)
         await self._append("user", prompt)
         try:
             await self.chat.send(
@@ -360,11 +461,16 @@ class LepusApp(App[None]):
             return False
         if action == "cancel":
             return self.turn is not None
-        if (
-            action in {"new", "sessions", "tools", "memory", "skills", "proposals"}
-            and self.turn is not None
-        ):
-            return None
+        if action in {
+            "new",
+            "sessions",
+            "tools",
+            "memory",
+            "skills",
+            "proposals",
+            "appearance",
+        }:
+            return self.turn is None
         return True
 
     async def action_new(self) -> None:
@@ -391,7 +497,7 @@ class LepusApp(App[None]):
 
     def action_tools(self) -> None:
         try:
-            self.push_screen(ToolDetails(self.chat.tool_details()))
+            self.push_screen(ToolDetails(self.chat.tool_details(show_ids=False)))
         except TURN_ERRORS as exc:
             self.status.update(str(exc))
 

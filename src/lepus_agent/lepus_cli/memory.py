@@ -84,11 +84,14 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("confirm-profile", help="确认推断画像").add_argument("id")
     commands.add_parser("reject-profile", help="拒绝或撤销推断画像").add_argument("id")
     commands.add_parser("candidates", help="查看待审核候选及原话")
-    for name, description in (
-        ("approve", "批准候选并写入当前项目"),
-        ("reject", "拒绝候选"),
-    ):
-        commands.add_parser(name, help=description).add_argument("id")
+    commands.add_parser("reject", help="拒绝候选").add_argument("id")
+    approve = commands.add_parser("approve", help="批准候选并写入当前项目")
+    approve.add_argument("id")
+    approve.add_argument(
+        "--action", choices=("update", "correct"), help="更新状态或纠正错误"
+    )
+    approve.add_argument("--target", help="审核面板显示的目标记忆 ID")
+    approve.add_argument("--version", type=int, help="审核面板显示的目标版本")
     listing = commands.add_parser("list", help="浏览近期记录")
     stale = commands.add_parser("stale", help="查看长期未确认或可信度低的有效记忆")
     stale.add_argument("--limit", type=int, default=20)
@@ -103,10 +106,12 @@ def parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         help="按时效、重要性与可信度重排当前结果",
     )
-    search.add_argument("--limit", type=int, default=8)
-    search.add_argument(
+    search.add_argument("--limit", type=int)
+    graph = search.add_mutually_exclusive_group()
+    graph.add_argument(
         "--graph", action=argparse.BooleanOptionalAction, help="使用 PPR 扩散"
     )
+    graph.add_argument("--graph-mode", choices=("off", "on", "auto"), help="图检索模式")
     get = commands.add_parser("get", help="按 ID 查看内容和来源")
     get.add_argument("id")
     get.add_argument("--version", type=int)
@@ -202,11 +207,22 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             declarations=args.declarations,
         )
     if cmd == "topics":
-        return describe_topics(topics(store, args.label), lifecycle=policy.lifecycle)
+        return describe_topics(
+            topics(store, args.label),
+            lifecycle=policy.lifecycle,
+            config=policy.retrieval,
+        )
     if cmd == "domains":
-        return describe_domains(domains(store, args.label), lifecycle=policy.lifecycle)
+        return describe_domains(
+            domains(store, args.label),
+            lifecycle=policy.lifecycle,
+            config=policy.retrieval,
+        )
     if cmd == "stale":
-        return describe_due(store.review_due(args.limit))
+        return describe_due(
+            store.review_due(args.limit, config=policy.retrieval),
+            config=policy.retrieval,
+        )
     if cmd == "profile":
         user = MemoryStore(profile_home() / "memories").read("user", bounded=True)
         return describe_profiles(profiles(store, user), rejected=args.rejected)
@@ -215,13 +231,22 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
     if cmd == "candidates":
         return (
             "\n\n".join(
-                c.describe() for c in pending(store.db, Path(store.workspace), policy)
+                c.describe()
+                for c in pending(store.db, Path(store.workspace), policy, now=store.now)
             )
             or "暂无待审核候选"
         )
     if cmd in ("approve", "reject"):
         item = decide(
-            store.db, Path(store.workspace), policy, args.id, approve=cmd == "approve"
+            store.db,
+            Path(store.workspace),
+            policy,
+            args.id,
+            approve=cmd == "approve",
+            action=getattr(args, "action", None),
+            target_memory_id=getattr(args, "target", None),
+            target_version=getattr(args, "version", None),
+            now=store.now,
         )
         return describe(item) if item else "已拒绝候选"
     if cmd == "list":
@@ -241,11 +266,13 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
                 args.query,
                 history=args.history,
                 at=args.at,
-                graph=policy.graph if args.graph is None else args.graph,
+                graph=args.graph_mode
+                or (policy.graph if args.graph is None else args.graph),
                 lifecycle=policy.lifecycle
                 if args.lifecycle is None
                 else args.lifecycle,
                 limit=args.limit,
+                config=policy.retrieval,
             ),
             explain=True,
         )
@@ -254,7 +281,13 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             args.id, history=args.history, at=args.at, version=args.version
         )
         return (
-            describe(item, show_signal=True, at=args.at, ratings=not args.history)
+            describe(
+                item,
+                show_signal=True,
+                at=args.at,
+                ratings=not args.history,
+                config=policy.retrieval,
+            )
             + "\n来源 "
             + ", ".join(store.sources(item))
         )
@@ -271,6 +304,7 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
                 allow_global=args.shared,
             ),
             ratings=True,
+            config=policy.retrieval,
         )
     if cmd == "declare":
         return describe(declare(store, args.signal, shared=args.shared))

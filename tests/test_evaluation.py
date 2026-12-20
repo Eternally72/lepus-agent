@@ -17,6 +17,9 @@ class EvaluationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results["empty"].recall, 0)
         self.assertEqual(plain.multihop, 0)
         self.assertEqual(graph.multihop, 1)
+        adaptive = results["auto+adaptive+life"]
+        self.assertEqual(adaptive.multihop, 1)
+        self.assertEqual(adaptive.misses, [])
         self.assertGreater(results["bm25+life"].top1, plain.top1)
         full = results["auto+ppr+life"]
         self.assertEqual(full.recall, 1)

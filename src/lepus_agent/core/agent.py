@@ -1,6 +1,8 @@
 import asyncio
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
+from time import perf_counter_ns
 from uuid import uuid4
 
 from lepus_agent.application.runtime import open_session
@@ -10,8 +12,10 @@ from lepus_agent.core.loop import run_turn
 from lepus_agent.core.prompt import build_system_prompt
 from lepus_agent.events import RunEvent
 from lepus_agent.learning.pipeline import after_turn
+from lepus_agent.memory.dialogue_index import DialogueIndex
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
+from lepus_agent.memory.store import Clock, system_time
 from lepus_agent.provider.base import ModelProvider
 from lepus_agent.sessions.summary import summarize_prefix
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
@@ -19,6 +23,7 @@ from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
 from lepus_agent.tools import ToolPolicy, ToolRegistry, build_tools
 from lepus_agent.tools.skills import requests_install, skill_install_tool
+from lepus_agent.tracing import Observer, Trace
 
 
 async def run_agent(
@@ -33,12 +38,26 @@ async def run_agent(
     on_answer: Callable[[str], None] | None = None,
     policy: ToolPolicy | None = None,
     memory_policy: MemoryPolicy = DEFAULT_POLICY,
+    dialogue: DialogueIndex | None = None,
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
+    max_steps: int = 3,
+    now: Clock = system_time,
+    on_trace: Observer | None = None,
+    tool_policy: ToolPolicy | None = None,
 ) -> str:
     """Run one turn against a profile and commit its messages on success."""
+    if type(max_steps) is not int or max_steps < 1:
+        raise ValueError("max_steps 必须为正整数")
+    if policy is not None and tool_policy is not None:
+        raise ValueError("policy 和 tool_policy 不能同时指定")
+    policy = tool_policy if tool_policy is not None else policy
+    trace = Trace(on_trace)
     if session_id is None:
         session_id = uuid4().hex
-    with open_session(home, session_id, workspace) as session:
+    start = perf_counter_ns() if trace else 0
+    with trace.span("agent.total", committed=False) as total, ExitStack() as stack:
+        with trace.span("database.open"):
+            session = stack.enter_context(open_session(home, session_id, workspace))
         recorder = TurnRecorder(
             session,
             track_sources=(
@@ -46,11 +65,18 @@ async def run_agent(
             ),
             on_event=on_event,
         )
+        trace.turn_id = recorder.turn_id
         events = recorder.start()
         completed = False
         try:
             memory = MemoryEngine(
-                session.db, home, workspace, events.turn_id, memory_policy
+                session.db,
+                home,
+                workspace,
+                events.turn_id,
+                memory_policy,
+                now=now,
+                on_trace=trace,
             )
             tools = build_tools(
                 memory=memory.notes, workspace=workspace, home=home, engine=memory
@@ -80,22 +106,33 @@ async def run_agent(
                     skill = activate(ref, registry, tools, tool_policy, events=events)
                 else:
                     skill = suggest(prompt, registry, tools, tool_policy, events=events)
-            memory.prepare(prompt)
+            with trace.span("memory.prepare"):
+                memory.prepare(prompt, dialogue=dialogue)
+            with trace.span("history.load"):
+                history = recorder.history()
             result = await run_turn(
                 prompt,
                 provider,
-                history=recorder.history(),
+                history=history,
+                max_steps=max_steps,
+                on_trace=trace,
                 system_prompt=build_system_prompt(home, workspace),
                 tools=tools,
                 skill=skill,
-                references=memory.references,
+                references=memory.context_references,
+                cache_history=memory_policy.cache_history,
+                planned_references=memory.planned,
                 summary=lambda count: summarize_prefix(session, count),
                 budget=budget,
                 events=events,
                 policy=tool_policy,
             )
-            recorder.complete(prompt, result, memory)
+            with trace.span("turn.commit"):
+                recorder.complete(prompt, result, memory)
             completed = True
+            total["committed"] = True
+            if trace:
+                total["answer_latency_ms"] = (perf_counter_ns() - start) / 1e6
         except KeyboardInterrupt, asyncio.CancelledError:
             events.emit("turn.cancelled")
             raise
@@ -108,17 +145,21 @@ async def run_agent(
             if on_answer is not None:
                 on_answer(result.answer)
         finally:
-            await after_turn(
-                session.db,
-                home,
-                workspace,
-                events,
-                prompt,
-                provider,
-                completed=completed,
-                memory=memory_policy,
-                skills=skill_policy,
-                tools=policy,
-                budget=budget,
-            )
+            with trace.span("learning.after_turn", committed=completed) as learning:
+                await after_turn(
+                    session.db,
+                    home,
+                    workspace,
+                    events,
+                    prompt,
+                    provider,
+                    completed=completed,
+                    memory=memory_policy,
+                    skills=skill_policy,
+                    tools=policy,
+                    budget=budget,
+                    now=now,
+                    trace=trace,
+                    diagnostics=learning,
+                )
         return result.answer

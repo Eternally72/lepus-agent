@@ -1,0 +1,408 @@
+"""Trace callbacks are optional and never participate in turn decisions."""
+
+import asyncio
+import json
+import unittest
+from dataclasses import asdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from lepus_agent import api
+
+
+class Scripted:
+    model = "simulator"
+
+    def __init__(self, *replies):
+        self.request_options = {"max_tokens": 48, "api_key": "not-exported"}
+        self.replies = iter(replies)
+        self.calls = []
+
+    async def complete(self, messages, *, tools=()):
+        self.calls.append(messages)
+        await asyncio.sleep(0)
+        reply = next(self.replies)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+
+ANSWER = api.AssistantMessage("完成", usage=api.TokenUsage(17, 4, cached_tokens=8))
+REVIEW = api.MemoryPolicy(write="review")
+
+
+def select(events, kind):
+    return [event for event in events if event.kind == kind]
+
+
+def data(events, kind):
+    (event,) = select(events, kind)
+    return event.data
+
+
+class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.home = self.root / "data"
+        self.workspace = self.root / "work"
+        self.workspace.mkdir()
+        self.events = []
+
+    async def ask(self, provider, prompt="青禾决定使用蓝图", **options):
+        return await api.run_agent(
+            prompt,
+            provider,
+            home=self.home,
+            workspace=self.workspace,
+            session_id="same",
+            on_trace=self.events.append,
+            **options,
+        )
+
+    async def test_concurrent_experiments_use_explicit_paths_and_private_clocks(self):
+        cwd = Path.cwd()
+
+        async def experiment(label, day, limit):
+            work, home = self.root / label / "src", self.root / label / "data"
+            work.mkdir(parents=True)
+            (work / "AGENTS.md").write_text("说明" + label)
+            now = lambda: day * 86400
+            with api.open_local_memory(home, workspace=work, now=now) as store:
+                for n in range(2):
+                    store.record(f"图纸 {label} 第{n}版")
+            provider = Scripted(ANSWER)
+            events = []
+            memory = api.MemoryPolicy(retrieval=api.RetrievalConfig(recall_limit=limit))
+            await api.run_agent(
+                "图纸",
+                provider,
+                home=home,
+                workspace=work,
+                session_id="same",
+                memory_policy=memory,
+                now=now,
+                on_trace=events.append,
+            )
+            self.assertEqual(data(events, "memory.recall")["now"], day * 86400)
+            refs = data(events, "context.prepare")["injected"]
+            self.assertEqual(len(refs), limit)
+            outbound = provider.calls[0][0].content
+            self.assertIn("说明" + label, outbound)
+            self.assertIn("图纸 " + label, outbound)
+            self.assertEqual(len({e.run_id for e in events}), 1)
+            return events[-1].run_id, outbound
+
+        with patch("lepus_agent.config.environment", side_effect=AssertionError):
+            left, right = await asyncio.gather(
+                experiment("red", 0, 1), experiment("green", 88, 2)
+            )
+        self.assertEqual(Path.cwd(), cwd)
+        self.assertNotEqual(left[0], right[0])
+        self.assertNotIn("green", left[1])
+        self.assertNotIn("red", right[1])
+
+    async def test_tool_correction_invalidates_next_request_and_off_hides_data(self):
+        with api.open_local_memory(self.home, workspace=self.workspace) as store:
+            source = store.record("纸鸢原型")
+        call = api.ToolCall(
+            "change",
+            "memory_write",
+            json.dumps(
+                {
+                    "action": "correct",
+                    "memory_id": source.id,
+                    "version": 1,
+                    "content": "纸鸢新版",
+                }
+            ),
+        )
+        provider = Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER)
+        policy = api.ToolPolicy(overrides={"memory_write": api.Permission.ALLOW})
+        await self.ask(provider, prompt="纸鸢", tool_policy=policy)
+        first, second = select(self.events, "context.prepare")
+        self.assertIn((source.id, 1), first.data["injected"][0]["sources"])
+        self.assertFalse(second.data["injected"])
+        self.assertNotIn(source.content, provider.calls[1][0].content)
+        write = data(self.events, "memory.write")
+        self.assertEqual((write["operation_id"], write["version"]), ("change", 2))
+        self.events.clear()
+        await api.run_agent(
+            "纸鸢",
+            Scripted(ANSWER),
+            home=self.home,
+            workspace=self.workspace,
+            memory_policy=api.MemoryPolicy(read="off"),
+            on_trace=self.events.append,
+        )
+        self.assertFalse(select(self.events, "memory.recall"))
+        self.assertNotIn(source.id, repr(self.events))
+
+    async def test_observer_exceptions_do_not_affect_provider_or_commit(self):
+        def broken(event):
+            self.events.append(event)
+            raise RuntimeError("observer failed")
+
+        provider = Scripted(ANSWER, ANSWER)
+        for observer in (None, broken):
+            answer = await api.run_agent(
+                "重试",
+                provider,
+                home=self.home,
+                workspace=self.workspace,
+                on_trace=observer,
+            )
+            self.assertEqual(answer, "完成")
+        self.assertEqual(provider.calls[0], provider.calls[1])
+        self.assertTrue(data(self.events, "agent.total")["committed"])
+        self.assertEqual(len(select(self.events, "model.request")), 1)
+
+    async def test_step_limit_timeout_and_no_false_commit(self):
+        call = api.ToolCall("q1", "echo", '{"text":"redacted"}')
+        with self.assertRaises(api.StepLimitExceeded):
+            await self.ask(
+                Scripted(api.AssistantMessage(tool_calls=(call,))), max_steps=1
+            )
+        self.assertFalse(select(self.events, "tool.execute"))
+        self.assertFalse(data(self.events, "agent.total")["committed"])
+        self.assertEqual(
+            data(self.events, "learning.after_turn")["extraction"], "not_committed"
+        )
+        self.events.clear()
+        with self.assertRaises(api.ProviderTimeout):
+            await self.ask(Scripted(api.ProviderTimeout("redacted")))
+        self.assertEqual(self.events[-1].status, "error")
+        self.assertTrue(data(self.events, "model.request")["timeout"])
+        self.assertIsNone(data(self.events, "model.request")["total_tokens"])
+        self.assertNotIn("redacted", repr(self.events))
+        with api.open_session(self.home, "same", self.workspace) as session:
+            self.assertFalse(session.load())
+
+    async def test_each_step_reports_exact_budget_and_trimmed_calls(self):
+        small = api.MemoryReference("小段文字", "L0", (("a", 2),))
+        big = api.MemoryReference("太长" * 300, "L1", (("b", 1), ("c", 4)))
+        tool = api.Tool(
+            api.ToolDefinition("read", "read", {}),
+            lambda: "长" * 700,
+            api.Permission.ALLOW,
+        )
+        call = api.ToolCall("q1", "read", "{}")
+        provider = Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER)
+        refs = [small, big]
+        result = await api.run_turn(
+            "问题",
+            provider,
+            tools=[tool],
+            system_prompt="sys",
+            references=lambda: refs,
+            planned_references=[r.metadata() for r in refs],
+            budget=api.ContextBudget(512, 64),
+            on_trace=self.events.append,
+        )
+        self.assertEqual(result.answer, ANSWER.content)
+        first, second = select(self.events, "context.prepare")
+        self.assertEqual((first.step, second.step), (1, 2))
+        self.assertEqual(first.data["injected"], [small.metadata()])
+        self.assertEqual(first.data["dropped"], [big.metadata()])
+        self.assertEqual(
+            first.data["estimated_bytes"]["memory"],
+            len(("\n\n" + small.content).encode()),
+        )
+        self.assertIn(small.content, provider.calls[0][0].content)
+        self.assertNotIn(big.content, provider.calls[0][0].content)
+        self.assertNotIn(small.content, provider.calls[1][0].content)
+        self.assertTrue(second.data["skipped_for_budget"])
+        self.assertEqual(second.data["not_evaluated"], [r.metadata() for r in refs])
+        self.assertFalse(second.data["injected"])
+        self.assertEqual(second.data["truncated_tool_calls"], ["q1"])
+        self.assertIn("已截断", provider.calls[1][-1].content)
+        self.assertEqual(data(self.events, "tool.execute")["outcome"], "tool.succeeded")
+        for event, request in zip(
+            (first, second), select(self.events, "model.request"), strict=True
+        ):
+            self.assertEqual(event.parent_id, request.parent_id)
+            self.assertGreaterEqual(event.data["remaining"], 0)
+            self.assertEqual(
+                sum(event.data["estimated_bytes"].values()) + event.data["remaining"],
+                448,
+            )
+
+    async def test_budget_can_exclude_a_real_hit_and_manual_read_respects_limits(self):
+        with api.open_local_memory(self.home, workspace=self.workspace) as store:
+            item = store.record("白鹭" + "图" * 1500)
+            store.record("白鹭" + "纸" * 1500)
+        # Use the measured fixed overhead so this test does not pin tool schema lengths.
+        await self.ask(Scripted(ANSWER), prompt="白鹭")
+        info = data(self.events, "context.prepare")
+        fixed = (
+            sum(info["estimated_bytes"].values()) - info["estimated_bytes"]["memory"]
+        )
+        self.events.clear()
+        provider = Scripted(ANSWER)
+        await api.run_agent(
+            "白鹭",
+            provider,
+            home=self.home,
+            workspace=self.workspace,
+            budget=api.ContextBudget(fixed + 300, 100),
+            on_trace=self.events.append,
+        )
+        source = (item.id, 1)
+        self.assertIn(source, data(self.events, "memory.recall")["returned"])
+        refs = data(self.events, "memory.references")["selected"]
+        self.assertTrue(any(source in ref["sources"] for ref in refs))
+        self.assertEqual(data(self.events, "context.prepare")["dropped"], refs)
+        self.assertNotIn(item.id, provider.calls[0][0].content)
+        self.events.clear()
+        call = api.ToolCall("search", "memory_search", '{"query":"白鹭"}')
+        manual = api.MemoryPolicy(
+            read="manual", retrieval=api.RetrievalConfig(recall_limit=1)
+        )
+        provider = Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER)
+
+        async def approve(call):
+            return True
+
+        await self.ask(
+            provider, memory_policy=manual, tool_policy=api.ToolPolicy(confirm=approve)
+        )
+        returned = data(self.events, "memory.recall")["returned"]
+        self.assertEqual(len(returned), 1)
+        self.assertEqual(data(self.events, "memory.search")["sources"], returned)
+        self.assertEqual(
+            select(self.events, "context.prepare")[-1].data["tool_results"], ["search"]
+        )
+        self.assertFalse(
+            any(e.data["injected"] for e in select(self.events, "context.prepare"))
+        )
+
+    async def test_success_review_and_accounting_do_not_reveal_content(self):
+        entries = [
+            {"content": "青禾用蓝图", "kind": "decision", "evidence": "使用蓝图"},
+            {"content": "青禾备选蓝图", "kind": "fact", "evidence": "使用蓝图"},
+        ]
+        provider = Scripted(
+            ANSWER, api.AssistantMessage(json.dumps({"candidates": entries}))
+        )
+        delivered = []
+        result = await self.ask(
+            provider,
+            memory_policy=REVIEW,
+            now=lambda: 17,
+            on_answer=lambda answer: delivered.append((answer, len(provider.calls))),
+        )
+        self.assertEqual(delivered, [(result, 1)])
+        main, learning = select(self.events, "model.request")
+        self.assertEqual((main.data["request"], main.data["purpose"]), (1, "main"))
+        self.assertEqual(main.data["parameters"], {"max_tokens": 48})
+        self.assertEqual(
+            (main.data["total_tokens"], main.data["cached_tokens"]), (21, 8)
+        )
+        self.assertEqual(
+            (learning.data["request"], learning.data["purpose"]),
+            (2, "memory_extraction"),
+        )
+        self.assertFalse(learning.data["usage_reported"])
+        self.assertIsNone(learning.data["input_tokens"])
+        self.assertIsNone(learning.data["total_tokens"])
+        self.assertEqual(data(self.events, "memory.extraction")["count"], 2)
+        total = self.events[-1]
+        self.assertEqual(total.kind, "agent.total")
+        self.assertTrue(total.data["committed"])
+        self.assertEqual(total.data["usage_coverage"], 0.5)
+        self.assertLessEqual(total.data["answer_latency_ms"], total.elapsed_ms)
+        ids = {e.span_id for e in self.events}
+        self.assertEqual(len(ids), len(self.events))
+        for event in self.events[:-1]:
+            self.assertIn(event.parent_id, ids)
+            self.assertGreaterEqual(event.elapsed_ms, 0)
+        with api.open_state(self.home) as db:
+            candidates = api.pending(db, self.workspace, REVIEW)
+            self.assertEqual(len(candidates), 2)
+            for candidate, approve in zip(candidates, [True, False], strict=True):
+                memory = api.decide(
+                    db,
+                    self.workspace,
+                    REVIEW,
+                    candidate.id,
+                    approve=approve,
+                    now=lambda: 99,
+                    on_trace=self.events.append,
+                )
+                if approve:
+                    self.assertEqual(memory.recorded_at, 99)
+                else:
+                    self.assertIsNone(memory)
+                self.assertEqual(self.events[-1].data["source_turn"], total.turn_id)
+            self.assertFalse(api.pending(db, self.workspace, REVIEW))
+        self.assertEqual(
+            [e.data["outcome"] for e in select(self.events, "memory.review")],
+            ["approved", "rejected"],
+        )
+        serialized = json.dumps([asdict(e) for e in self.events], ensure_ascii=False)
+        for secret in ("not-exported", "青禾", "蓝图", "完成", str(self.workspace)):
+            self.assertNotIn(secret, serialized)
+
+    async def test_learning_cancelled_or_failed_after_commit(self):
+        for failure in (api.ProviderError("private"), asyncio.CancelledError()):
+            with self.subTest(failure=failure):
+                self.events.clear()
+                delivered = []
+                task = self.ask(
+                    Scripted(ANSWER, failure),
+                    memory_policy=REVIEW,
+                    on_answer=delivered.append,
+                )
+                if isinstance(failure, asyncio.CancelledError):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    self.assertEqual(self.events[-1].status, "cancelled")
+                else:
+                    with self.assertLogs("lepus_agent.memory.candidates"):
+                        self.assertEqual(await task, ANSWER.content)
+                    self.assertEqual(
+                        select(self.events, "memory.extraction")[0].status, "error"
+                    )
+                self.assertTrue(data(self.events, "agent.total")["committed"])
+                self.assertEqual(delivered, [ANSWER.content])
+                with api.open_session(self.home, "same", self.workspace) as session:
+                    self.assertEqual(session.load()[-1].content, ANSWER.content)
+
+    async def test_extraction_skips_and_invalid_output(self):
+        for options, reason in (
+            ({}, "disabled"),
+            (
+                {
+                    "memory_policy": REVIEW,
+                    "tool_policy": api.ToolPolicy(
+                        overrides={"memory_write": api.Permission.DENY}
+                    ),
+                },
+                "permission_denied",
+            ),
+        ):
+            self.events.clear()
+            await self.ask(Scripted(ANSWER), **options)
+            self.assertEqual(
+                data(self.events, "learning.after_turn")["extraction"], reason
+            )
+            self.assertFalse(select(self.events, "memory.extraction"))
+        for prompt, reason in (("密码=mock", "sensitive"), ("x" * 12000, "budget")):
+            self.events.clear()
+            await self.ask(Scripted(ANSWER), prompt=prompt, memory_policy=REVIEW)
+            self.assertEqual(data(self.events, "memory.extraction")["outcome"], reason)
+            self.assertEqual(len(select(self.events, "model.request")), 1)
+        invalid = '{"candidates":[{"content":"x","evidence":"absent","kind":"fact"}]}'
+        for response, outcome in (
+            ("!", "invalid_response"),
+            (invalid, "invalid_source"),
+            ('{"candidates":[]}', "empty"),
+        ):
+            self.events.clear()
+            provider = Scripted(ANSWER, api.AssistantMessage(response))
+            if outcome == "empty":
+                await self.ask(provider, memory_policy=REVIEW)
+            else:
+                with self.assertLogs("lepus_agent.memory.candidates"):
+                    await self.ask(provider, memory_policy=REVIEW)
+            self.assertEqual(data(self.events, "memory.extraction")["outcome"], outcome)

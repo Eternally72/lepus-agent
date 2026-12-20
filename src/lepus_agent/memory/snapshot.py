@@ -18,7 +18,6 @@ from .store import (
     TABLES,
     AtomicStore,
     Memory,
-    View,
     _validate,
     classify,
 )
@@ -183,7 +182,7 @@ def capture(
 ) -> tuple[Snapshot, int]:
     """Called inside a single read transaction. Omit a whole chain if a version is sensitive."""
     scope = "" if shared else store.workspace
-    where, params = View(store.workspace, history).predicate()
+    where, params = store.view(history).predicate()
     rows = store.db.execute(
         f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where} AND m.workspace=?
         AND (v.declared=0 OR ?) ORDER BY m.id,v.version""",
@@ -200,7 +199,7 @@ def capture(
     }
     refs = {}
     for row in rows:
-        item = Memory(*row)
+        item = store.memory(row)
         if item.id in excluded:
             continue
         sources = sorted(

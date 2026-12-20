@@ -87,3 +87,23 @@ MEMORY_RATINGS = (
 )
 
 MEMORY_REVIEWS = ("ALTER TABLE memory_candidates ADD COLUMN review_digest TEXT",)
+
+
+MEMORY_DECISIONS = (
+    """ALTER TABLE memory_candidates ADD COLUMN proposal TEXT
+       CHECK(proposal IS NULL OR json_valid(proposal))""",
+    # Only digests of the slot and value survive review, bound to one version.
+    """CREATE TABLE memory_claims (
+       version_id INTEGER PRIMARY KEY REFERENCES memory_versions ON DELETE CASCADE,
+       slot TEXT NOT NULL, value_hash TEXT NOT NULL)""",
+    "CREATE INDEX memory_claims_by_slot ON memory_claims(slot)",
+    # A pending change must not outlive a forgotten target or recreate its text.
+    """CREATE TRIGGER forget_review_targets BEFORE DELETE ON memories
+       BEGIN
+         UPDATE memory_candidates SET status='rejected',content=NULL,evidence=NULL,
+              kind=NULL,topics=NULL,domain=NULL,signal=NULL,proposal=NULL,review_digest=NULL
+         WHERE status='pending' AND EXISTS (
+              SELECT 1 FROM json_each(proposal, '$.targets')
+              WHERE json_extract(value, '$[0]')=old.id);
+       END""",
+)

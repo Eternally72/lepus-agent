@@ -4,6 +4,7 @@ import hashlib
 import re
 from dataclasses import dataclass, replace
 from itertools import groupby
+from uuid import uuid4
 
 from lepus_agent.shared.lexical import normalize
 from lepus_agent.storage.transaction import new_transaction, write_transaction
@@ -15,8 +16,8 @@ from .store import (
     TABLES,
     AtomicStore,
     Memory,
-    View,
     classify,
+    written,
 )
 
 
@@ -49,7 +50,7 @@ class Profile:
     def active(self) -> bool:
         return self.status in ("declared", "confirmed") and not self.conflict
 
-    def reference(self) -> str:
+    def reference(self, *, show_ids: bool = True) -> str:
         state = {
             "declared": "明确声明",
             "confirmed": "已确认",
@@ -57,13 +58,17 @@ class Profile:
             "rejected": "已拒绝",
         }[self.status]
         scope = "项目" if self.workspace else "全局"
-        versions = " ".join(f"[{m.id} v{m.version}]" for m in self.sources)
         mark = f" · {self.conflict}" if self.conflict else ""
-        return f"L3 · {scope} · {state}{mark} · {self.signal} {versions}"
+        heading = f"L3 · {scope} · {state}{mark} · {self.signal}"
+        if not show_ids:
+            return heading
+        versions = " ".join(f"[{m.id} v{m.version}]" for m in self.sources)
+        return f"{heading} {versions}"
 
-    def describe(self) -> str:
+    def describe(self, *, show_ids: bool = True) -> str:
         evidence = "\n".join(m.content for m in self.sources if not m.declared)
-        return f"{self.id} · {self.reference()}\n{evidence}".rstrip()
+        prefix = f"{self.id} · " if show_ids else ""
+        return f"{prefix}{self.reference(show_ids=show_ids)}\n{evidence}".rstrip()
 
 
 def declare(store: AtomicStore, signal: str, *, shared: bool = False) -> Memory:
@@ -72,8 +77,9 @@ def declare(store: AtomicStore, signal: str, *, shared: bool = False) -> Memory:
     if not signal:
         raise ValueError("请提供 键=值 形式的明确声明")
     scope = "" if shared else store.workspace
-    with write_transaction(store.db):
-        where, params = View(store.workspace).predicate()
+    operation = uuid4().hex
+    with store.mutation("declare", operation) as info, write_transaction(store.db):
+        where, params = store.view().predicate()
         previous = store.db.execute(
             f"""SELECT m.id,v.version,v.signal FROM {TABLES} WHERE {where}
             AND m.workspace=? AND v.declared=1 AND substr(v.signal,1,instr(v.signal,'=')-1)=?
@@ -81,21 +87,29 @@ def declare(store: AtomicStore, signal: str, *, shared: bool = False) -> Memory:
             (*params, scope, signal.partition("=")[0]),
         ).fetchone()
         if previous and previous[2] != signal:
-            return store.revise(
+            item = store.revise(
                 previous[0],
                 previous[1],
                 signal,
                 signal=signal,
                 declared=True,
                 allow_global=shared,
+                operation=operation,
             )
-        return store.record(
-            signal, kind="preference", signal=signal, declared=True, global_scope=shared
+            return written(info, item, "revised")
+        item = store.record(
+            signal,
+            kind="preference",
+            signal=signal,
+            declared=True,
+            global_scope=shared,
+            operation=operation,
         )
+        return written(info, item, "merged" if previous else "created")
 
 
 def _claims(store: AtomicStore) -> list[Profile]:
-    where, params = View(store.workspace).predicate()
+    where, params = store.view().predicate()
     rows = store.db.execute(
         f"""SELECT {COLUMNS},s.turn_id FROM {TABLES}
         JOIN memory_sources s ON s.version_id=v.id
@@ -106,7 +120,7 @@ def _claims(store: AtomicStore) -> list[Profile]:
     groups: dict[tuple[str, str], list[tuple[Memory, str]]] = {}
     for _, versions in groupby(rows, key=lambda row: row[0]):
         first, *rest = versions
-        item = Memory(*first[:-1])
+        item = store.memory(first[:-1])
         if item.declared:
             claims.append(Profile(item.signal, item.workspace, "declared", (item,)))
             continue

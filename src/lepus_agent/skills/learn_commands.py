@@ -336,6 +336,7 @@ async def execute(
     rewrite: patches.Generator,
     model_assessment: Callable[[int, str], Awaitable[assessments.Report]],
     review: releases.ReviewRelease | None = None,
+    show_ids: bool = True,
 ) -> str:
     """CLI and TUI share the same authority checks and storage paths."""
     operation = args.operation
@@ -430,14 +431,17 @@ async def execute(
                         store.list(
                             session_id=session_id if args.here else None,
                             category=args.category,
-                        )
+                        ),
+                        show_ids=show_ids,
                     )
                 case "proposals":
                     return proposals.proposal_list(
                         registry, include_waiting=args.include_waiting
                     )
                 case "proposal":
-                    return proposals.show_proposal(registry, args.key)
+                    return proposals.show_proposal(
+                        registry, args.key, show_ids=show_ids
+                    )
                 case "feedback" | "mark":
                     policy = load_policy()
                     if operation == "feedback":

@@ -1,0 +1,250 @@
+"""Local, read-only evidence selection for ordered conversation imports."""
+
+import math
+import re
+from collections import Counter, defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from itertools import islice
+
+from lepus_agent.shared.lexical import normalize, query_terms, terms
+
+from .policy import RetrievalConfig
+
+type Similarity = Callable[[str], Mapping[int, float]]
+
+
+@dataclass(frozen=True)
+class DialogueTurn:
+    """One source, in transcript order. Session is local to this transcript."""
+
+    session: str
+    speaker: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Evidence:
+    index: int
+    score: float
+    lexical_rank: int | None
+    similarity: float | None
+    path: tuple[int | str, ...]
+
+
+_COMMON = frozenset(
+    terms(
+        """about after also am an and are as at be been before being but by can could
+    did do does doing for from get had has have he her here him his how in into is it its
+    just like me my of on or our she should so some than that the their them then there
+    they this to was we were what when where which who why will with would you your"""
+    )
+)
+_NAME = re.compile(r"\b[A-Z][\w-]{2,}\b|[《“「]([^》”」\n]{2,32})[》”」]")
+_MANY = re.compile(
+    r"\b(?:both|each|all|different|list|how many|how much|and|what (?:are|were|\w+s))\b"
+    r"|哪些|各自|分别|多少|总共|列出"
+)
+_RECOMMEND = re.compile(
+    r"\b(?:recommend\w*|suggest\w*|advice|ideas|tips|should i|can i|could i|for me)\b"
+    r"|建议|推荐|适合我|给我出"
+)
+_REPLY = re.compile(
+    r"\bdid you (?:previously )?(?:recommend|suggest|advise|say|list|tell|mention)\b|"
+    r"\byou (?:had |once |previously )?(?:told|said|gave|recommended|suggested|provided|listed|mentioned)"
+    r"|\b(?:we (?:discussed|talked)|your (?:list|advice|suggestion))\b|你(?:之前|曾经|上次)(?:说|提|推荐)"
+)
+_PERSONAL = re.compile(
+    r"\b(?:my|i (?:am|have|like|love|hate|enjoy|prefer|need|want|can.t|don.t)|i['’]m)\b"
+    r"|我(?:的|喜欢|偏好|需要|不|希望)"
+)
+_PREFERENCE = re.compile(
+    r"\b(?:i (?:really )?(?:prefer|love|hate|enjoy|dislike|avoid)|my favou?rite|"
+    r"as an? (?:aspiring|avid)|i['’]m (?:allergic|a fan))\b|我(?:更?喜欢|偏好|不喜欢|讨厌|最爱)"
+)
+
+
+def asks_for_suggestions(query: str) -> bool:
+    text = normalize(query)
+    return bool(_RECOMMEND.search(text) and not _REPLY.search(text))
+
+
+def _stem(word: str) -> str:
+    # Only stem English words. Keep identifiers, dates and short names intact.
+    if len(word) > 4 and word.isascii() and word.isalpha():
+        if word.endswith("ies"):
+            return word[:-3] + "y"
+        if word.endswith("ing") and len(word) > 5:
+            root = word[:-3]
+            return root[:-1] if root[-1] == root[-2] else root
+        if word.endswith("ed") and len(word) > 5:
+            return word[:-2]
+        if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+            return word[:-1]
+    return word
+
+
+def _ordered(scores: Mapping[int, float], limit: int) -> list[int]:
+    return sorted(scores, key=lambda i: (-scores[i], i))[:limit]
+
+
+class DialogueRanker:
+    def __init__(self, turns: Sequence[DialogueTurn]):
+        self.turns = tuple(turns)
+        self.speakers = tuple(normalize(t.speaker) for t in turns)
+        self.people = set(self.speakers) - {"user", "assistant"}
+        self.personal = {
+            i
+            for i, turn in enumerate(turns)
+            if self.speakers[i] == "user" and _PERSONAL.search(normalize(turn.text))
+        }
+        self.postings = defaultdict(list)
+        self.links = defaultdict(list)
+        self.preferences = defaultdict(list)
+        self.words = []
+        counts = []
+        mentions = defaultdict(list)
+        for i, turn in enumerate(turns):
+            if self.speakers[i] == "user" and _PREFERENCE.search(normalize(turn.text)):
+                self.preferences[turn.session].append(i)
+            counter = Counter(_stem(w) for w in terms(turn.text) if len(w) > 1)
+            counts.append(counter)
+            self.words.append(frozenset(counter))
+            for name in sorted(
+                {normalize(m[1] or m[0]) for m in _NAME.finditer(turn.text)}
+            ):
+                if name not in self.people and name not in _COMMON:
+                    mentions[name].append(i)
+        # Common names are hubs, not discriminating links. Bound the fan-out
+        # before materializing edges and never persist inferred relationships.
+        for group in mentions.values():
+            if 2 <= len(group) <= 6:
+                for i in group:
+                    self.links[i].extend(j for j in group if j != i)
+        mean = sum(c.total() for c in counts) / max(1, len(counts)) or 1
+        for i, counter in enumerate(counts):
+            discount = 1.2 * (0.25 + 0.75 * counter.total() / mean)
+            for word, tf in counter.items():
+                self.postings[word].append((i, tf * 2.2 / (tf + discount)))
+
+    def _lexical(self, words: set[str]) -> Counter:
+        scores = Counter()
+        for word in sorted(words):
+            docs = self.postings.get(word, ())
+            idf = math.log((len(self.turns) + 1) / (len(docs) + 0.5))
+            for i, weight in docs:
+                scores[i] += idf * weight
+        return scores
+
+    def _neighbors(self, i: int, recommend: bool):
+        if recommend:
+            for j in reversed(self.preferences.get(self.turns[i].session, ())):
+                if j != i:
+                    yield j, "user_preference", 1.0
+        for direction in (-1, 1):
+            for distance in (1, 2):
+                j = i + direction * distance
+                if (
+                    not 0 <= j < len(self.turns)
+                    or self.turns[i].session != self.turns[j].session
+                ):
+                    break
+                yield j, "adjacent", 1.0 if distance == 1 else 0.56
+        for j in dict.fromkeys(self.links.get(i, ())):
+            yield j, "shared_entity", 0.68
+
+    def select(
+        self,
+        query: str,
+        config: RetrievalConfig,
+        *,
+        graph: bool,
+        similarities: Mapping[int, float] | None = None,
+        weights: Sequence[float] | None = None,
+    ) -> list[Evidence]:
+        raw = set(query_terms(query))
+        question = normalize(query)
+        targets = self.people & raw
+        reply = bool(_REPLY.search(question))
+        recommend = asks_for_suggestions(question)
+        words = {_stem(w) for w in raw - targets - _COMMON}
+        bm25 = self._lexical(words)
+        ranks = {i: k for k, i in enumerate(_ordered(bm25, config.candidate_limit), 1)}
+        peak = max(bm25.values(), default=1.0)
+        dense = {
+            i: s
+            for i, s in (similarities or {}).items()
+            if type(i) is int and 0 <= i < len(self.turns) and 0.30 <= s <= 1.00001
+        }
+        top = max(dense.values(), default=1.0)
+        pool = set(ranks).union(_ordered(dense, config.candidate_limit))
+        score = {}
+        for i in pool:
+            semantic = max(0.0, dense.get(i, 0.0) - 0.25) / (top - 0.25)
+            score[i] = bm25[i] / peak + semantic
+
+        def adjust(i):
+            speaker = 1.0 if not targets or self.speakers[i] in targets else 0.62
+            if self.speakers[i] == "user" and not reply:
+                speaker *= 1.55 if recommend and i in self.personal else 1.3
+            return speaker * (1 if weights is None else weights[i])
+
+        # A path is eligible only once its predecessor is in the selected set.
+        # Strong direct hits keep their own provenance, even on graph ties.
+        direct = {i: score[i] * adjust(i) for i in pool}
+        paths = {i: (i,) for i in pool}
+        candidates = dict(direct)
+        many = bool(_MANY.search(question))
+        result = []
+        used = Counter()
+        covered = set()
+        selected = set()
+        expanded = added = 0
+
+        def priority(i):
+            session = self.turns[i].session
+            novelty = bool(words.intersection(self.words[i]) - covered)
+            benefit = (
+                (1.15 if novelty else 1.0) / (1 + 0.18 * used[session]) if many else 1.0
+            )
+            return candidates[i] * benefit, -i
+
+        while candidates and len(result) < config.recall_limit:
+            i = max(candidates, key=priority)
+            value = candidates.pop(i)
+            path = paths[i]
+            if len(path) > 1:
+                added += 1
+                if added >= config.graph_max_sources:
+                    candidates = {
+                        j: v for j, v in direct.items() if j not in selected and j != i
+                    }
+                    paths = {j: (j,) for j in candidates}
+            result.append(Evidence(i, value, ranks.get(i), dense.get(i), path))
+            selected.add(i)
+            used[self.turns[i].session] += 1
+            covered.update(self.words[i])
+            if (
+                not graph
+                or not config.graph_weight
+                or added >= config.graph_max_sources
+                or expanded >= config.graph_seeds
+                or len(path) // 2 >= config.graph_hops
+            ):
+                continue
+            expanded += 1
+            for j, relation, weight in islice(
+                self._neighbors(i, recommend), config.graph_neighbors
+            ):
+                if j in selected:
+                    continue
+                # Give a reply credit for the question it answers, without
+                # applying the target speaker penalty to the parent twice.
+                support = score.get(i, value) * weight
+                boost = direct.get(j, 0) * (
+                    1 - config.graph_weight
+                ) + support * config.graph_weight * min(1.0, adjust(j))
+                if boost > candidates.get(j, 0):
+                    candidates[j] = boost
+                    paths[j] = (*path, relation, j)
+        return result

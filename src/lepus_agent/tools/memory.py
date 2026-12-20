@@ -48,6 +48,16 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
     string = {"type": "string"}
 
     def search(query: str, history: bool = False, at: str | None = None) -> str:
+        with engine.trace.span("memory.search") as info:
+            return lookup(query, history, at, info)
+
+    def lookup(query: str, history: bool, at: str | None, info: dict) -> str:
+        def track(level, items):
+            if engine.trace:
+                items = tuple(items)
+                info.update(level=level, sources=[(m.id, m.version) for m in items])
+            engine.track(items, search=True)
+
         if (
             not isinstance(query, str)
             or type(history) is not bool
@@ -59,8 +69,10 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 raise ValueError("主题、领域和画像仅支持当前有效记忆")
             if query.startswith("domain:"):
                 groups = domains(store, query.removeprefix("domain:") or None)
-                engine.track(m for group in groups for m in group.members)
-                return describe_domains(groups, lifecycle=policy.lifecycle)
+                track("L2", (m for group in groups for m in group.members))
+                return describe_domains(
+                    groups, lifecycle=policy.lifecycle, config=policy.retrieval
+                )
             if query.startswith("profile:"):
                 user = engine.notes.read("user", bounded=True)
                 key = query.removeprefix("profile:").strip().casefold()
@@ -69,14 +81,17 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                     for p in profiles(store, user)
                     if p.active and (not key or p.key == key)
                 ]
-                engine.track(m for p in selected for m in p.sources)
+                track("L3", (m for p in selected for m in p.sources))
                 return (
                     "\n".join(p.reference() for p in selected) or "暂无生效的结构化画像"
                 )
             groups = topics(store, query.removeprefix("topic:"))
-            engine.track(m for group in groups for m in group.members)
-            return describe_topics(groups, lifecycle=policy.lifecycle)
+            track("L1", (m for group in groups for m in group.members))
+            return describe_topics(
+                groups, lifecycle=policy.lifecycle, config=policy.retrieval
+            )
         if query in ("USER.md", "MEMORY.md"):
+            info.update(level="fixed", sources=[])
             return (
                 engine.notes.read(
                     "user" if query == "USER.md" else "memory", bounded=True
@@ -86,17 +101,23 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
         instant = timestamp(at)
         if len(query) == 32 and all(ch in "0123456789abcdef" for ch in query):
             item = store.get(query, history=history, at=instant)
-            engine.track([item])
-            return describe(item, at=instant, ratings=policy.lifecycle and not history)
+            track("L0", [item])
+            return describe(
+                item,
+                at=instant,
+                ratings=policy.lifecycle and not history,
+                config=policy.retrieval,
+            )
         result = recall(
             store,
             query,
             history=history,
             at=instant,
             graph=policy.graph,
+            config=policy.retrieval,
             lifecycle=policy.lifecycle,
         )
-        engine.track(hit.memory for hit in result.hits)
+        track("L0", (hit.memory for hit in result.hits))
         return describe_recall(result)
 
     if policy.read != "off":
@@ -118,6 +139,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 ),
                 search,
                 Permission.ASK if policy.read == "manual" else Permission.ALLOW,
+                final_answer_on_limit=True,
             )
         )
 

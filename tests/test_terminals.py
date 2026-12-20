@@ -9,12 +9,17 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 from rich.cells import cell_len
+from rich.color import Color, ColorSystem
+from textual.widgets import Footer, OptionList
 
 from lepus_agent.application.runtime import open_session
 from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import main
+from lepus_agent.lepus_cli.main import _command
+from lepus_agent.lepus_cli.memory import main as memory_main
 from lepus_agent.lepus_tui.app import LepusApp
 from lepus_agent.lepus_tui.dialogs import Approval, MemoryPanel, Sessions, ToolDetails
+from lepus_agent.lepus_tui.themes import PREFERENCE, THEMES, ThemePicker
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.sessions.history import list_sessions, read_history
@@ -79,7 +84,242 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.resize_terminal(width, height)
                 await pilot.pause()
                 self.assertEqual(len(welcome.content.plain.splitlines()), rows)
-                self.assertIn(Path.cwd().name, welcome.content.plain)
+                self.assertIn("今天想做什么？", welcome.content.plain)
+                self.assertNotIn(Path.cwd().name, welcome.content.plain)
+
+    async def test_stars_keep_the_mark_fixed_and_pause_for_typing_and_dialogs(
+        self,
+    ):
+        app = LepusApp(Conversation(None, {}))
+        app.animation_level = "full"
+        async with app.run_test(size=(100, 30)) as pilot:
+            welcome = app.query_one("#welcome")
+
+            def frame():
+                return [welcome.render_line(y).text for y in range(welcome.size.height)]
+
+            first = frame()
+            for _ in range(4):
+                app._advance_frame()
+            second = frame()
+            self.assertNotEqual(first, second)
+            self.assertEqual(len(first), len(second))
+            hide_stars = str.maketrans("·✧✦", "   ")
+            for old, new in zip(first, second, strict=True):
+                self.assertEqual(cell_len(old), cell_len(new))
+                self.assertLessEqual(cell_len(new), welcome.size.width)
+                self.assertEqual(old.translate(hide_stars), new.translate(hide_stars))
+            await pilot.press("f2")
+            phase = welcome.phase
+            pulse = app.editor.pulse
+            for _ in range(4):
+                app._advance_frame()
+            self.assertEqual(app.editor.pulse, pulse)
+            self.assertEqual(welcome.phase, phase)
+            await pilot.press("escape")
+            app.editor.load_text("第一行\n中文")
+            app.editor.move_cursor(app.editor.document.end)
+            await pilot.pause()
+            phase = welcome.phase
+            for _ in range(4):
+                app._advance_frame()
+            self.assertEqual(welcome.phase, phase)
+            await pilot.press("left")
+            self.assertEqual(app.editor.cursor_location, (1, 1))
+            self.assertTrue(app.editor.cursor_blink)
+            self.assertIn("中文", app.editor.render_line(1).text)
+        self.complete.assert_not_awaited()
+
+    async def test_rotating_caret_blinks_in_one_cell_and_never_edits_the_prompt(self):
+        app = LepusApp(Conversation(None, {}))
+        app.animation_level = "full"
+        async with app.run_test(size=(42, 15)) as pilot:
+            editor = app.editor
+            for draft in ("", "说说", "说 说", "a\t字", "前一行\n" + "中文" * 40):
+                with self.subTest(draft=draft):
+                    editor.load_text(draft)
+                    location = (0, 1) if draft == "说 说" else editor.document.end
+                    editor.move_cursor(location)
+                    await pilot.pause()
+                    x, y = editor.cursor_screen_offset - editor.content_region.offset
+                    self.assertLess(y, editor.size.height)
+                    frames = []
+                    for _ in range(8):
+                        line = editor.render_line(y)
+                        frames.append(line.crop(x, x + 1).text)
+                        if draft == "说说":
+                            self.assertEqual(line.crop(0, x).text, draft)
+                        if draft == "说 说":
+                            self.assertEqual(line.crop(x + 1).text.strip(), "说")
+                        app._advance_frame()
+                    self.assertEqual(set(frames), set("│╱─╲ "))
+                    self.assertEqual(editor.cursor_location, location)
+                    self.assertEqual(editor.text, draft)
+            self.assertGreater(editor.scroll_y, 0)
+            await pilot.press("shift+left")
+            self.assertEqual(editor.selected_text, "文")
+            app._advance_frame()
+            self.assertEqual(editor.selected_text, "文")
+        self.complete.assert_not_awaited()
+
+    async def test_reduced_motion_keeps_a_static_caret_in_empty_and_filled_editor(self):
+        app = LepusApp(Conversation(None, {}))
+        app.animation_level = "none"
+        async with app.run_test() as pilot:
+            self.assertIn("▎输入消息", app.editor.render_line(0).text)
+            await pilot.pause(0.55)
+            self.assertEqual(app.editor.pulse, 0)
+            self.assertEqual(app.query_one("#welcome").phase, 0)
+            await pilot.press("a")
+            self.assertFalse(app.editor.cursor_blink)
+            self.assertEqual(app.editor.text, "a")
+
+    async def test_footer_exposes_all_shortcuts_and_resizes_without_a_menu(self):
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test(size=(120, 30)) as pilot:
+            footer = app.query_one(Footer)
+            for width in (120, 104, 90, 72, 64, 42, 28, 120):
+                await pilot.resize_terminal(width, 18)
+                await pilot.pause()
+                with self.subTest(width=width):
+                    self.assertEqual(footer.size.height, 1 if width >= 72 else 2)
+                    self.assertEqual(
+                        [button.key for button in footer.children],
+                        [f"ctrl+{key}" for key in "jnstkprq"],
+                    )
+                    for button in footer.children:
+                        self.assertTrue(footer.region.contains_region(button.region))
+                        self.assertLessEqual(
+                            button.render().cell_len, button.size.width
+                        )
+            app.editor.load_text("草稿")
+            app.editor.move_cursor(app.editor.document.end)
+            await pilot.press("f1")
+            self.assertIs(app.focused, app.editor)
+            self.assertTrue(await pilot.click(footer.children[0]))
+            self.assertEqual(app.editor.text, "草稿\n")
+            self.assertTrue(await pilot.click(footer.children[2]))
+            self.assertIsInstance(app.screen, Sessions)
+            await pilot.press("escape")
+            self.assertIs(app.focused, app.editor)
+            self.assertEqual(app.editor.text, "草稿\n")
+        self.complete.assert_not_awaited()
+
+    async def test_session_ids_are_private_even_with_duplicate_titles(self):
+        chat = Conversation("private-first", {})
+        self.complete.side_effect = [AssistantMessage("早"), AssistantMessage("晚")]
+        await chat.send("问候", AsyncMock(), lambda event: None)
+        chat.select("private-second")
+        await chat.send("问候", AsyncMock(), lambda event: None)
+        app = LepusApp(chat)
+        async with app.run_test() as pilot:
+            self.assertEqual(app.session_label.content, "问候")
+            self.assertIsNone(app.session_label.tooltip)
+            self.assertFalse(app.query("#model"))
+            self.assertFalse(app.review_label.display)
+            self.assertEqual(app.status.content, "")
+            self.assertIsNone(app.status.tooltip)
+            await pilot.press("ctrl+s")
+            options = app.screen.query_one(OptionList)
+            self.assertEqual(options.option_count, 2)
+            for option in options.options:
+                self.assertNotIn("private-", str(option.prompt))
+                self.assertIn("问候", str(option.prompt))
+            await pilot.press("down", "enter")
+            self.assertEqual(chat.session_id, "private-first")
+            self.assertEqual(chat.history[-1], ("assistant", "早"))
+
+    def test_tui_large_surfaces_stay_neutral_in_256_colors(self):
+        for palette in THEMES.values():
+            for color in (palette.background, palette.surface):
+                with self.subTest(theme=palette.name, color=color):
+                    rgb = (
+                        Color.parse(color)
+                        .downgrade(ColorSystem.EIGHT_BIT)
+                        .get_truecolor()
+                    )
+                    self.assertEqual(rgb.red, rgb.green)
+                    self.assertEqual(rgb.green, rgb.blue)
+                    self.assertEqual(rgb.red < 128, palette.dark)
+
+    async def test_theme_preview_is_reversible_and_only_save_creates_a_preference(self):
+        app = LepusApp(Conversation(None, {}))
+        draft = "第一行\n第二行"
+        async with app.run_test(size=(42, 15)) as pilot:
+            self.assertEqual(app.theme, "mist")
+            app.editor.load_text(draft)
+            app.editor.move_cursor((1, 1))
+            await pilot.press("f2", "down")
+            self.assertIsInstance(app.screen, ThemePicker)
+            self.assertEqual(app.theme, "mint")
+            await pilot.press("escape")
+            self.assertEqual(app.theme, "mist")
+            self.assertFalse(self.home.exists())
+            self.assertIs(app.focused, app.editor)
+            self.assertEqual(app.editor.cursor_location, (1, 1))
+            self.assertTrue(await pilot.click("#theme"))
+            await pilot.press("end", "enter")
+            self.assertEqual(app.theme, "graphite")
+            self.assertEqual(app.editor.text, draft)
+            self.assertIs(app.focused, app.editor)
+            self.assertEqual((self.home / PREFERENCE).read_text().strip(), "graphite")
+        restored = LepusApp(Conversation(None, {}))
+        async with restored.run_test() as pilot:
+            await pilot.press("f2", "up")
+            self.assertEqual(restored.theme, "sand")
+            await pilot.press("escape")
+            self.assertEqual(restored.theme, "graphite")
+        self.complete.assert_not_awaited()
+
+    async def test_invalid_theme_and_failed_save_keep_the_ui_usable(self):
+        self.home.mkdir()
+        (self.home / PREFERENCE).write_bytes(b"\xff")
+        app = LepusApp(Conversation("demo", {}))
+        async with app.run_test() as pilot:
+            self.assertEqual(app.theme, "mist")
+            with patch(
+                "lepus_agent.lepus_tui.app.save_theme", side_effect=PermissionError
+            ):
+                await pilot.press("f2", "down", "enter")
+            self.assertEqual(app.theme, "mint")
+            self.assertIs(app.focused, app.editor)
+            self.assertEqual(app.session_label.content, "新会话")
+            self.assertIsNone(app.session_label.tooltip)
+        self.assertEqual((self.home / PREFERENCE).read_bytes(), b"\xff")
+
+    async def test_theme_change_preserves_chat_and_composer_adapts_to_window(self):
+        self.complete.return_value = AssistantMessage("```python\nprint(1)\n```")
+        chat = Conversation(None, {})
+        app = LepusApp(chat)
+        async with app.run_test(size=(140, 30)) as pilot:
+            self.assertEqual(app.editor.size.height, 1)
+            app.editor.load_text("请检查 [demo]\n代码")
+            await pilot.pause()
+            self.assertEqual(app.editor.size.height, 2)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertEqual(app.session_label.content, "请检查 [demo] 代码")
+            self.assertIsNone(app.session_label.tooltip)
+            self.assertEqual(app.editor.size.height, 1)
+            self.assertEqual(app.transcript.region.center[0], 70)
+            reply = app.query_one(".assistant")
+            self.assertEqual(reply.content.code_theme, "friendly")
+            await pilot.press("f2", "end", "enter")
+            self.assertIs(app.query_one(".assistant"), reply)
+            self.assertEqual(reply.content.code_theme, "monokai")
+            await pilot.resize_terminal(42, 15)
+            app.editor.load_text("换行测试" * 30)
+            await pilot.pause()
+            self.assertEqual(app.editor.size.height, 3)
+            self.assertGreater(app.transcript.size.height, 0)
+            self.assertLessEqual(app.theme_button.region.right, app.size.width)
+            self.assertGreater(app.transcript.max_scroll_y, 0)
+            self.assertEqual(app.transcript.scroll_y, app.transcript.max_scroll_y)
+            await pilot.press("pageup")
+            self.assertLess(app.transcript.scroll_y, app.transcript.max_scroll_y)
+            await pilot.press("pagedown")
+            self.assertEqual(app.transcript.scroll_y, app.transcript.max_scroll_y)
+            self.complete.assert_awaited_once()
 
     def test_scripted_cli_switches_sessions_and_resumes_history(self):
         self.complete.side_effect = [
@@ -169,6 +409,8 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(app.screen, MemoryPanel)
             self.assertIn("原话", str(app.screen.body.content))
             first = app.screen.candidate_id
+            self.assertNotIn(first, str(app.screen.body.content))
+            self.assertNotIn(chat.session_id, str(app.screen.body.content))
             await pilot.press("right")
             self.assertNotEqual(first, app.screen.candidate_id)
             await pilot.press("escape")
@@ -182,6 +424,72 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("尚无压缩摘要", str(app.screen.body.content))
             await pilot.press("escape")
             self.assertIs(app.focused, app.editor)
+
+    async def _queued_change(self):
+        chat = Conversation("change", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        with open_session(self.home, "seed") as session:
+            old = AtomicStore(session.db, Path.cwd(), "seed", now=lambda: 1).record(
+                "白鹭的主分支为 oak。"
+            )
+        prompt = "白鹭的主分支改为 elm。"
+        entry = {"content": prompt, "evidence": prompt, "kind": "fact"}
+        self.complete.side_effect = [
+            AssistantMessage("好"),
+            AssistantMessage(json.dumps({"candidates": [entry]})),
+        ]
+        await chat.send(prompt, AsyncMock(), lambda event: None)
+        return chat, old
+
+    async def test_tui_requires_action_and_confirmation_for_updates(self):
+        chat, old = await self._queued_change()
+        app = LepusApp(chat)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("ctrl+r", "y")
+            self.assertIn(old.content, str(app.screen.body.content))
+            self.assertNotIn(old.id, str(app.screen.body.content))
+            self.assertNotIn(old.id[:10], str(app.screen.caption.content))
+            self.assertIn("elm", str(app.screen.body.content))
+            self.assertEqual(len(chat.candidates()), 1)
+            await pilot.press("u")
+            self.assertEqual(len(chat.candidates()), 1)
+            await pilot.press("y")
+            self.assertFalse(chat.candidates())
+        with open_session(self.home, "verify") as session:
+            store = AtomicStore(session.db, Path.cwd(), "verify")
+            self.assertEqual(store.get(old.id).version, 2)
+            self.assertEqual(store.get(old.id, at=1).content, old.content)
+
+    async def test_interactive_and_offline_review_bind_id_and_version(self):
+        chat, old = await self._queued_change()
+        (item,) = chat.candidates()
+        with patch("sys.stdin.isatty", return_value=True):
+            with self.assertRaises(ValueError):
+                _command(chat, f"/approve {item.id}")
+            with self.assertRaises(ValueError):
+                _command(chat, f"/approve {item.id} update {old.id} 9")
+        with (
+            patch(
+                "sys.argv",
+                [
+                    "lepus-memory",
+                    "approve",
+                    item.id,
+                    "--action",
+                    "correct",
+                    "--target",
+                    old.id,
+                    "--version",
+                    "1",
+                ],
+            ),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(memory_main(), 0)
+        self.assertIn(f"{old.id} v2", out.getvalue())
+        self.assertFalse(chat.candidates())
+        with open_session(self.home, "verify") as session:
+            store = AtomicStore(session.db, Path.cwd(), "verify")
+            self.assertEqual(store.get(old.id, at=1).version, 2)
 
     def test_review_cli_shows_evidence_without_automatic_promotion(self):
         entry = {
@@ -225,9 +533,9 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.complete.side_effect = [
-            request("a"),
+            request("call-private-first"),
             AssistantMessage("denied"),
-            request("b"),
+            request("call-private-second"),
             AssistantMessage("done"),
         ]
         app = LepusApp(Conversation("approval", {}))
@@ -248,6 +556,8 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+t")
             self.assertIsInstance(app.screen, ToolDetails)
             self.assertIn("已更新 USER.md", app.screen.details)
+            self.assertNotIn("call-private-", app.screen.details)
+            self.assertIn("call-private-second", app.chat.tool_details())
             await pilot.press("escape")
             self.assertIs(app.focused, app.editor)
 
@@ -263,6 +573,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test() as pilot:
             await pilot.press("a", "enter")
             await asyncio.wait_for(started.wait(), timeout=2)
+            self.assertEqual(app.status.content, "正在思考…")
             await pilot.press("ctrl+n", "escape")
             await pilot.pause()
             self.assertEqual(app.chat.session_id, "cancel")
@@ -409,6 +720,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("L2 · 开发", str(app.screen.body.content))
             await pilot.press("5")
             self.assertIn("待核对", str(app.screen.body.content))
+            self.assertNotIn(chat.profile_items()[0].id, str(app.screen.body.content))
             await pilot.press("y")
             self.assertIn("已确认", str(app.screen.body.content))
             await pilot.press("escape")

@@ -40,3 +40,5 @@ class Tool:
     permission: Permission = Permission.ASK
     include_call_id: bool = False
     standalone: bool = False
+    # A result can be summarized without offering another tool on the last step.
+    final_answer_on_limit: bool = False

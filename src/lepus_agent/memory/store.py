@@ -4,7 +4,9 @@ import hashlib
 import json
 import math
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Callable
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import time
 from typing import Protocol, runtime_checkable
@@ -12,8 +14,17 @@ from uuid import uuid4
 
 from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.storage.transaction import new_transaction, write_transaction
+from lepus_agent.tracing import Observer, Trace, trace_for
 
 from .lifecycle import assess, validate_ratings
+from .policy import DEFAULT_POLICY, RetrievalConfig
+
+type Clock = Callable[[], float]
+
+
+def system_time() -> float:
+    return time()
+
 
 KINDS = ("fact", "event", "preference", "decision", "plan", "experience", "constraint")
 RELATIONS = {
@@ -58,13 +69,14 @@ class Memory:
     importance: float | None
     confidence: float | None
     confirmed_at: float | None
+    now: Clock = field(default=system_time, compare=False, repr=False, kw_only=True)
 
     @property
     def aliases(self) -> list[str]:
         return json.loads(self.aliases_json)
 
     def status(self, at: float | None = None) -> str:
-        at = time() if at is None else at
+        at = self.now() if at is None else at
         if self.archived:
             return "archived"
         if self.closed_by == "corrected":
@@ -105,6 +117,17 @@ def _timestamp(value: float | None) -> None:
         type(value) not in (float, int) or not math.isfinite(value)
     ):
         raise ValueError("时间必须为有效的 Unix 时间戳")
+
+
+def _checked_clock(now: Clock) -> Clock:
+    def read() -> float:
+        value = now()
+        if value is None:
+            raise ValueError("业务时钟须返回 Unix 时间戳")
+        _timestamp(value)
+        return value
+
+    return read
 
 
 def _validate(content: str, aliases: list[str]) -> tuple[str, list[str]]:
@@ -148,10 +171,28 @@ def content_digest(text: str) -> str:
 class AtomicStore:
     """Store L0 facts in the same database as the originating run."""
 
-    def __init__(self, db: sqlite3.Connection, workspace: Path, turn_id: str):
+    def __init__(
+        self,
+        db: sqlite3.Connection,
+        workspace: Path,
+        turn_id: str,
+        *,
+        now: Clock = system_time,
+        on_trace: Observer | Trace | None = None,
+    ):
+        self.now = now if now is system_time else _checked_clock(now)
+        self.trace = trace_for(on_trace, turn_id)
         self.db = db
         self.workspace = str(workspace.resolve())
         self.turn_id = turn_id
+
+    def view(self, history: bool = False, at: float | None = None) -> View:
+        return View(
+            self.workspace, history, at if history or at is not None else self.now()
+        )
+
+    def memory(self, row: tuple) -> Memory:
+        return Memory(*row, now=self.now)
 
     def get(
         self,
@@ -161,7 +202,7 @@ class AtomicStore:
         at: float | None = None,
         version: int | None = None,
     ) -> Memory:
-        where, params = View(self.workspace, history, at).predicate()
+        where, params = self.view(history, at).predicate()
         row = self.db.execute(
             f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where} AND m.id=?
                 AND (? IS NULL OR v.version=?) ORDER BY v.version DESC LIMIT 1""",
@@ -169,7 +210,7 @@ class AtomicStore:
         ).fetchone()
         if row is None:
             raise ValueError("未找到范围内的记忆或指定版本")
-        return Memory(*row)
+        return self.memory(row)
 
     def sources(self, memory: Memory) -> list[str]:
         item = self.get(memory.id, history=True, version=memory.version)
@@ -193,19 +234,21 @@ class AtomicStore:
     ) -> list[Memory]:
         if not 1 <= limit <= 100 or offset < 0:
             raise ValueError("limit 应为 1～100，offset 不能为负数")
-        where, params = View(self.workspace, history, at).predicate()
+        where, params = self.view(history, at).predicate()
         rows = self.db.execute(
             f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where}
             AND (? IS NULL OR v.occurred_at>=?) AND (? IS NULL OR v.occurred_at<?)
             ORDER BY v.recorded_at DESC, v.id DESC LIMIT ? OFFSET ?""",
             (*params, since, since, before, before, limit, offset),
         )
-        return [Memory(*row) for row in rows]
+        return [self.memory(row) for row in rows]
 
-    def review_due(self, limit: int = 20) -> list[Memory]:
+    def review_due(
+        self, limit: int = 20, *, config: RetrievalConfig = DEFAULT_POLICY.retrieval
+    ) -> list[Memory]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit 应为 1～100")
-        now = time()
+        now = self.now()
         where, params = View(self.workspace, at=now).predicate()
         rows = self.db.execute(
             f"""SELECT {COLUMNS} FROM {TABLES} WHERE {where}
@@ -214,8 +257,8 @@ class AtomicStore:
         )
         items = []
         for row in rows:
-            item = Memory(*row)
-            if assess(item, now).warning:
+            item = self.memory(row)
+            if assess(item, now, config=config).warning:
                 items.append(item)
                 if len(items) == limit:
                     break
@@ -276,7 +319,7 @@ class AtomicStore:
                 version,
                 content,
                 json.dumps(aliases, ensure_ascii=False),
-                time() if recorded_at is None else recorded_at,
+                self.now() if recorded_at is None else recorded_at,
                 occurred,
                 start,
                 end,
@@ -337,6 +380,17 @@ class AtomicStore:
             (rowid, self.turn_id, operation, fingerprint),
         )
 
+    def mutation(self, action: str, operation: str | None = None):
+        # A host transaction owns its outcome. Do not call observers inside it.
+        if not self.trace or self.db.in_transaction:
+            return nullcontext()
+        return self.trace.span(
+            "memory.write",
+            action=action,
+            operation_id=operation,
+            source_turn=self.turn_id,
+        )
+
     def record(
         self,
         content: str,
@@ -385,10 +439,10 @@ class AtomicStore:
                 else ()
             ),
         )
-        with write_transaction(self.db):
+        with self.mutation("record", operation) as info, write_transaction(self.db):
             existing = self._existing(operation, fingerprint)
             if existing:
-                return existing
+                return written(info, existing, "idempotent")
             row = self.db.execute(
                 f"""SELECT m.id,v.id,v.importance,v.confidence FROM {TABLES}
                 WHERE m.workspace=? AND m.archived=0 AND v.version=m.version AND m.kind=?
@@ -404,7 +458,7 @@ class AtomicStore:
                     valid_until,
                     valid_from,
                     valid_from,
-                    time(),
+                    self.now(),
                     domain,
                     signal,
                     declared,
@@ -427,7 +481,7 @@ class AtomicStore:
                     1,
                     content,
                     aliases,
-                    time() if valid_from is None else valid_from,
+                    self.now() if valid_from is None else valid_from,
                     valid_until,
                     occurred_at,
                     domain,
@@ -442,7 +496,21 @@ class AtomicStore:
                     raise ValueError("关联记忆必须在同一范围内")
                 self._edge(rowid, other.rowid, relation)
             self._source(rowid, operation, fingerprint)
-            return self.get(memory_id, history=True)
+            return written(
+                info, self.get(memory_id, history=True), "merged" if row else "created"
+            )
+
+    def merge_source(self, memory_id: str, version: int, *, operation: str) -> Memory:
+        """Attach another reviewed source without replacing the version's metadata."""
+        fingerprint = _fingerprint("merge", self.workspace, memory_id, version)
+        with self.mutation("merge", operation) as info, write_transaction(self.db):
+            if existing := self._existing(operation, fingerprint):
+                return written(info, existing, "idempotent")
+            item = self._editable(memory_id, version)
+            if item.status() != "active" or item.declared:
+                raise ValueError("只能合并当前有效的项目事实")
+            self._source(item.rowid, operation, fingerprint)
+            return written(info, item, "merged")
 
     def revise(
         self,
@@ -480,10 +548,11 @@ class AtomicStore:
                 else ()
             ),
         )
-        with write_transaction(self.db):
+        action = "correct" if correction else "revise"
+        with self.mutation(action, operation) as info, write_transaction(self.db):
             existing = self._existing(operation, fingerprint)
             if existing:
-                return existing
+                return written(info, existing, "idempotent")
             old = self._editable(memory_id, version, allow_global=allow_global)
             domain, signal = classify(old.domain if domain is None else domain, signal)
             if old.declared != declared or (
@@ -495,7 +564,7 @@ class AtomicStore:
             content, aliases = _validate(
                 content, old.aliases if aliases is None else aliases
             )
-            start = time()
+            start = self.now()
             if correction:
                 start = old.valid_from
                 if valid_until is None:
@@ -530,7 +599,11 @@ class AtomicStore:
                 confidence=confidence,
             )
             self._source(rowid, operation, fingerprint)
-            return self.get(memory_id, history=True)
+            return written(
+                info,
+                self.get(memory_id, history=True),
+                "corrected" if correction else "revised",
+            )
 
     def rate(
         self,
@@ -548,9 +621,9 @@ class AtomicStore:
             importance is None and confidence is None and not confirm
         ):
             raise ValueError("请提供重要性、可信度或 --confirm")
-        with write_transaction(self.db):
+        with self.mutation("rate") as info, write_transaction(self.db):
             item = self._editable(memory_id, version, allow_global=allow_global)
-            now = time()
+            now = self.now()
             if item.status(now) != "active":
                 raise ValueError("仅能给当前有效版本评分或确认")
             self.db.execute(
@@ -558,7 +631,7 @@ class AtomicStore:
                 confidence=coalesce(?,confidence), confirmed_at=coalesce(?,confirmed_at) WHERE id=?""",
                 (importance, confidence, now if confirm else None, item.rowid),
             )
-            return self.get(memory_id, history=True)
+            return written(info, self.get(memory_id, history=True), "rated")
 
     def archive(
         self,
@@ -568,18 +641,20 @@ class AtomicStore:
         restore: bool = False,
         allow_global: bool = False,
     ) -> None:
-        with new_transaction(self.db, write=True):
-            self._editable(memory_id, version, allow_global=allow_global)
+        action = "restore" if restore else "archive"
+        with self.mutation(action) as info, new_transaction(self.db, write=True):
+            item = self._editable(memory_id, version, allow_global=allow_global)
             self.db.execute(
                 "UPDATE memories SET archived=? WHERE id=?",
                 (int(not restore), memory_id),
             )
+            written(info, item, "restored" if restore else "archived")
 
     def forget(
         self, memory_id: str, version: int, *, allow_global: bool = False
     ) -> None:
         """Erase structured copies only. The user's transcript remains a separate record."""
-        with new_transaction(self.db, write=True):
+        with self.mutation("forget") as info, new_transaction(self.db, write=True):
             item = self._editable(memory_id, version, allow_global=allow_global)
             # Old exports may refer to a different version or a remapped ID.
             digests = {_fingerprint("id", memory_id)}
@@ -601,8 +676,27 @@ class AtomicStore:
                 (memory_id,),
             )
             self.db.execute("DELETE FROM memories WHERE id=?", (memory_id,))
+            written(info, item, "forgotten")
         if isinstance(self.db, ForgetObserver):
             self.db.finish_forget()
+
+
+def written(info: dict | None, item: Memory, outcome: str) -> Memory:
+    """Only version metadata leaves the write path. The enclosing span reports rollback."""
+    if info is not None:
+        info.update(
+            outcome=outcome,
+            id=item.id,
+            version=item.version,
+            memory_kind=item.kind,
+            scope="project" if item.workspace else "global",
+            recorded_at=item.recorded_at,
+            occurred_at=item.occurred_at,
+            valid_from=item.valid_from,
+            valid_until=item.valid_until,
+            confirmed_at=item.confirmed_at,
+        )
+    return item
 
 
 def _fingerprint(*parts: object) -> str:

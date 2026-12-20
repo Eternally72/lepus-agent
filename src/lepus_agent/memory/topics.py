@@ -2,12 +2,14 @@
 
 import hashlib
 from dataclasses import dataclass
+from typing import ClassVar
 
 from lepus_agent.shared.lexical import normalize
 from lepus_agent.storage.transaction import new_transaction
 
 from .lifecycle import assess
-from .store import COLUMNS, TABLES, AtomicStore, Memory, View
+from .policy import DEFAULT_POLICY, RetrievalConfig
+from .store import COLUMNS, TABLES, AtomicStore, Memory
 
 _LABELS = {
     "decision": "决策",
@@ -22,6 +24,7 @@ _LABELS = {
 
 @dataclass(frozen=True)
 class Topic:
+    level: ClassVar[str] = "L1"
     label: str
     workspace: str
     count: int
@@ -35,12 +38,13 @@ class Topic:
         ).hexdigest()[:12]
 
     def describe(
-        self, *, exclude: tuple[str, ...] = (), limit: int = 8, lifecycle: bool = True
-    ) -> str:
-        return self._describe("L1", exclude, limit, lifecycle)
-
-    def _describe(
-        self, level: str, exclude: tuple[str, ...], limit: int, lifecycle: bool
+        self,
+        *,
+        exclude: tuple[str, ...] = (),
+        limit: int = 8,
+        lifecycle: bool = True,
+        config: RetrievalConfig = DEFAULT_POLICY.retrieval,
+        show_ids: bool = True,
     ) -> str:
         groups: dict[str, list[str]] = {}
         members = [m for m in self.members if m.id not in exclude][:limit]
@@ -50,19 +54,19 @@ class Topic:
             text = " ".join(item.content.split())
             if len(text) > 110:
                 text = text[:109] + "…"
-            if level == "L2" and item.aliases:
+            if self.level == "L2" and item.aliases:
                 text = f"「{' / '.join(item.aliases[:2])}」{text}"
-            warning = assess(item).warning if lifecycle else ""
-            groups.setdefault(item.kind, []).append(
-                f"{text} [{item.id} v{item.version}{warning}]"
-            )
+            warning = assess(item, config=config).warning if lifecycle else ""
+            suffix = f" [{item.id} v{item.version}{warning}]" if show_ids else warning
+            groups.setdefault(item.kind, []).append(text + suffix)
         scope = "项目" if self.workspace else "全局"
         amount = (
             f"{len(members)} 条摘录"
-            if level == "L2"
+            if self.level == "L2"
             else f"{len(members)}/{self.count} 条"
         )
-        lines = [f"{level} · {self.label} · {scope} · {amount} · {self.revision}"]
+        revision = f" · {self.revision}" if show_ids else ""
+        lines = [f"{self.level} · {self.label} · {scope} · {amount}{revision}"]
         for kind, label in _LABELS.items():
             if kind in groups:
                 lines.append(f"{label} · " + " / ".join(groups[kind]))
@@ -76,7 +80,7 @@ def topics(
     if label is not None:
         label = normalize(label)
     db = store.db
-    where, params = View(store.workspace).predicate()
+    where, params = store.view().predicate()
     tables = f"{TABLES} JOIN memory_aliases a ON a.version_id=v.id"
     result = []
     with new_transaction(db, write=False):
@@ -98,13 +102,22 @@ def topics(
                 (*params, name, scope),
             )
             result.append(
-                Topic(name, scope, count, tuple(Memory(*row) for row in rows))
+                Topic(name, scope, count, tuple(store.memory(row) for row in rows))
             )
     return result
 
 
-def describe_topics(items: list[Topic], *, lifecycle: bool = True) -> str:
+def describe_topics(
+    items: list[Topic],
+    *,
+    lifecycle: bool = True,
+    config: RetrievalConfig = DEFAULT_POLICY.retrieval,
+    show_ids: bool = True,
+) -> str:
     return (
-        "\n\n".join(item.describe(lifecycle=lifecycle) for item in items)
+        "\n\n".join(
+            item.describe(lifecycle=lifecycle, config=config, show_ids=show_ids)
+            for item in items
+        )
         or "暂无匹配主题。至少需要两条内容不同、共享主题标签的有效记忆。"
     )

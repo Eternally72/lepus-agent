@@ -31,13 +31,13 @@ class Sessions(ModalScreen[str | None]):
             for session in self.sessions:
                 mark = "●" if session.session_id == self.active else " "
                 labels.append(
-                    f"{mark} {session.title}\n  {session.turns} 轮 · {session.session_id}"
+                    f"{mark} {session.title or '未命名会话'}  ·  {session.turns} 轮"
                 )
             if labels:
                 yield OptionList(*labels, markup=False)
             else:
                 yield Static("完成一次对话后，会话将显示在这里。", classes="empty")
-            yield Static("↑ ↓ 选择    Enter 继续    Esc 返回", classes="hint")
+            yield Static("最近使用优先    Enter 继续    Esc 返回", classes="hint")
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(self.sessions[event.option_index].session_id)
@@ -112,7 +112,11 @@ class ProposalPanel(ModalScreen[None]):
     def _reload(self) -> None:
         try:
             with open_registry(self.chat.home) as registry:
-                self.items = accepted(registry) if self.approved else pending(registry)
+                self.items = (
+                    accepted(registry)
+                    if self.approved
+                    else pending(registry, show_ids=False)
+                )
         except TURN_ERRORS as exc:
             self.items = []
             self.heading.update("技能提案 · 无法读取")
@@ -137,7 +141,7 @@ class ProposalPanel(ModalScreen[None]):
         if total:
             item = self.items[self.index]
             if isinstance(item, Proposal):
-                self.details.update(describe_proposal(item))
+                self.details.update(describe_proposal(item, show_ids=False))
                 actions = "G 合并该技能的提案" if item.ref else "G 生成草稿候选"
             else:
                 self.details.update(item.details)
@@ -175,10 +179,10 @@ class ProposalPanel(ModalScreen[None]):
             if not approved:
                 return
             try:
-                result = await self.chat.learn(
+                await self.chat.learn(
                     parse_learn(f"/learn review {decision} {item.code}")
                 )
-                self.notify(result, markup=False)
+                self.notify(f"已{verb}提案，未生成草稿或发布版本")
             except TURN_ERRORS as exc:
                 self.notify(str(exc), severity="error", markup=False)
             self._reload()
@@ -444,6 +448,9 @@ class MemoryPanel(ModalScreen[None]):
         ("6", "page(6)", "复核"),
         ("left", "move(-1)", "上条"),
         ("right", "move(1)", "下条"),
+        ("u", "choose('update')", "更新"),
+        ("c", "choose('correct')", "纠错"),
+        ("t", "next_target", "切换目标"),
         ("y", "decide(True)", "批准"),
         ("n", "decide(False)", "拒绝"),
         ("escape", "dismiss", "返回"),
@@ -455,6 +462,9 @@ class MemoryPanel(ModalScreen[None]):
         self.page = 1
         self.index = 0
         self.candidate_id: str | None = None
+        self.targets: tuple[tuple[str, int], ...] = ()
+        self.target_index = 0
+        self.choice: str | None = None
         self.body = Static(markup=False)
         self.caption = Static(markup=False, classes="title")
         self.actions = Horizontal(id="decisions")
@@ -478,6 +488,10 @@ class MemoryPanel(ModalScreen[None]):
             self.index = 0
         self.page = page
         self.candidate_id = None
+        self.targets = ()
+        self.target_index = 0
+        self.choice = None
+        self.query_one("#allow", Button).label = "批准 (Y)"
         self.caption.update(
             (
                 "待审核候选",
@@ -496,21 +510,25 @@ class MemoryPanel(ModalScreen[None]):
                     self.index %= len(queue)
                     item = queue[self.index]
                     self.candidate_id = item.id
+                    if item.stale or item.requires_choice:
+                        self.query_one("#allow", Button).disabled = True
+                        if not item.stale:
+                            self.targets = item.decision.versions
                     self.caption.update(f"待审核候选   {self.index + 1} / {len(queue)}")
-                    text = (
-                        f"{item.details()}\n"
-                        f"{item.kind} · 会话 {item.session_id}\n{item.id}"
-                    )
+                    text = item.details(show_ids=False)
+                    if self.targets:
+                        text = "U 更新 · C 纠错 · T 切换目标 · Y 确认\n" + text
+                        self._show_target()
                 else:
                     text = "暂无待审核候选"
             elif page == 2:
-                text = self.chat.topic_details()
+                text = self.chat.topic_details(show_ids=False)
             elif page == 3:
                 text = self.chat.summary()
             elif page == 4:
-                text = self.chat.domain_details()
+                text = self.chat.domain_details(show_ids=False)
             elif page == 6:
-                text = self.chat.stale_details()
+                text = self.chat.stale_details(show_ids=False)
             else:
                 items = self.chat.profile_items()
                 if items:
@@ -519,7 +537,7 @@ class MemoryPanel(ModalScreen[None]):
                     self.caption.update(
                         f"L3 用户画像   {self.index + 1} / {len(items)}"
                     )
-                    text = profile.describe()
+                    text = profile.describe(show_ids=False)
                     if profile.status in ("inferred", "confirmed"):
                         self.candidate_id = profile.id
                         self.query_one("#allow", Button).disabled = (
@@ -543,16 +561,48 @@ class MemoryPanel(ModalScreen[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.action_decide(event.button.id == "allow")
 
+    def _show_target(self) -> None:
+        self.caption.update(
+            f"选择旧记忆   {self.target_index + 1} / {len(self.targets)}"
+        )
+        button = self.query_one("#allow", Button)
+        button.disabled = self.choice is None
+        button.label = {"update": "确认更新 (Y)", "correct": "确认纠错 (Y)"}.get(
+            self.choice, "选择操作"
+        )
+
+    def action_next_target(self) -> None:
+        if self.targets:
+            self.target_index = (self.target_index + 1) % len(self.targets)
+            self.choice = None
+            self._show_target()
+
+    def action_choose(self, action: str) -> None:
+        if self.targets:
+            self.choice = action
+            self._show_target()
+
     def action_decide(self, approve: bool) -> None:
         if self.candidate_id is None or (
             approve and self.query_one("#allow", Button).disabled
         ):
             return
         try:
-            review = self.chat.profile_review if self.page == 5 else self.chat.review
-            message = review(self.candidate_id, approve=approve)
+            if self.page == 5:
+                message = self.chat.profile_review(self.candidate_id, approve=approve)
+            elif approve and self.choice:
+                key, version = self.targets[self.target_index]
+                message = self.chat.review(
+                    self.candidate_id,
+                    approve=True,
+                    action=self.choice,
+                    target_memory_id=key,
+                    target_version=version,
+                )
+            else:
+                message = self.chat.review(self.candidate_id, approve=approve)
         except TURN_ERRORS as exc:
             self.notify(str(exc), severity="warning")
         else:
-            self.notify(message)
+            self.notify("已保存记忆" if self.page == 1 and approve else message)
         self.action_page(self.page)

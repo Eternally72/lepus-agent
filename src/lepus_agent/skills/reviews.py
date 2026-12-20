@@ -17,9 +17,11 @@ class PendingReview:
     details: str
 
 
-def pending(registry: SkillRegistry) -> list[PendingReview]:
+def pending(registry: SkillRegistry, *, show_ids: bool = True) -> list[PendingReview]:
     return [
-        PendingReview(item.snapshot(registry)[:20], describe_proposal(item))
+        PendingReview(
+            item.snapshot(registry)[:20], describe_proposal(item, show_ids=show_ids)
+        )
         for item in proposals(registry, pending_only=True)
     ]
 

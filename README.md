@@ -29,7 +29,7 @@ cd lepus-agent
 uv sync --locked
 ```
 
-运行 **`./start_cli.sh`** 进入行式对话，或运行 **`./start_tui.sh`** 打开全屏界面。未配置模型时也能浏览本地会话和管理技能。
+运行 **`./start_cli.sh`** 进入行式对话，或运行 **`./start_tui.sh`** 打开全屏界面。常用快捷键显示在底栏，按 `F2` 可[预览和切换主题](docs/usage.md#tui)。未配置模型时也能浏览本地会话和管理技能。
 
 首次提问前，在项目根目录创建 `.env`，参照 [`.env.example`](.env.example) 填入同一服务的三个值。下面的项目阅读示例需要模型支持工具调用。
 
@@ -73,6 +73,8 @@ uv run lepus "用一句话介绍天兔座。"
 ## 参与开发
 
 从 [Agent Loop](src/lepus_agent/core/loop.py) 看一次问答如何调用模型和工具。模块分工见[开发指南](docs/development.md)，设计细节见[记忆架构](docs/memory-architecture.md)、[技能方案](docs/skills-plan.md)和[存储与事务](docs/storage-refactor.md)。
+
+外部项目可以通过 [Python API](docs/python-api.md) 在独立目录中运行 Agent 和记忆检索。使用[结构化观测](docs/observability.md)可以检查每一步实际注入的证据、裁剪原因、模型用量和耗时。
 
 在仓库根目录运行离线测试，无需真实 API Key。
 

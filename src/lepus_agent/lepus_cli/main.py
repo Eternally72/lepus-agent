@@ -41,7 +41,7 @@ HELP = """ /new [名称]      开始新会话
  /confirm-profile ID  确认推断画像
  /reject-profile ID   拒绝或撤销推断画像
  /review         查看待审记忆及证据
- /approve ID     批准候选
+ /approve ID     批准候选。改写请追加 update|correct 目标ID 版本
  /reject ID      拒绝候选
  /tools          查看工具调用和结果
  /learn          创建技能草稿、编辑规则和审核补丁
@@ -213,7 +213,28 @@ def _command(chat: Conversation, line: str) -> None:
     elif command in ("/approve", "/reject"):
         if not name or not sys.stdin.isatty():
             raise ValueError("请在交互终端给出候选 ID，或使用 lepus-memory 命令审核")
-        print(chat.review(name, approve=command == "/approve"))
+        parts = name.split()
+        if len(parts) == 1:
+            print(chat.review(parts[0], approve=command == "/approve"))
+        elif (
+            command == "/approve"
+            and len(parts) == 4
+            and parts[1] in ("update", "correct")
+            and parts[3].isdecimal()
+        ):
+            print(
+                chat.review(
+                    parts[0],
+                    approve=True,
+                    action=parts[1],
+                    target_memory_id=parts[2],
+                    target_version=int(parts[3]),
+                )
+            )
+        else:
+            raise ValueError(
+                "使用 /approve 候选ID [update|correct 目标ID 版本] 或 /reject 候选ID"
+            )
     elif command == "/help":
         print(HELP)
     else:

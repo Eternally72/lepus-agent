@@ -62,11 +62,7 @@ class Proposal:
         # for both the pending and the accepted view of the same evidence.
         fields = asdict(self)
         fields["decision"] = ""
-        if (
-            target
-            and target.origin == "learned"
-            and schema_version(registry.db) >= 22
-        ):
+        if target and target.origin == "learned" and schema_version(registry.db) >= 22:
             change = registry.db.execute(
                 "SELECT max(id) FROM skill_maintenance WHERE skill_id=?", (target.id,)
             ).fetchone()[0]
@@ -321,7 +317,7 @@ def proposals(
     return items
 
 
-def _summary(proposal: Proposal) -> str:
+def _summary(proposal: Proposal, *, show_ids: bool = True) -> str:
     group = proposal.procedure
     target = proposal.ref
     if proposal.version:
@@ -335,8 +331,9 @@ def _summary(proposal: Proposal) -> str:
         ) + action
     if not proposal.ready and proposal.action != "hold":
         action = "待积累 · " + action
+    prefix = f"{group.key} · " if show_ids else ""
     return (
-        f"{group.key} · {action} {target}".rstrip()
+        f"{prefix}{action} {target}".rstrip()
         + f"\n  {len(group.evidence)} 个任务 · {group.sessions} 个会话 · {proposal.reason}"
     )
 
@@ -346,7 +343,7 @@ def proposal_list(registry: SkillRegistry, *, include_waiting: bool) -> str:
     return "\n".join(_summary(item) for item in items) or "当前项目暂无符合条件的提案"
 
 
-def show_proposal(registry: SkillRegistry, key: str) -> str:
+def show_proposal(registry: SkillRegistry, key: str, *, show_ids: bool = True) -> str:
     matches = [
         item
         for item in proposals(registry, include_waiting=True)
@@ -356,21 +353,23 @@ def show_proposal(registry: SkillRegistry, key: str) -> str:
         raise ValueError(
             "当前项目未找到唯一有效的提案，请重新查看 /learn proposals all"
         )
-    return describe_proposal(matches[0])
+    return describe_proposal(matches[0], show_ids=show_ids)
 
 
-def describe_proposal(item: Proposal) -> str:
+def describe_proposal(item: Proposal, *, show_ids: bool = True) -> str:
     group = item.procedure
-    lines = [_summary(item), "流程摘要（已规范化）", "  →  ".join(group.steps)]
+    lines = [
+        _summary(item, show_ids=show_ids),
+        "流程摘要（已规范化）",
+        "  →  ".join(group.steps),
+    ]
     if item.rule:
         verb = "在其后新增" if item.action == "insert" else "建议改为"
-        lines.extend(
-            [
-                f"规则 {item.rule.id} · 修订 {item.rule.revision}",
-                f"{verb}  {item.change}",
-            ]
-        )
+        if show_ids:
+            lines.append(f"规则 {item.rule.id} · 修订 {item.rule.revision}")
+        lines.append(f"{verb}  {item.change}")
     lines.append("来源依据")
+    sources: dict[str, int] = {}
     for evidence in group.evidence:
         labels = ["纠正" if evidence.correction else "陈述"]
         if evidence.passed:
@@ -379,10 +378,14 @@ def describe_proposal(item: Proposal) -> str:
             labels.append("存在反例")
         if evidence.mark:
             labels.append("人工核验" if evidence.mark == "verified" else "低频高价值")
-        session = evidence.session_id.replace("\n", r"\n")
-        lines.append(
-            f"  {session} · 第 {evidence.number} 轮 · 任务 {evidence.task_id[:10]} · "
-            + " · ".join(labels)
-        )
+        if show_ids:
+            session = evidence.session_id.replace("\n", r"\n")
+            source = (
+                f"{session} · 第 {evidence.number} 轮 · 任务 {evidence.task_id[:10]}"
+            )
+        else:
+            number = sources.setdefault(evidence.session_id, len(sources) + 1)
+            source = f"来源 {number} · 第 {evidence.number} 轮"
+        lines.append(f"  {source} · " + " · ".join(labels))
     lines.append("仅供核对，未创建草稿、补丁或授权。")
     return plain("\n".join(lines))

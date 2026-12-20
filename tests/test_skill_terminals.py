@@ -352,6 +352,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             self.assertIn("记录行号", app.screen.text)
             self.assertIn("来源依据", app.screen.text)
+            self.assertNotIn(chat.session_id, app.screen.text)
         self.assertEqual(len(chat.history), 2)
         self.connect.assert_not_called()
 
@@ -395,6 +396,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         app = LepusApp(chat)
         async with app.run_test(size=(62, 19)) as pilot:
             self.assertIn("待审 0", str(app.review_label.content))
+            self.assertFalse(app.review_label.display)
             for prompt in (
                 "以后先核对文件名，再记录行号",
                 "以后先按标签分组，再核对数量",
@@ -407,12 +409,28 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("enter", "escape")
                 await pilot.pause()
             self.assertIn("待审 2", str(app.review_label.content))
+            self.assertTrue(app.review_label.display)
+            await pilot.resize_terminal(28, 12)
+            await pilot.pause()
+            self.assertFalse(app.session_label.display)
+            self.assertLessEqual(app.theme_button.region.right, app.size.width)
+            await pilot.resize_terminal(62, 19)
+            await pilot.pause()
+            self.assertTrue(app.session_label.display)
+            app.editor.load_text("/learn inbox")
+            await pilot.press("enter")
+            self.assertIn("技能提案  2 项", app.screen.text)
+            self.assertNotIn(chat.session_id, app.screen.text)
+            await pilot.press("escape")
+            await pilot.pause()
             app.editor.load_text("保留未发送的问题")
             await pilot.press("ctrl+p")
             self.assertIsInstance(app.screen, ProposalPanel)
             panel = app.screen
             self.assertIn("按标签分组", str(panel.details.content))
             self.assertIn("1 个任务", str(panel.details.content))
+            self.assertNotIn(chat.session_id, str(panel.details.content))
+            self.assertNotIn(panel.items[0].code, str(panel.details.content))
             await pilot.press("right")
             self.assertIn("核对文件名", str(panel.details.content))
             await pilot.press("r", "n")
@@ -779,6 +797,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(app.screen, SkillDetails)
             self.assertIn("用户报告验证通过", app.screen.text)
             self.assertIn("v1", app.screen.text)
+            self.assertNotIn(chat.session_id, app.screen.text)
             self.assertNotIn("行号", app.screen.text)
             await pilot.press("escape")
             await pilot.pause()

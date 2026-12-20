@@ -1,13 +1,46 @@
 import unittest
 from unittest.mock import AsyncMock, Mock
 
-from lepus_agent.core.context import ContextBudget
+from lepus_agent.core.context import ContextBudget, TurnContext
 from lepus_agent.core.loop import run
 from lepus_agent.provider.base import AssistantMessage, TextMessage
 from lepus_agent.tools import ToolCall, ToolDefinition, ToolResult
 
 
 class ContextTests(unittest.IsolatedAsyncioTestCase):
+    def test_cache_history_keeps_the_prefix_and_rechecks_each_reference(self):
+        system = TextMessage("system", "identity")
+        history = [TextMessage("user", "earlier"), AssistantMessage("done")]
+        current = [TextMessage("user", "next")]
+        refs = ["old"]
+        context = TurnContext(
+            system, history, [], ContextBudget(), lambda: refs, cache_history=True
+        )
+        details = {}
+        messages = context.prepare(current, details=details)
+        self.assertEqual(messages[:3], [system, *history])
+        self.assertEqual(messages[-2].role, "system")
+        self.assertIn("old", messages[-2].content)
+        self.assertEqual(messages[-1:], current)
+        self.assertEqual(
+            details["estimated_bytes"]["memory"],
+            16 + len(messages[-2].content.encode()),
+        )
+        refs.clear()
+        self.assertEqual(context.prepare(current), [system, *history, *current])
+        tight = TurnContext(
+            system,
+            history,
+            [],
+            ContextBudget(143, 16),
+            lambda: ["raw"],
+            cache_history=True,
+        )
+        sent = tight.prepare(current)
+        self.assertEqual(
+            sent, [TextMessage("system", "identity\n\nraw"), *history, *current]
+        )
+
     def test_drops_old_turn_with_all_of_its_tool_messages(self):
         system = TextMessage("system", "system")
         recent = [TextMessage("user", "recent"), AssistantMessage("ok")]

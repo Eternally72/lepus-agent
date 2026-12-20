@@ -6,16 +6,14 @@ from itertools import groupby
 from lepus_agent.shared.lexical import normalize
 
 from .evidence import independent
-from .store import COLUMNS, TABLES, AtomicStore, Memory, View
+from .policy import DEFAULT_POLICY, RetrievalConfig
+from .store import COLUMNS, TABLES, AtomicStore
 from .topics import Topic
 
 
 @dataclass(frozen=True)
 class Domain(Topic):
-    def describe(
-        self, *, exclude: tuple[str, ...] = (), limit: int = 8, lifecycle: bool = True
-    ) -> str:
-        return self._describe("L2", exclude, limit, lifecycle)
+    level = "L2"
 
 
 def domains(
@@ -26,7 +24,7 @@ def domains(
     limit: int = 20,
 ) -> list[Domain]:
     """Read original L0 versions directly so overlapping L1 labels do not add votes."""
-    where, params = View(store.workspace).predicate()
+    where, params = store.view().predicate()
     label = normalize(label) if label is not None else None
     rows = store.db.execute(
         f"""SELECT {COLUMNS}, s.turn_id FROM {TABLES}
@@ -37,7 +35,7 @@ def domains(
         (*params, label, label, query, query),
     )
     result = []
-    records = ((Memory(*row[:-1]), row[-1]) for row in rows)
+    records = ((store.memory(row[:-1]), row[-1]) for row in rows)
     for (scope, name), group in groupby(
         records, lambda r: (r[0].workspace, r[0].domain)
     ):
@@ -49,8 +47,17 @@ def domains(
     return result
 
 
-def describe_domains(items: list[Domain], *, lifecycle: bool = True) -> str:
+def describe_domains(
+    items: list[Domain],
+    *,
+    lifecycle: bool = True,
+    config: RetrievalConfig = DEFAULT_POLICY.retrieval,
+    show_ids: bool = True,
+) -> str:
     return (
-        "\n\n".join(item.describe(lifecycle=lifecycle) for item in items)
+        "\n\n".join(
+            item.describe(lifecycle=lifecycle, config=config, show_ids=show_ids)
+            for item in items
+        )
         or "暂无匹配领域。需要至少两条来自不同轮次、内容不同的同领域记忆。"
     )

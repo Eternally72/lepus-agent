@@ -61,6 +61,19 @@ class MemoryCliTests(unittest.TestCase):
         self.assertIn("K", self.command("evaluate", "--k", "21", expected=1))
         self.assertFalse(Path(os.environ["LEPUS_HOME"]).exists())
 
+    def test_search_settings_and_explicit_limit(self):
+        items = [
+            self.command("add", name, "--id-only") for name in ("图纸甲", "图纸乙")
+        ]
+        os.environ["LEPUS_MEMORY_RECALL_LIMIT"] = "1"
+        result = self.command("search", "图纸")
+        self.assertEqual(sum(key in result for key in items), 1)
+        result = self.command("search", "图纸", "--limit", "2")
+        self.assertTrue(all(key in result for key in items))
+        os.environ["LEPUS_MEMORY_CANDIDATE_LIMIT"] = "1"
+        result = self.command("search", "图纸", "--limit", "2")
+        self.assertEqual(sum(key in result for key in items), 1)
+
     def test_alias_graph_modes_time_and_disabled_writes(self):
         event = self.command(
             "add", "CI 出错", "--kind", "event", "--occurred", "2025-03-13", "--id-only"
@@ -68,6 +81,13 @@ class MemoryCliTests(unittest.TestCase):
         self.command("add", "编译调整", "--related", event, "--relation", "caused_by")
         self.assertNotIn(event, self.command("search", "编译", "--no-graph"))
         self.assertIn(event, self.command("search", "编译", "--graph"))
+        self.assertIn(
+            event, self.command("search", "编译为何调整", "--graph-mode", "auto")
+        )
+        os.environ["LEPUS_MEMORY_GRAPH_MODE"] = "auto"
+        self.assertNotIn(event, self.command("search", "编译调整"))
+        self.assertNotIn(event, self.command("search", "编译为何调整", "--no-graph"))
+        self.assertIn(event, self.command("search", "编译调整", "--graph"))
         self.assertNotIn(event, self.command("list", "--before", "2025-03-13"))
         self.assertIn(event, self.command("list", "--since", "2025-03-13"))
         os.environ["LEPUS_MEMORY_WRITE"] = "off"

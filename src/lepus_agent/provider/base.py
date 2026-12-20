@@ -1,8 +1,13 @@
 from collections.abc import Sequence
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from typing import Literal, Protocol
 
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
+
+# Task-local so adapters can honor this optional hint through provider
+# decorators without changing the complete() protocol of existing integrations.
+economy_request = ContextVar("lepus_economy_request", default=False)
 
 
 @dataclass(frozen=True)
@@ -15,6 +20,8 @@ class TextMessage:
 class TokenUsage:
     input_tokens: int
     output_tokens: int
+    cached_tokens: int | None = None
+    total_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -40,7 +47,11 @@ class ProviderError(Exception):
     """A model request failed or returned an unusable response."""
 
 
-class ProviderTimeout(ProviderError):
+class TransientProviderError(ProviderError):
+    """A temporary transport or service failure eligible for bounded retries."""
+
+
+class ProviderTimeout(TransientProviderError):
     """The provider timed out before a response was available."""
 
 
