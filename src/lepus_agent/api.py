@@ -2,6 +2,12 @@
 
 from .application.migrations import open_state
 from .application.runtime import open_local_memory, open_registry, open_session
+from .application.schedule_history import (
+    ScheduleRun,
+    list_schedule_runs,
+    schedule_result,
+)
+from .application.scheduling import run_due_schedules
 from .application.task_lifecycle import discard_task
 from .config import Settings
 from .core.agent import resume_task, run_agent
@@ -46,6 +52,14 @@ from .provider.base import (
     TransientProviderError,
 )
 from .provider.openai import OpenAIProvider, openai_provider
+from .schedules.store import (
+    Schedule,
+    cancel_schedule,
+    create_schedule,
+    list_schedules,
+    pause_schedule,
+    resume_schedule,
+)
 from .shared.references import MemoryReference
 from .skills.policy import SkillPolicy
 from .tasks.controls import resolve_task
@@ -93,6 +107,8 @@ __all__ = [
     "SandboxResult",
     "SandboxStatus",
     "SandboxUnavailable",
+    "Schedule",
+    "ScheduleRun",
     "Settings",
     "Signals",
     "SkillPolicy",
@@ -117,17 +133,22 @@ __all__ = [
     "TurnResult",
     "UsageSummary",
     "assess",
+    "cancel_schedule",
+    "create_schedule",
     "decide",
     "declare",
     "discard_task",
     "domains",
     "list_runs",
+    "list_schedule_runs",
+    "list_schedules",
     "list_tasks",
     "open_local_memory",
     "open_registry",
     "open_session",
     "open_state",
     "openai_provider",
+    "pause_schedule",
     "pending",
     "profiles",
     "read_run",
@@ -135,13 +156,16 @@ __all__ = [
     "recall",
     "request_pause",
     "resolve_task",
+    "resume_schedule",
     "resume_task",
     "review_profile",
     "review_sandbox",
     "run_agent",
+    "run_due_schedules",
     "run_sandbox",
     "run_turn",
     "sandbox_status",
+    "schedule_result",
     "token_balance",
     "tool_grants",
     "topics",

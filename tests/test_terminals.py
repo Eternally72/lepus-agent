@@ -725,6 +725,201 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.complete.await_count, 4)
         self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
 
+    def test_schedule_management_is_local_without_credentials_and_hides_prompts(self):
+        del os.environ["LEPUS_API_KEY"]
+
+        def cli(line, code=0):
+            with (
+                patch("sys.argv", ["lepus", line]),
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(), code)
+            return stdout.getvalue()
+
+        self.assertIn("/schedule every", cli("/schedule"))
+        self.assertIn("暂无", cli("/schedule list"))
+        self.assertFalse(self.home.exists())
+        self.assertIn("计划 #1", cli("/schedule at 2030-03-01T08:30+08:00 私密内容"))
+        self.assertIn("计划 #2", cli("/schedule every 1h --at 2030-03-01T08:30Z 巡检"))
+        self.assertIn("计划 #3", cli("/schedule in 30m 稍后总结"))
+        self.assertNotIn("私密", cli("/schedule list"))
+        self.assertIn("私密内容", cli("/schedule show #1"))
+        self.assertIn("已暂停", cli("/schedule pause 2"))
+        self.assertIn("已启用", cli("/schedule resume 2"))
+        self.assertIn("已取消", cli("/schedule cancel 1"))
+        self.assertNotIn("私密", cli("/schedule show 1"))
+        for line in (
+            "at 2030-03-01T08:30 缺失时区",
+            "in -1m x",
+            "every 0h x",
+            "every 2s x",
+            "at invalid x",
+            "unknown",
+        ):
+            cli("/schedule " + line, 1)
+        self.complete.assert_not_awaited()
+
+    def test_schedule_run_uses_terminal_permissions_model_limits_and_fresh_history(
+        self,
+    ):
+        def cli(line, *flags):
+            with (
+                patch("sys.argv", ["lepus", *flags, line]),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(main(), 0, err.getvalue())
+            return out.getvalue()
+
+        cli("/schedule at 2000-01-01T00:00Z 私密问题")
+        self.complete.assert_not_awaited()
+        os.environ["LEPUS_RECORD_RUNS"] = "true"
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(ToolCall("1", "read_file", '{"path":"x"}'),)),
+            AssistantMessage("没有权限。"),
+        ]
+        result = cli(
+            "/schedule run",
+            "--session",
+            "current",
+            "--tool-permission",
+            "read_file=deny",
+        )
+        self.assertIn("/tasks 1", result)
+        self.assertNotIn("私密", result)
+        self.assertIn("拒绝", self.complete.await_args.args[0][-1].content)
+        self.assertEqual(read_history(self.home, "current", Path.cwd()), [])
+        self.assertIn("暂无", cli("/schedule run"))
+        self.assertIn("拒绝", cli("/tasks 1"))
+        self.assertIn("已保存", cli("/runs 1"))
+        self.assertEqual(cli("/schedule result 1 1").strip(), "没有权限。")
+        os.environ["LEPUS_PROJECT_TOKEN_LIMIT"] = "0"
+        cli("/schedule every 1d --at 2000-01-01T00:00Z 节省额度")
+        self.assertIn("额度不足", cli("/schedule run"))
+        self.assertIn("已暂停", cli("/schedule show 2"))
+        self.assertEqual(self.complete.await_count, 2)
+
+    async def test_tui_schedule_runs_separately_and_keeps_control_commands_out_of_history(
+        self,
+    ):
+        self.complete.return_value = AssistantMessage("巡检完成")
+        app = LepusApp(Conversation("private-session", {}))
+        async with app.run_test() as pilot:
+            for line, expected in [
+                ("/schedule at 2000-01-01T00:00Z 私密任务", "计划 #1"),
+                ("/schedule list", "已启用"),
+                ("/schedule run", "/tasks 1"),
+                ("/schedule show 1", "回答已保存"),
+                ("/schedule result 1", "巡检完成"),
+            ]:
+                app.editor.load_text(line)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn(expected, app.screen.text)
+                self.assertNotIn("private-session", app.screen.text)
+                if line != "/schedule show 1":
+                    self.assertNotIn("私密任务", app.screen.text)
+                await pilot.press("escape")
+                await app.workers.wait_for_complete()
+            self.assertEqual(app.chat.history, [])
+            self.assertEqual(app.chat.session_id, "private-session")
+            self.complete.assert_awaited_once()
+            self.assertEqual(self.complete.await_args.args[0][-1].content, "私密任务")
+
+    async def test_tui_watch_runs_only_explicitly_and_escape_stops_dispatch(self):
+        from datetime import UTC, datetime
+
+        from lepus_agent import api
+
+        api.create_schedule(
+            "检查",
+            home=self.home,
+            workspace=Path.cwd(),
+            at=datetime(2000, 1, 1, tzinfo=UTC),
+        )
+        self.complete.return_value = AssistantMessage("done")
+        app = LepusApp(Conversation("session", {}))
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            self.complete.assert_not_awaited()
+            app.editor.load_text("/schedule watch")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.complete.assert_awaited_once()
+            self.assertIsNotNone(app.turn)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsNone(app.turn)
+            self.assertEqual(app.chat.history, [])
+            self.assertEqual(
+                api.list_schedule_runs(1, home=self.home, workspace=Path.cwd())[
+                    0
+                ].status,
+                "completed",
+            )
+
+    def test_scheduler_reloads_tool_restrictions_without_losing_launch_flags(self):
+        os.environ["LEPUS_TOOLS"] = "workspace"
+        self.complete.return_value = AssistantMessage("ok")
+        lines = iter(
+            [
+                "/schedule at 2000-01-01T00:00Z 首次",
+                "/schedule run",
+                "/schedule at 2000-01-01T00:00Z 再次",
+                "/schedule run",
+                "/exit",
+            ]
+        )
+
+        def command(*args):
+            line = next(lines)
+            if "再次" in line:
+                os.environ["LEPUS_TOOLS"] = "none"
+            return line
+
+        with (
+            patch("sys.argv", ["lepus", "--tool-permission", "current_time=deny"]),
+            patch("builtins.input", side_effect=command),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(main(), 0)
+        first, last = [
+            {tool.name for tool in call.kwargs["tools"]}
+            for call in self.complete.await_args_list
+        ]
+        self.assertIn("search_text", first)
+        self.assertNotIn("current_time", first)
+        self.assertNotIn("search_text", last)
+
+    def test_schedule_list_shows_exact_api_intervals_in_local_time(self):
+        from datetime import UTC, datetime
+
+        from lepus_agent import api
+
+        at = datetime(2030, 1, 1, tzinfo=UTC)
+        for interval in [90, 3600, 86400]:
+            api.create_schedule(
+                "示例",
+                at=at,
+                interval_seconds=interval,
+                home=self.home,
+                workspace=Path.cwd(),
+            )
+        with (
+            patch("sys.argv", ["lepus", "/schedule list"]),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(main(), 0)
+        for label in [
+            "每 90 秒",
+            "每 1 小时",
+            "每 1 天",
+            at.astimezone().isoformat(sep=" ", timespec="seconds"),
+        ]:
+            self.assertIn(label, out.getvalue())
+
     def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
         for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):
             stdin = io.StringIO("/exit\n")

@@ -95,6 +95,15 @@ def read_history(
         return _load(db, session_id, workspace) if db is not None else []
 
 
+def read_answer(db: sqlite3.Connection, workspace: Path, turn_id: str) -> str | None:
+    """Read only the final response of the requested turn in this project."""
+    row = db.execute(
+        "SELECT json_extract(messages,'$[#-1].content') FROM turns WHERE turn_id=? AND workspace=?",
+        (turn_id, str(workspace.resolve())),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def encode_message(message: Message) -> dict:
     if isinstance(message, TextMessage):
         return asdict(message)

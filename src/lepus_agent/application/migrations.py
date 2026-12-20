@@ -8,6 +8,7 @@ from pathlib import Path
 from lepus_agent.learning import schema as lineage
 from lepus_agent.memory import schema as memory
 from lepus_agent.observability import schema as observability
+from lepus_agent.schedules import schema as schedules
 from lepus_agent.sessions import schema as sessions
 from lepus_agent.skills import schema as skills
 from lepus_agent.storage.database import STATE_FILE, open_database
@@ -76,6 +77,7 @@ MIGRATIONS = (
     sandbox.CHANGES,
     tasks.CHECKPOINTS + sandbox.RECEIPTS,
     tasks.SNAPSHOTS,
+    schedules.SCHEDULES,
 )
 
 

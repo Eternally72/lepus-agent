@@ -1,4 +1,4 @@
-"""Exercise cooperative pause across real CLI processes with a loopback provider."""
+"""Exercise cooperative pause and scheduled dispatch across real CLI processes."""
 
 import json
 import os
@@ -41,6 +41,9 @@ def main():
                 }
                 finish = "tool_calls"
             else:
+                if messages[-1].get("content") == "scheduled-fixture":
+                    started.set()
+                    assert release.wait(timeout=15)
                 reply = {"role": "assistant", "content": "finished"}
                 finish = "stop"
             data = json.dumps(
@@ -123,6 +126,34 @@ def main():
             )
             print(
                 "CLI pause and resume OK • 2 loopback requests • 1 tool result • 1 completed task"
+            )
+
+            started.clear()
+            release.clear()
+            command("/schedule at 2000-01-01T00:00Z scheduled-fixture")
+            command("/schedule at 2000-01-01T00:00Z should-not-run")
+            with subprocess.Popen(
+                [ROOT / "start_cli.sh", "/schedule run"],
+                cwd=project,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ) as worker:
+                try:
+                    assert started.wait(timeout=10)
+                    assert "运行中" in command("/schedule show 1")
+                    assert "暂无" in command("/schedule run")
+                    assert "已取消" in command("/schedule cancel 2")
+                finally:
+                    release.set()
+                    out, err = worker.communicate(timeout=15)
+                assert worker.returncode == 0 and "/tasks 2" in out, err
+            assert command("/schedule result 1").strip() == "finished"
+            assert "暂无" in command("/schedule run")
+            assert len(requests) == 3
+            print(
+                "CLI schedules OK • 2 dispatchers • 1 loopback request • 1 queued plan cancelled"
             )
         finally:
             server.shutdown()

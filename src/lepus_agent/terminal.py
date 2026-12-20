@@ -1,18 +1,27 @@
 """Conversation state shared by the line-oriented and full-screen terminals."""
 
 import argparse
+import asyncio
 import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from time import time
 from uuid import uuid4
 
 from rich.markdown import Markdown
 
 from lepus_agent.application.runtime import open_local_memory, open_registry
-from lepus_agent.cli import ask, assess_from_model, draft_from_model, edit_from_model
+from lepus_agent.application.schedule_history import has_work
+from lepus_agent.cli import (
+    ask,
+    assess_from_model,
+    draft_from_model,
+    edit_from_model,
+    scheduled_turns,
+)
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
@@ -27,6 +36,7 @@ from lepus_agent.memory.profiles import Profile, declare, profiles, review_profi
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.schedules.commands import manage, run_summary
 from lepus_agent.sessions.history import SessionSummary, list_sessions, read_history
 from lepus_agent.sessions.summary import read_digest
 from lepus_agent.skills import (
@@ -234,7 +244,9 @@ class Conversation:
     def __init__(
         self,
         session_id: str | None,
-        overrides: dict[str, Permission] | None = None,
+        overrides: dict[str, Permission]
+        | Callable[[], dict[str, Permission]]
+        | None = None,
         memory_options: dict[str, str] | None = None,
         skill_activation: str | None = None,
         *,
@@ -244,7 +256,14 @@ class Conversation:
         self.memory_options = memory_options
         self.skill_activation = skill_activation
         self.detect_loops = detect_loops
-        self.overrides = tool_overrides() if overrides is None else overrides
+        if overrides is None:
+            overrides = tool_overrides
+        if callable(overrides):
+            self._scheduled_grants = overrides
+            self.overrides = overrides()
+        else:
+            self.overrides = overrides
+            self._scheduled_grants = lambda: self.overrides
         self.events: list[RunEvent] = []
         self.settings: Settings | None = None
         self.configuration_error = ""
@@ -275,6 +294,30 @@ class Conversation:
         if self.settings is None:
             raise ValueError(self.configuration_error)
         return self.settings
+
+    async def schedule_command(self, line: str, progress: Callable[[str], None]) -> str:
+        watch = line.split() == ["/schedule", "watch"]
+        if not watch and line.split() != ["/schedule", "run"]:
+            return manage(self.home, line)
+        if watch:
+            self._configured()
+            progress("前台调度已启动 · 每 5 秒检查一次")
+        project = Path.cwd()
+        while True:
+            runs = []
+            if Path.cwd() != project:
+                raise ValueError("工作目录已变更，请在目标项目重新启动调度")
+            if has_work(self.home, project, time()):
+                runs = await scheduled_turns(
+                    self._configured(),
+                    policy=ToolPolicy(self._scheduled_grants()),
+                    detect_loops=self.detect_loops,
+                )
+            if not watch:
+                return "\n".join(map(run_summary, runs)) or "暂无可领取的到期计划"
+            for run in runs:
+                progress(run_summary(run))
+            await asyncio.sleep(5)
 
     @property
     def model(self) -> str:

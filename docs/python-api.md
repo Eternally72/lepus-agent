@@ -159,6 +159,46 @@ async def resume(number, provider, scope, policy):
 
 `run_turn` 仅使用本轮执行事件。通过 `read_task` 重新查询时还会读取最新的沙箱审核记录。状态不明或有待审变更时优先提示核对。逐项分析请读取 `task.checkpoints` 和 `task.receipts`。启动之前的拒绝或参数错误只有检查点。`receipt.approved` 记录本次工具启动是否经过逐次审批，后续调用仍需独立判权。
 
+## 定时执行
+
+宿主显式创建计划并调用 `run_due_schedules` 检查一次到期任务。下面用临时资料库、固定时钟和模拟模型验证错过三个周期时的行为。
+
+```python
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, Mock
+
+from lepus_agent import api
+
+
+async def example():
+    with TemporaryDirectory() as root:
+        scope = {"home": Path(root) / "profile", "workspace": Path(root)}
+        start = datetime(2030, 3, 1, 8, tzinfo=UTC)
+        plan = api.create_schedule("汇总改动", at=start, interval_seconds=3600, **scope)
+        model = Mock(complete=AsyncMock(return_value=api.AssistantMessage("检查完毕")))
+        clock = (start + timedelta(hours=3, minutes=15)).timestamp
+        run, = await api.run_due_schedules(model, now=clock, **scope)
+        assert run.due_at == start + timedelta(hours=3)
+        assert api.schedule_result(plan.number, **scope) == "检查完毕"
+        assert api.read_task(number=run.task_number, **scope).status == "completed"
+        assert await api.run_due_schedules(model, now=clock, **scope) == []
+        model.complete.assert_awaited_once()
+
+
+asyncio.run(example())
+```
+
+- `create_schedule(prompt, at=..., interval_seconds=..., **scope)` 要求带时区的 `datetime`。省略间隔只执行一次，周期接受 60 至 31,536,000 的整数秒。`list_schedules(**scope)` 返回当前项目的 `Schedule` 列表，包含 `number`、`status`、`next_at` 和 `interval_seconds`，不含问题正文。
+- `pause_schedule`、`resume_schedule`、`cancel_schedule` 接收计划编号和 `**scope`，返回更新后的计划。状态为 `active`、`paused`、`cancelled` 或 `finished`。最后两种不能重新启用。暂停和取消只影响尚未领取的触发。
+- `run_due_schedules(provider, **scope)` 串行执行本批到期计划，返回 `ScheduleRun` 列表。没有可领取项或其他调度器持有项目锁时返回空列表。可传 `now` 提供 Unix 秒时钟。可用 `policy`、`limits`、`max_steps`、`detect_loops`、`budget`、`memory_policy`、`skill_policy`、`on_event`、`record_runs` 和 `price` 复用宿主策略。无人值守时忽略交互审批回调。
+- `list_schedule_runs(number, **scope)` 默认按时间倒序返回最近 10 次触发，`limit` 范围为 1～100。`schedule_number` 表示计划，`due_at` 为本次计划触发时刻，`task_number` 关联原任务，尚未建立任务时为 `None`。`status` 可为 `running`、`completed`、`blocked`、`failed`、`cancelled` 或 `interrupted`。`blocked` 表示 Token 配额阻止了模型请求。
+- `schedule_result(number, **scope)` 读取该计划最近一次触发的回答。传 `task_number` 可查看指定执行。当前项目中找不到对应回答时抛出 `ValueError`。后续续聊不会改变原回答。`completed` 仅代表回答已提交，具体操作请检查 `Task.verification`。
+
+计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
+
 ## 在断网副本中执行命令
 
 模型调用通过 `api.ToolPolicy(api.tool_grants("sandbox"), confirm=confirm)` 接入。`confirm` 接收 `ToolCall`，只授权本次执行。即便显式指定 `sandbox_run=allow`，没有确认也不会启动进程。Python 主动调用 `run_sandbox` 时，调用方负责批准命令和输入范围。示例只在空目录运行系统 Python，无需模型。
