@@ -153,7 +153,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("剩余 4", out.getvalue())
         self.complete.assert_not_awaited()
 
-    def test_cli_selects_workspace_group_and_respects_overrides(self):
+    def test_cli_defaults_to_automatic_tools_and_respects_narrower_overrides(self):
         self.complete.return_value = AssistantMessage("好")
 
         def tools(*flags):
@@ -165,11 +165,18 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(main(), 0)
             return {t.name for t in self.complete.await_args.kwargs["tools"]}
 
-        baseline = tools()
+        baseline = tools("--tools", "none")
         extra = {"list_files", "search_files", "search_text", "current_time"}
+        self.assertEqual(tools() - baseline, extra | {"web_fetch"})
+        self.assertEqual(tools("--tool-permission", "web_fetch=deny") - baseline, extra)
+        self.assertEqual(
+            tools("--tool-permission", "read_file=deny") - baseline,
+            (extra - {"search_text"}) | {"web_fetch"},
+        )
         self.assertEqual(tools("--tools", "workspace") - baseline, extra)
         os.environ["LEPUS_TOOLS"] = "workspace"
         self.assertEqual(tools() - baseline, extra)
+        self.assertEqual(tools("--tools", "auto") - baseline, extra | {"web_fetch"})
         self.assertEqual(tools("--tools", "none"), baseline)
         self.assertEqual(
             tools("--tool-permission", "search_text=deny") - baseline,
@@ -205,11 +212,10 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             dns.assert_not_called()
         self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
 
-    async def test_tui_lists_files_then_asks_before_searching_web(self):
+    async def test_tui_automatically_lists_files_then_asks_before_searching_web(self):
         from textual.widgets import Static
 
-        from lepus_agent.tools import Permission
-
+        dns = self.enterContext(patch("socket.getaddrinfo"))
         Path("guide.md").write_text("测试")
         os.environ["LEPUS_SEARCH_URL"] = "https://example.org/search"
         self.complete.side_effect = [
@@ -219,15 +225,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             ),
             AssistantMessage("没有联网"),
         ]
-        app = LepusApp(
-            Conversation(
-                "web",
-                {
-                    "list_files": Permission.ALLOW,
-                    "web_search": Permission.ASK,
-                },
-            )
-        )
+        app = LepusApp(Conversation("web"))
         async with app.run_test() as pilot:
             await pilot.press("a", "enter")
             await pilot.pause()
@@ -239,6 +237,63 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("n")
             await pilot.pause()
             self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
+            dns.assert_not_called()
+
+    def test_cli_automatic_web_fetch_asks_per_request_before_resolving_the_address(
+        self,
+    ):
+        import httpx2
+
+        def read(path):
+            return AssistantMessage(
+                tool_calls=(
+                    ToolCall(
+                        path,
+                        "web_fetch",
+                        json.dumps({"url": f"https://example.org/{path}"}),
+                    ),
+                )
+            )
+
+        self.complete.side_effect = [
+            read("approved"),
+            read("denied"),
+            AssistantMessage("结束"),
+        ]
+        stdin, err = io.StringIO("y\nn\n"), io.StringIO()
+        with (
+            patch("sys.argv", ["lepus", "看两个网页"]),
+            patch("sys.stdin", stdin),
+            patch.object(stdin, "isatty", return_value=True),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err),
+            patch.object(err, "isatty", return_value=True),
+            patch.object(
+                asyncio.BaseEventLoop,
+                "getaddrinfo",
+                return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+            ) as dns,
+            patch.object(
+                httpx2.AsyncHTTPTransport,
+                "handle_async_request",
+                return_value=httpx2.Response(
+                    200,
+                    headers={"Content-Type": "text/plain"},
+                    stream=httpx2.ByteStream(b"public page"),
+                ),
+            ) as send,
+        ):
+            self.assertEqual(main(), 0)
+        dns.assert_awaited_once()
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.args[0].url.path, "/approved")
+        self.assertIn(
+            "public page", self.complete.await_args_list[1].args[0][-1].content
+        )
+        self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
+        self.assertIn("https://example.org/approved", err.getvalue())
+        self.assertIn("https://example.org/denied", err.getvalue())
+        self.assertEqual(err.getvalue().count("仅本次允许"), 2)
 
     def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
         for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):

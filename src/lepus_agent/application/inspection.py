@@ -20,9 +20,11 @@ def _available_tools(
     values = environment()
     policy = MemoryPolicy.from_values(values | (memory_options or {}))
     search_url = (values.get("LEPUS_SEARCH_URL") or "").strip() or None
-    if overrides is None:
-        overrides = tool_grants(values.get("LEPUS_TOOLS") or "", search_url=search_url)
     workspace = Path(registry.workspace)
+    if overrides is None:
+        overrides = tool_grants(
+            values.get("LEPUS_TOOLS"), workspace=workspace, search_url=search_url
+        )
     memory = MemoryEngine(registry.db, registry.home, workspace, "__check__", policy)
     permissions = ToolPolicy(overrides, search_url=search_url).for_memory(policy)
     tools = build_tools(

@@ -31,6 +31,10 @@
 
 ## 工具如何执行
 
+终端默认使用 `auto`。`tools/permissions.py` 的 `tool_grants()` 根据启动目录、搜索服务配置和显式覆盖项选择工具。Git 检测只检查本地文件和 Git 可执行程序，查询时再次验证仓库和配置。模型看到某个工具后可以申请调用，执行器仍会核对权限。Python API 只有在显式请求时使用自动选择，保证独立实验的工具集合可控。
+
+设计参考了 Codex 的[工具可见性规划](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/core/src/tools/spec_plan.rs#L865-L909)和[执行审批](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/core/src/tools/orchestrator.rs#L113-L154)。Codex 也为部分工具提供[按需检索](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/core/src/tools/handlers/tool_search.rs#L377-L414)，受[模型能力和工具策略](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/core/src/tools/spec_plan.rs#L1196-L1201)限制。Lepus 目前只有 8 个附加工具，默认最多 3 次模型请求，因此直接提供适用的工具定义，省去检索工具本身的对话步骤。
+
 1. `tools/builtins.py` 的 `build_tools()` 组装内置工具，绑定资料目录和工作目录。`tools/registry.py` 建立名称索引，并从同一批工具生成发给模型的定义。重复名称会在首次模型请求前报错。
 2. 模型返回工具调用时，循环保留原始助手消息，把整批调用交给 `tools/executor.py`。同一批出现空白或重复调用 ID 时，整批会在执行前被拒绝。通过检查后，执行器按名称找到处理函数，解析参数并检查权限，然后依次执行获准的调用。同步函数直接调用，异步函数会被 `await`。
 3. 每个调用生成一个带原始调用 ID 的 `ToolResult`。未知工具、参数错误或处理函数异常都会得到对应的错误结果，同批的后续工具仍可执行。循环将整批结果加入消息历史，再请求模型。

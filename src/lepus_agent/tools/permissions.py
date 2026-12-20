@@ -1,8 +1,10 @@
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .base import Permission, Tool, ToolCall
+from .git import git_available
 from .registry import ToolRegistry
 
 if TYPE_CHECKING:
@@ -19,18 +21,26 @@ _OPTIONAL = frozenset(name for names in _GROUPS.values() for name in names)
 
 
 def tool_grants(
-    groups: str,
+    groups: str | None,
     overrides: Mapping[str, Permission] | None = None,
     *,
     search_url: str | None = None,
+    workspace: Path | None = None,
 ) -> dict[str, Permission]:
-    """Expand explicitly selected groups, then honor individual grants or denials."""
+    """Resolve a terminal selection before applying explicit grants and denials."""
+    groups = "auto" if groups is None else groups.strip()
+    if groups == "auto":
+        groups = (
+            "workspace,git,web"
+            if git_available(workspace or Path.cwd())
+            else "workspace,web"
+        )
     grants = {}
-    if groups.strip() not in {"", "none"}:
+    if groups not in {"", "none"}:
         for value in groups.split(","):
             group = value.strip()
             if group not in _GROUPS:
-                raise ValueError("未知工具组，可选 " + "、".join(_GROUPS) + " 或 none")
+                raise ValueError("请用 auto、none 或逗号分隔的 " + "、".join(_GROUPS))
             mode = Permission.ASK if group == "web" else Permission.ALLOW
             grants.update(dict.fromkeys(_GROUPS[group], mode))
     grants.update(overrides or {})

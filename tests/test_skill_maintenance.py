@@ -154,6 +154,22 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertNotIn(private, result)
 
+    async def test_standalone_check_uses_the_same_automatic_tools_as_the_terminal(self):
+        self.add(
+            "project/discover",
+            header="metadata:\n  lepus:\n    required-tools: [search_text, current_time, web_fetch, git_status, web_search]\n",
+        )
+        with (
+            patch("lepus_agent.config.PROJECT_ROOT", self.root),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            report = await self.command("check")
+            self.assertNotIn("必需工具不可用 · search_text", report)
+            self.assertNotIn("必需工具不可用 · current_time", report)
+            self.assertNotIn("必需工具不可用 · web_fetch", report)
+            self.assertIn("必需工具不可用 · git_status", report)
+            self.assertIn("必需工具不可用 · web_search", report)
+
     async def test_standalone_check_resolves_groups_but_respects_explicit_empty_selection(
         self,
     ):
