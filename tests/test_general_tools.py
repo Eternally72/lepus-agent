@@ -33,6 +33,43 @@ class Scenario:
 
 
 class GeneralToolsTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(shutil.which("git"), "requires Git")
+    async def test_auto_uses_only_the_selected_repository_without_running_git_for_discovery(
+        self,
+    ):
+        # Explicitly request the same selection as a terminal. Raw run_agent stays opt-in.
+        self.assertFalse(api.tool_grants(""))
+        self.assertFalse(api.tool_grants("none"))
+        before = api.tool_grants("auto", workspace=self.root)
+        self.assertNotIn("git_status", before)
+        self.assertEqual(before["web_fetch"], api.Permission.ASK)
+        self.git("init", "-q")
+        nested = self.root / "nested"
+        nested.mkdir()
+        with patch("subprocess.Popen") as spawn:
+            grants = api.tool_grants("auto", workspace=self.root)
+            self.assertEqual(api.tool_grants("auto", workspace=nested), before)
+            (nested / ".git").symlink_to(self.root / ".git", target_is_directory=True)
+            self.assertEqual(api.tool_grants("auto", workspace=nested), before)
+            spawn.assert_not_called()
+        self.assertEqual(set(grants) - set(before), {"git_status", "git_diff"})
+        self.assertTrue(
+            all(
+                grants[name] == api.Permission.ALLOW
+                for name in ("git_status", "git_diff")
+            )
+        )
+        policy = api.ToolPolicy(
+            api.tool_grants(
+                "auto", {"read_file": api.Permission.DENY}, workspace=self.root
+            )
+        )
+        result = await self.run_calls(("git_status", {}), policy=policy)
+        self.assertIn("git_status", result.names[0])
+        self.assertNotIn("git_diff", result.names[0])
+        self.assertNotIn("search_text", result.names[0])
+        self.assertNotIn("工具调用失败", result.results[0])
+
     async def test_search_needs_an_endpoint_even_with_an_individual_grant(self):
         granted = {"web_search": api.Permission.ALLOW}
         result = await self.run_calls(

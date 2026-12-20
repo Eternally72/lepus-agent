@@ -55,13 +55,16 @@ def _permission(value: str) -> tuple[str, Permission]:
     return name, Permission(mode)
 
 
-def tool_overrides(args: argparse.Namespace) -> dict[str, Permission]:
+def tool_overrides(args: argparse.Namespace | None = None) -> dict[str, Permission]:
     values = environment()
-    groups = args.tools if args.tools is not None else values.get("LEPUS_TOOLS") or ""
+    groups = values.get("LEPUS_TOOLS")
+    if args is not None and args.tools is not None:
+        groups = args.tools
     return tool_grants(
         groups,
-        dict(args.tool_permission),
+        dict(args.tool_permission) if args is not None else None,
         search_url=(values.get("LEPUS_SEARCH_URL") or "").strip(),
+        workspace=Path.cwd(),
     )
 
 
@@ -70,7 +73,7 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
     parser.add_argument(
         "--tools",
-        help="可选工具组 workspace、git、web，以逗号分隔。none 关闭附加工具组，覆盖 LEPUS_TOOLS",
+        help="默认 auto 自动选择工具，联网逐次询问。可指定 workspace、git、web，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
     )
     parser.add_argument(
         "--skills",
@@ -188,20 +191,20 @@ class Conversation:
     def __init__(
         self,
         session_id: str | None,
-        overrides: dict[str, Permission],
+        overrides: dict[str, Permission] | None = None,
         memory_options: dict[str, str] | None = None,
         skill_activation: str | None = None,
     ):
         self.home = profile_home()
         self.memory_options = memory_options
         self.skill_activation = skill_activation
-        self.overrides = overrides
+        self.overrides = tool_overrides() if overrides is None else overrides
         self.events: list[RunEvent] = []
         self.settings: Settings | None = None
         self.configuration_error = ""
         self._load_settings()
         self.maintenance = IdleMaintenance(
-            self.home, overrides, memory_options, skill_activation
+            self.home, self.overrides, memory_options, skill_activation
         )
         self.select(session_id)
 

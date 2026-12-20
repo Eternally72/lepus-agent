@@ -45,7 +45,7 @@ LEPUS_API_KEY=your-api-key
 uv run lepus "用一句话介绍天兔座。"
 ```
 
-不确定文件在哪时，可以用 `./start_cli.sh --tools workspace,git` 或 `./start_tui.sh --tools workspace,git` 开启目录浏览、文本搜索和只读 Git 查询。需要阅读网页时可单独开启 `web`，默认逐次询问。[查看工具组与权限](docs/usage.md#可选工具组)
+直接提问即可。Lepus 默认能查找文件、搜索正文和查看时间。在普通 Git 仓库根目录启动时，还能查看变更和差异。读取网页前会先征求你的同意。[查看工具与权限](docs/usage.md#可选工具组)
 
 ## 从一次问答到一项技能
 

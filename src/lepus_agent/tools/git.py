@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -71,13 +72,22 @@ async def _run(root: Path, *args: str) -> bytes:
                 process.kill()
 
 
-async def _git(root: Path, *args: str) -> bytes:
+def git_available(root: Path) -> bool:
+    """Recognize a local repository without starting Git or walking up the tree."""
     repo = root / ".git"
-    if not repo.is_dir() or repo.is_symlink() or repo.is_junction():
-        raise ValueError("工作目录必须是普通 Git 仓库的根目录")
-    config = repo / "config"
-    if not config.is_file() or config.is_symlink() or (repo / "commondir").exists():
-        raise ValueError("仓库配置必须位于当前工作区")
+    return (
+        repo.is_dir(follow_symlinks=False)
+        and not repo.is_junction()
+        and (repo / "config").is_file(follow_symlinks=False)
+        and (repo / "HEAD").is_file(follow_symlinks=False)
+        and not (repo / "commondir").exists(follow_symlinks=False)
+        and shutil.which("git", path=os.defpath) is not None
+    )
+
+
+async def _git(root: Path, *args: str) -> bytes:
+    if not git_available(root):
+        raise ValueError("需要安装 Git，并在普通 Git 仓库的根目录运行")
     try:
         async with asyncio.timeout(5):
             # Git may invoke a clean filter even during status. Inspect names

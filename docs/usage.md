@@ -101,30 +101,31 @@ Lepus 按 UTF-8 字节数及消息封装开销保守估算输入，实际 token 
 
 ## 可选工具组
 
-默认保留原有工具集。附加工具按需开启，未选中的组不占用模型的工具定义空间。两个启动脚本接受相同参数。
+CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工具。启动时只检查当前目录的仓库标记和 Git 程序是否存在，不读取项目正文、不执行 Git、不发起网络请求。首次提问时仍会按原有规则加载项目说明。
 
 ```bash
-./start_cli.sh --tools workspace "查找启动说明和测试入口，用文件名和行号回答。"
-./start_tui.sh --tools workspace,git --tool-permission git_diff=ask
-./start_cli.sh --tools web "阅读 https://docs.python.org/3/ 的首页，列出入门资料。"
+./start_cli.sh "查找启动说明和测试入口，用文件名和行号回答。"
+./start_tui.sh
+./start_cli.sh "阅读 https://docs.python.org/3/ 的首页，列出入门资料。"
+./start_tui.sh --tool-permission git_diff=ask
 ./start_tui.sh --tools none
 ```
 
 | 组 | 启用的工具 | 默认授权与用途 |
 | --- | --- | --- |
 | `workspace` | `list_files`、`search_files`、`search_text`、`current_time` | 允许。列出目录、按文件名通配符或正文查找、获取带时区的时间 |
-| `git` | `git_status`、`git_diff` | 允许。在仓库根目录查看状态和单个文件的差异，`staged=true` 查看暂存区 |
+| `git` | `git_status`、`git_diff` | 仅在普通仓库根目录自动提供。允许查看状态和单个文件的差异，`staged=true` 查看暂存区 |
 | `web` | `web_fetch`、已配置的 `web_search` | 每次询问。读取指定网页，或向配置的服务提交搜索词。无交互时拒绝 |
 
-在 `.env` 设置 `LEPUS_TOOLS=workspace,git` 可作为启动默认值。`--tools` 替换环境中的选择，`none` 关闭附加组。最后应用逐项设置，例如 `--tool-permission current_time=allow` 只添加时钟，`--tool-permission search_text=deny` 可从工作区组中移除正文搜索。`read_file` 需要确认或被拒绝时，`search_text` 和 `git_diff` 也受相同限制。启用技能不会扩大权限。
+需要限制范围时，可以在 `.env` 设置 `LEPUS_TOOLS=workspace`，或在启动时用 `--tools workspace,git` 指定固定组合。命令行优先于环境配置。`--tools auto` 恢复自动选择，`--tools none` 保留原有基础工具。最后应用逐项设置，例如 `--tools none --tool-permission current_time=allow` 只额外添加时钟，`--tool-permission search_text=deny` 移除正文搜索。`read_file` 需要确认或被拒绝时，`search_text` 和 `git_diff` 也受相同限制。启用技能不会扩大权限。
 
 **本地检索。** 从启动时的工作目录开始，`path` 只接受相对路径。`search_files` 的 `pattern` 匹配文件名，例如 `test_*.py`。`search_text` 的 `query` 匹配区分大小写的单行原文，返回路径、行号和摘录。目录和搜索结果按相对路径排序。跳过链接、个人资料、Git 内部目录和大多数点文件，保留 `.github`、`.gitignore` 和 `.env.example`。文件名过滤无法识别普通源码中的密钥。请只在愿意向模型提供内容的目录运行。
 
 最多遍历 4,096 项、向下 8 层，最多返回 100 条。正文检索最多检查 256 个文件，每个文件限 2 MiB，累计限 8 MiB，只读 UTF-8。遇到截断提示时可以指定更窄的目录或文件名模式。`current_time` 默认使用本地时区，也接受 `UTC` 和 `Asia/Shanghai` 等 IANA 时区名。
 
-**Git。** 需要本机安装 Git，当前目录下有普通的 `.git` 目录。不会向上找仓库。链接工作树、附加配置文件和外部过滤器暂不支持。每次查询限制 5 秒，原始输出超过 512 KiB 时停止。差异只接受具体的相对文件名，不能传目录、通配范围或 Git 选项。只在可信仓库开启，本阶段未提供进程沙箱。
+**Git。** 需要本机安装 Git，当前目录下有普通的 `.git` 目录。不会向上找仓库。链接工作树暂不支持。执行前再次核对仓库，拒绝附加配置文件和外部过滤器。每次查询限制 5 秒，原始输出超过 512 KiB 时停止。差异只接受具体的相对文件名，不能传目录、通配范围或 Git 选项。当前没有进程沙箱，在不可信仓库中可用 `--tools workspace` 排除 Git 和网页工具。
 
-**网页与搜索。** 单独开启 `web` 即可读取公开的 UTF-8 HTML、纯文本或 Markdown。要使用搜索，还需将 `LEPUS_SEARCH_URL` 设为你信任且启用了 JSON 输出的 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，例如 `https://search.example.org/search`。示例地址需要替换。查询使用 `q` 和 `format=json`，结果包含标题、链接和摘要。不会自动跟进链接。
+**网页与搜索。** 给出网址即可请求读取公开的 UTF-8 HTML、纯文本或 Markdown。要使用关键词搜索，还需将 `LEPUS_SEARCH_URL` 设为你信任且启用了 JSON 输出的 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，例如 `https://search.example.org/search`。示例地址需要替换。查询使用 `q` 和 `format=json`，结果包含标题、链接和摘要。不会自动跟进链接。
 
 每次请求仅访问公网 HTTPS 的 443 端口，检查所有解析地址并固定连接地址，不跟随重定向，不使用环境代理、模型密钥或已有 Cookie。只接收未压缩响应，下载上限 512 KiB，总请求超时 10 秒，正文最多 8,000 字符。审批前核对网址和搜索词，避免发送隐私信息。网页及搜索结果都作为外部资料处理。工具参数和结果会随成功轮次进入会话，`/runs` 只展示脱敏诊断。
 

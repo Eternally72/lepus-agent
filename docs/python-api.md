@@ -75,7 +75,9 @@ with TemporaryDirectory() as directory:
 
 ## 在完整问答中按需启用工具
 
-Python 调用方通过 `ToolPolicy` 逐项选择附加工具。`run_agent` 不会从终端的 `LEPUS_TOOLS` 读取授权。下面的例子允许搜索和查看 Git 状态，读取网页时调用方须提供异步确认函数 `confirm(call) -> bool`。没有确认函数时，`ASK` 会拒绝请求。
+Python 默认保持原有基础工具集，`run_agent` 不会从终端的 `LEPUS_TOOLS` 读取授权。需要与终端一样自动选择时，显式传入 `api.ToolPolicy(api.tool_grants("auto", workspace=workspace), confirm=confirm)`。用与 `run_agent` 相同的工作目录判断 Git 是否可用，省略时使用当前进程目录。
+
+也可以通过 `ToolPolicy` 逐项选择附加工具。下面的例子允许搜索和查看 Git 状态，读取网页时调用方须提供异步确认函数 `confirm(call) -> bool`。没有确认函数时，`ASK` 会拒绝请求。
 
 ```python
 policy = api.ToolPolicy(

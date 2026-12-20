@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import os
+import shutil
+import subprocess
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,21 +42,40 @@ class Reader:
         return api.AssistantMessage("\n".join(results.values()))
 
 
+def selections(workspace: Path):
+    yield "none", "none", None
+    yield "workspace", "workspace", None
+    yield "auto-directory", "auto", None
+    yield "workspace,git", "workspace,git", None
+    if git := shutil.which("git", path=os.defpath):
+        subprocess.run(
+            [git, "init", "-q"],
+            cwd=workspace,
+            check=True,
+            env={
+                "PATH": os.defpath,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+            },
+        )
+        yield "auto-repository", "auto", None
+    yield "workspace,git,web", "workspace,git,web", "https://search.example.org/search"
+
+
 async def compare(root: Path) -> None:
     workspace = root / "project"
     (workspace / "tests").mkdir(parents=True)
     (workspace / "README.md").write_text("示例项目\n启动命令为 ./launch.sh\n")
     (workspace / "launch.sh").write_text("echo demo\n")
     (workspace / "tests/test_launch.py").write_text("def test_launch():\n    pass\n")
-    search_url = "https://search.example.org/search"
     sizes = []
-    for group in ("none", "workspace", "workspace,git", "workspace,git,web"):
-        grants = api.tool_grants(group, search_url=search_url)
+    for label, group, search_url in selections(workspace):
+        grants = api.tool_grants(group, workspace=workspace, search_url=search_url)
         events = []
         answer = await api.run_agent(
             "请核对 README 的启动命令和对应测试位置，给出行号。",
             Reader(),
-            home=root / group,
+            home=root / label,
             workspace=workspace,
             tool_policy=api.ToolPolicy(grants, search_url=search_url),
             on_trace=events.append,
@@ -70,7 +92,7 @@ async def compare(root: Path) -> None:
         assert successes == len(outcomes) == (3 if grants else 1)
         assert requests == (3 if grants else 2)
         print(
-            group,
+            label,
             f"{sizes[-1]} B",
             f"requests={requests}",
             f"tools={successes}/{len(outcomes)}",
