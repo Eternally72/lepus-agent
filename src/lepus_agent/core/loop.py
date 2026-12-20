@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -10,7 +10,7 @@ from lepus_agent.core.context import (
     ContextBudgetExceeded,
     TurnContext,
 )
-from lepus_agent.core.prompt import DEFAULT_IDENTITY, FINAL_ANSWER
+from lepus_agent.core.prompt import DEFAULT_IDENTITY, FINAL_ANSWER, NO_PROGRESS
 from lepus_agent.events import NO_EVENTS, RunEvents
 from lepus_agent.provider.base import (
     AssistantMessage,
@@ -22,7 +22,10 @@ from lepus_agent.provider.base import (
 from lepus_agent.provider.observed import dispatch, observed
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.skills.engine import ActiveSkill, SkillChoices, SkillRevoked
+from lepus_agent.tasks.evidence import Evidence
+from lepus_agent.tasks.verification import Verification, checked_answer
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
+from lepus_agent.tools.progress import Progress
 from lepus_agent.tools.skills import skill_view_tool
 from lepus_agent.tracing import Observer, Trace, trace_for
 
@@ -36,6 +39,10 @@ class StepLimitExceeded(RuntimeError):
     """The model requested more tools on the last allowed step."""
 
 
+class ToolLoopDetected(StepLimitExceeded):
+    """The provider ignored the final answer-only request after a stalled cycle."""
+
+
 @dataclass(frozen=True)
 class TurnResult:
     """Only the new, complete messages, including the final assistant reply."""
@@ -43,6 +50,8 @@ class TurnResult:
     answer: str
     messages: tuple[Message, ...]
     replayed_turns: int = 0
+    verification: str = "none"
+    loop_period: int = 0
 
 
 async def run_turn(
@@ -51,6 +60,7 @@ async def run_turn(
     *,
     tools: Sequence[Tool] = (),
     max_steps: int = 3,
+    detect_loops: bool = True,
     system_prompt: str = DEFAULT_IDENTITY,
     history: Sequence[Message] = (),
     budget: ContextBudget = DEFAULT_BUDGET,
@@ -63,12 +73,23 @@ async def run_turn(
     summary: Callable[[int], str] | None = None,
     skill: ActiveSkill | SkillChoices | None = None,
     journal: Journal | None = None,
+    verification: Callable[[], Verification] | None = None,
 ) -> TurnResult:
     """Run one turn without changing the supplied history."""
     trace = trace_for(on_trace, events.turn_id)
     provider = observed(provider, trace, "main")
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("max_steps 必须大于零")
+
+    if type(detect_loops) is not bool:
+        raise ValueError("detect_loops 必须为布尔值")
+    progress = Progress() if detect_loops else None
+    stalled = 0
+    evidence = Evidence()
+    if journal:
+        evidence.receipts.update(journal.receipts)
+    tool_events = evidence.observe(events)
+    verification = verification or evidence.verification
 
     def make_context(
         registry: ToolRegistry,
@@ -78,7 +99,10 @@ async def run_turn(
     ) -> TurnContext:
         return TurnContext(
             TextMessage(
-                "system", system_prompt + ("\n\n" + FINAL_ANSWER if final else "")
+                "system",
+                system_prompt
+                + ("\n\n" + NO_PROGRESS if stalled else "")
+                + ("\n\n" + FINAL_ANSWER if final else ""),
             ),
             history,
             () if final else registry.definitions,
@@ -161,7 +185,11 @@ async def run_turn(
         reply = await dispatch(provider, outbound, tools=context.tools, on_start=start)
         if check_active:
             check_active()
-        if journal and (reply.tool_calls or reply.content):
+        if (
+            journal
+            and (reply.tool_calls or reply.content)
+            and not (stalled and reply.tool_calls)
+        ):
             journal.accepted(reply, replayed)
         return reply
 
@@ -172,7 +200,7 @@ async def run_turn(
             journal.boundary()
 
     for step in range(1, max_steps + 1):
-        with trace.span("turn.step", step=step):
+        with trace.span("turn.step", step=step) as info:
             reply = journal.reply(step) if journal else None
             if reply is None:
                 reply = await request(step)
@@ -189,22 +217,49 @@ async def run_turn(
             if not reply.tool_calls:
                 if not reply.content:
                     raise ProviderError("模型回复缺少文本或工具调用")
-                return TurnResult(reply.content, tuple(messages), replayed)
+                check = verification() if step > 1 else Verification()
+                status = check.status
+                answer = checked_answer(reply.content, check)
+                if status != "none":
+                    info["verification"] = status
+                if answer != reply.content:
+                    messages[-1] = replace(
+                        reply, content=answer, reasoning_content=None
+                    )
+                    info["answer_adjusted"] = True
+                    events.emit("task.answer_adjusted", step=step, detail=status)
+                return TurnResult(answer, tuple(messages), replayed, status, stalled)
+            if stalled:
+                pattern = "重复" if stalled == 1 else "交替"
+                raise ToolLoopDetected(
+                    f"工具{pattern}调用没有新信息，模型仍请求工具，已停止本轮执行"
+                )
             if step == max_steps:
                 break
-            messages.extend(
-                await execute_calls(
-                    reply.tool_calls,
-                    registry,
-                    policy=policy,
-                    events=events,
-                    step=step,
-                    check_active=before_execution,
-                    trace=trace,
-                    reuse=partial(journal.reuse, step) if journal else None,
-                    finished=journal.finished if journal else None,
-                )
+            results = await execute_calls(
+                reply.tool_calls,
+                registry,
+                policy=policy,
+                events=tool_events,
+                step=step,
+                check_active=before_execution,
+                trace=trace,
+                reuse=partial(journal.reuse, step) if journal else None,
+                finished=journal.finished if journal else None,
             )
+            messages.extend(results)
+            if progress:
+                approved = any(
+                    evidence.approved(step, call.id) for call in reply.tool_calls
+                )
+                stalled = progress.observe(reply.tool_calls, results, approved=approved)
+            if stalled:
+                info["loop_period"] = stalled
+                events.emit(
+                    "task.loop_detected",
+                    step=step,
+                    detail="repeat" if stalled == 1 else "alternating",
+                )
             if selector:
                 # A selection is only available on the first request, even if ignored.
                 selector = None
@@ -218,10 +273,14 @@ async def run_turn(
                 context = make_context(registry, active)
             # No execution slot after the final request. Rebuild so the
             # instructions and the tool budget agree with the wire request.
-            if step + 1 == max_steps and all(
-                (tool := registry.get(call.name)) is not None
-                and tool.final_answer_on_limit
-                for call in reply.tool_calls
+            if (
+                stalled
+                or step + 1 == max_steps
+                and all(
+                    (tool := registry.get(call.name)) is not None
+                    and tool.final_answer_on_limit
+                    for call in reply.tool_calls
+                )
             ):
                 context = make_context(registry, active, final=True)
 

@@ -645,6 +645,86 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.chat.history)
             self.assertEqual(self.complete.await_count, 1)
 
+    def test_cli_loop_reports_differentiate_saved_answer_and_action_outcomes(self):
+        def cli(command):
+            with (
+                patch("sys.argv", ["lepus", command]),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(main(), 0, err.getvalue())
+            return out.getvalue()
+
+        os.environ["LEPUS_RECORD_RUNS"] = "true"
+        os.environ["LEPUS_MAX_STEPS"] = "7"
+        repeated = AssistantMessage(
+            tool_calls=(ToolCall("private-id", "read_file", '{"path":"private-file"}'),)
+        )
+        self.complete.side_effect = [repeated, repeated, AssistantMessage("已完成。")]
+        answer = cli("private question")
+        self.assertIn("失败", answer)
+        self.assertNotIn("已完成", answer)
+        del os.environ["LEPUS_API_KEY"]
+        detail, run = cli("/tasks 1"), cli("/runs 1")
+        for report in (detail, run):
+            self.assertIn("重复调用", report)
+            self.assertIn("工具失败", report)
+            self.assertNotIn("private", report)
+        self.assertIn("回答已保存", detail)
+        self.assertEqual(self.complete.await_count, 3)
+
+    async def test_tui_interleaved_failures_stop_and_reports_use_the_same_verdict(self):
+        os.environ["LEPUS_MAX_STEPS"] = "9"
+        a = AssistantMessage(tool_calls=(ToolCall("a", "read_file", '{"path":"a"}'),))
+        b = AssistantMessage(tool_calls=(ToolCall("b", "read_file", '{"path":"b"}'),))
+        self.complete.side_effect = [a, b, a, b, AssistantMessage("All checks passed.")]
+        app = LepusApp(Conversation("internal-session", {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("核对文件")
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertIn("失败", app.chat.history[-1][1])
+            self.assertNotIn("passed", app.chat.history[-1][1])
+            app.editor.load_text("/tasks 1")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("交替调用", app.screen.text)
+            self.assertIn("工具失败", app.screen.text)
+            self.assertIn("修正回答", app.screen.text)
+            self.assertNotIn("internal-session", app.screen.text)
+            self.assertEqual(self.complete.await_count, 5)
+            await pilot.press("escape")
+
+    def test_cli_opt_out_keeps_tool_permissions_and_budget(self):
+        os.environ["LEPUS_MAX_STEPS"] = "4"
+        repeated = AssistantMessage(
+            tool_calls=(ToolCall("r", "read_file", '{"path":"a"}'),)
+        )
+        self.complete.side_effect = [
+            repeated,
+            repeated,
+            repeated,
+            AssistantMessage("已拒绝"),
+        ]
+        with (
+            patch(
+                "sys.argv",
+                [
+                    "lepus",
+                    "--no-loop-detection",
+                    "--tool-permission",
+                    "read_file=deny",
+                    "重复",
+                ],
+            ),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(main(), 0)
+        self.assertEqual(self.complete.await_count, 4)
+        self.assertIn("权限拒绝", self.complete.await_args.args[0][-1].content)
+
     def test_cli_logo_is_interactive_only_and_stays_off_stdout(self):
         for interactive, term in ((True, "xterm"), (True, "dumb"), (False, "xterm")):
             stdin = io.StringIO("/exit\n")

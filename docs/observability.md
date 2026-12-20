@@ -48,12 +48,18 @@ for run in api.list_runs(**scope):
 | `database.open`、`history.load` | 资料库初始化、会话锁与历史加载耗时 |
 | `memory.prepare` | 一轮自动召回，包含 `memory.fixed`、`memory.recall` 或 `memory.dialogue` 和 `memory.upper`，读策略可能跳过其中部分阶段 |
 | `memory.dialogue` | 显式对话索引的 `records`、`semantic_count` 及 `selected`。候选包含版本、路径、词法排名、相似度和分数。`adjacent` 表示同会话邻近原文，`shared_entity` 表示重复专名，`user_preference` 表示同会话用户偏好线索。`fallback=snapshot_changed` 表示范围或版本与索引不一致，随后走常规检索。最终以 `context.prepare.injected` 为准 |
-| `turn.step` | 本步的 `context.prepare`、`model.request` 以及零至多个 `tool.execute` |
+| `turn.step` | 本步的 `context.prepare`、`model.request` 以及零至多个 `tool.execute`。可选字段为 `loop_period`、`verification` 和 `answer_adjusted` |
 | `turn.commit` | 主回答、事件及其关联记录的提交 |
 | `learning.after_turn` | `committed`、`extraction`，可选的 `failure`。可包含模型请求和 `memory.extraction` |
 | `memory.write`、`memory.review` | 原子记忆写入及候选批准或拒绝结果 |
 
 `answer_latency_ms` 从进入 Agent 计至成功提交并准备调用 `on_answer`，未提交时缺省。`agent.total` 还包含回答回调、后续学习和会话关闭。若学习请求被取消，调用方仍会收到取消异常，`committed=True` 表示回答已保存。可选提取失败可能被宿主捕获，需查看子阶段状态。
+
+## 工具循环与结果核对
+
+`turn.step.data.loop_period` 在停止重复调用的步骤为 `1`，交替调用为 `2`。最后回答所在步骤按需记录[工具核对状态](python-api.md#循环检测与执行结果) `verification`。只有替换或补充回答时才记录 `answer_adjusted=True`。这三个字段可进入本地诊断，不附加工具参数、结果正文、比较指纹或原始回答。
+
+`on_event` 可订阅 `task.loop_detected` 和 `task.answer_adjusted`。前者的 `detail` 为 `repeat` 或 `alternating`，后者为核对状态。两者都不代表会话已经保存，提交结果以 `turn.completed` 为准。沙箱后续审核不会改写旧运行诊断。
 
 ## 从检索到上下文
 

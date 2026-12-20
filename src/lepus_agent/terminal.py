@@ -74,6 +74,12 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
     parser.add_argument(
+        "--no-loop-detection",
+        dest="detect_loops",
+        action="store_false",
+        help="允许重复轮询，仍受工具审批、步数和 Token 上限约束",
+    )
+    parser.add_argument(
         "--tools",
         help="默认 auto 自动选择工具，联网和沙箱执行逐次询问。可指定 workspace、git、web、sandbox，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
     )
@@ -231,10 +237,13 @@ class Conversation:
         overrides: dict[str, Permission] | None = None,
         memory_options: dict[str, str] | None = None,
         skill_activation: str | None = None,
+        *,
+        detect_loops: bool = True,
     ):
         self.home = profile_home()
         self.memory_options = memory_options
         self.skill_activation = skill_activation
+        self.detect_loops = detect_loops
         self.overrides = tool_overrides() if overrides is None else overrides
         self.events: list[RunEvent] = []
         self.settings: Settings | None = None
@@ -565,6 +574,7 @@ class Conversation:
             session_id=self.session_id if resume_number is None else None,
             resumable=resumable,
             resume_number=resume_number,
+            detect_loops=self.detect_loops,
             policy=ToolPolicy(self.overrides, confirm, review_install),
             on_event=receive,
             on_answer=committed,

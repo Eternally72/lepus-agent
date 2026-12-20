@@ -107,12 +107,13 @@ async def _download(url: httpx2.URL, types: set[str]) -> tuple[str, str]:
                     .strip()
                     .lower()
                 )
+                if mime not in types:
+                    raise ValueError("不支持此内容类型")
                 if (
-                    mime not in types
-                    or response.headers.get("content-encoding", "identity").lower()
+                    response.headers.get("content-encoding", "identity").lower()
                     != "identity"
                 ):
-                    raise ValueError("不支持此内容类型或压缩编码")
+                    raise ValueError("不支持此压缩编码")
                 data = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(data) + len(chunk) > _MAX_BODY:

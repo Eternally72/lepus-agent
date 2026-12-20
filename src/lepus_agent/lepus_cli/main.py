@@ -368,7 +368,11 @@ def main() -> int:
             "/learn",
         }:
             chat = Conversation(
-                args.session, overrides, memory_options(args), args.skills
+                args.session,
+                overrides,
+                memory_options(args),
+                args.skills,
+                detect_loops=args.detect_loops,
             )
             if args.prompt is None:
                 return _interactive(chat, args.trace)
@@ -396,6 +400,7 @@ def main() -> int:
             ask(
                 task.prompt if task else args.prompt,
                 settings,
+                detect_loops=args.detect_loops,
                 resumable=task is not None,
                 resume_number=task.resume if task else None,
                 session_id=session_id,

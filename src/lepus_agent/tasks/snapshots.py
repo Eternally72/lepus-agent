@@ -13,6 +13,7 @@ from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tools.base import ToolCall, ToolResult
+from lepus_agent.tools.progress import arguments_key
 
 from .checkpoints import RETENTION
 from .history import ToolReceipt, _progress
@@ -172,7 +173,7 @@ class Journal:
                 "confirmed": "用户已核对该操作完成，请勿重复执行。",
                 "skipped": "用户已核对并跳过该操作，请勿重复执行。",
                 "denied": "用户拒绝了该操作。",
-                "failed": "工具输入无效，操作失败。",
+                "failed": "上次工具执行失败，原始回执缺失。",
             }.get(receipt.outcome)
             if content is None:
                 raise ValueError("请先核对上次操作结果")
@@ -214,9 +215,5 @@ class Journal:
 
 
 def _same_arguments(old: ToolCall, new: ToolCall) -> bool:
-    try:
-        return json.dumps(json.loads(old.arguments), sort_keys=True) == json.dumps(
-            json.loads(new.arguments), sort_keys=True
-        )
-    except ValueError:
-        return False
+    key = arguments_key(old)
+    return key is not None and key == arguments_key(new)

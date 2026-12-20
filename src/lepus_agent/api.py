@@ -6,7 +6,7 @@ from .application.task_lifecycle import discard_task
 from .config import Settings
 from .core.agent import resume_task, run_agent
 from .core.context import ContextBudget, ContextBudgetExceeded
-from .core.loop import StepLimitExceeded, TurnResult, run_turn
+from .core.loop import StepLimitExceeded, ToolLoopDetected, TurnResult, run_turn
 from .events import RunEvent
 from .memory.candidates import Candidate, decide, pending
 from .memory.claims import Claim
@@ -107,6 +107,7 @@ __all__ = [
     "Tool",
     "ToolCall",
     "ToolDefinition",
+    "ToolLoopDetected",
     "ToolPolicy",
     "ToolReceipt",
     "ToolResult",

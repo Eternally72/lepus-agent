@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .history import Task, list_tasks, read_task
+from .verification import LABELS
 
 _STATUS = {
     "running": "运行中",
@@ -33,6 +34,7 @@ _STAGE = {
     "task.resumed": "恢复任务",
     "task.confirmed": "用户已核对操作完成",
     "task.skipped": "用户已核对并跳过",
+    "task.answer_adjusted": "依据操作回执修正回答",
 }
 _RESULT = {
     "unknown": "结果未知",
@@ -54,7 +56,21 @@ _CHANGE = {
 
 def _summary(task: Task) -> str:
     date = datetime.fromtimestamp(task.checkpoints[0].timestamp).strftime("%m-%d %H:%M")
-    fields = [f"#{task.number}  {date}", _STATUS[task.status]]
+    status = _STATUS[task.status]
+    verification = (
+        "none" if task.status in {"running", "waiting"} else task.verification
+    )
+    if task.status == "completed" and verification not in {
+        "none",
+        "executed",
+        "applied",
+    }:
+        status = "回答已保存"
+    fields = [f"#{task.number}  {date}", status]
+    if label := LABELS.get(verification):
+        fields.append(label)
+    if task.loop_period:
+        fields.append("已停止重复调用" if task.loop_period == 1 else "已停止交替调用")
     if task.step:
         fields.append(f"第 {task.step} 步")
     if task.resumable:
@@ -82,7 +98,14 @@ def render_tasks(home: Path, workspace: Path, number: int | None) -> str:
     for point in task.checkpoints:
         at = datetime.fromtimestamp(point.timestamp).strftime("%H:%M:%S")
         step = f"第 {point.step} 步 · " if point.step else ""
-        lines.append(f"{at}  {step}{_STAGE.get(point.kind, '状态更新')}")
+        label = _STAGE.get(point.kind, "状态更新")
+        if point.loop_period:
+            label = (
+                "重复调用，转为仅回答"
+                if point.loop_period == 1
+                else "交替调用，转为仅回答"
+            )
+        lines.append(f"{at}  {step}{label}")
     if task.receipts:
         lines.append("\n工具结果")
         for item in task.receipts:

@@ -1,7 +1,7 @@
 """Read durable progress without reopening a conversation or running a tool."""
 
 import sqlite3
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from time import time
 
@@ -11,23 +11,8 @@ from lepus_agent.storage.locks import lock_held
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
 
-
-@dataclass(frozen=True)
-class Checkpoint:
-    kind: str
-    step: int | None
-    timestamp: float
-
-
-@dataclass(frozen=True)
-class ToolReceipt:
-    event_id: int
-    step: int
-    tool: str
-    effect: str
-    outcome: str
-    change: str | None = None
-    needs_confirmation: bool = False
+from .evidence import Checkpoint, Evidence, ToolReceipt
+from .verification import Verification, verify
 
 
 @dataclass(frozen=True)
@@ -43,11 +28,18 @@ class Task:
     resumable: bool = False
     expires_at: float | None = None
 
+    @property
+    def verification(self) -> str:
+        return verify(self.checkpoints, self.receipts).status
+
+    @property
+    def loop_period(self) -> int:
+        return next((p.loop_period for p in self.checkpoints if p.loop_period), 0)
+
 
 def _progress(db: sqlite3.Connection, turn: str, last: int):
-    checkpoints = []
-    receipts = {}
-    for event_id, kind, step, when, name, call_id, detail, change in db.execute(
+    evidence = Evidence()
+    for row in db.execute(
         """SELECT id,kind,step,timestamp,tool_name,tool_call_id,detail,
                   CASE WHEN w.revision IS NOT NULL THEN 'uncertain' ELSE r.state END
            FROM run_events
@@ -58,41 +50,19 @@ def _progress(db: sqlite3.Connection, turn: str, last: int):
            ORDER BY id""",
         (turn, last),
     ):
-        checkpoints.append(Checkpoint(kind, step, when))
-        # A model may reuse call IDs in later steps. Never disclose the ID or
-        # unregistered tool names, arguments, exception text or tool responses.
-        key = (step, call_id)
-        if kind == "tool.started":
-            receipts[key] = ToolReceipt(
-                event_id,
-                step,
-                name,
-                detail or "unknown",
-                "unknown",
-                change,
-                detail != "read",
-            )
-        elif key in receipts and kind in {"task.confirmed", "task.skipped"}:
-            receipts[key] = replace(
-                receipts[key],
-                outcome=kind.removeprefix("task."),
-                needs_confirmation=False,
-            )
-        elif key in receipts and kind in {
-            "tool.succeeded",
-            "tool.cancelled",
-            "tool.failed",
-            "tool.denied",
-        }:
-            ambiguous = kind == "tool.cancelled" or (
-                kind == "tool.failed" and detail in {"timeout", "execution_error"}
-            )
-            receipts[key] = replace(
-                receipts[key],
-                outcome=kind.removeprefix("tool."),
-                needs_confirmation=ambiguous and receipts[key].effect != "read",
-            )
-    return tuple(checkpoints), receipts
+        evidence.add(*row)
+    return tuple(evidence.checkpoints), evidence.receipts
+
+
+def current_verification(db: sqlite3.Connection, turn: str) -> Verification:
+    """Read only this turn's receipts, including the latest sandbox review state."""
+    if schema_version(db) < 32:
+        return Verification()
+    (last,) = db.execute(
+        "SELECT last_event FROM task_checkpoints WHERE turn_id=?", (turn,)
+    ).fetchone()
+    points, receipts = _progress(db, turn, last)
+    return verify(points, tuple(receipts.values()))
 
 
 def _action(status: str, receipts: tuple[ToolReceipt, ...], resumable: bool) -> str:

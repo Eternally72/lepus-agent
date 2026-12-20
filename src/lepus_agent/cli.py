@@ -26,6 +26,7 @@ async def ask(
     on_answer: Callable[[str], None] | None = None,
     resumable: bool = False,
     resume_number: int | None = None,
+    detect_loops: bool = True,
 ) -> str:
     if policy and not policy.search_url and settings.search_url:
         policy = replace(policy, search_url=settings.search_url)
@@ -38,6 +39,7 @@ async def ask(
             session_id=session_id,
             budget=settings.budget,
             max_steps=settings.max_steps,
+            detect_loops=detect_loops,
             policy=policy,
             memory_policy=settings.memory,
             skill_policy=settings.skills,

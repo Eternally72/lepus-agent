@@ -60,6 +60,7 @@ async def run_agent(
     dialogue: DialogueIndex | None = None,
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
     max_steps: int = 3,
+    detect_loops: bool = True,
     now: Clock = system_time,
     on_trace: Observer | None = None,
     record_runs: bool = False,
@@ -72,6 +73,8 @@ async def run_agent(
     """Run one turn against a profile and commit its messages on success."""
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("max_steps 必须为正整数")
+    if type(detect_loops) is not bool:
+        raise ValueError("detect_loops 必须为布尔值")
     if type(record_runs) is not bool:
         raise ValueError("record_runs 必须为布尔值")
     if policy is not None and tool_policy is not None:
@@ -202,6 +205,7 @@ async def run_agent(
                 provider,
                 history=history,
                 max_steps=max_steps,
+                detect_loops=detect_loops,
                 on_trace=trace,
                 system_prompt=system,
                 tools=tools,
@@ -214,6 +218,7 @@ async def run_agent(
                 events=events,
                 policy=tool_policy,
                 journal=journal,
+                verification=recorder.verification,
             )
             with trace.span("turn.commit"):
                 recorder.complete(prompt, result, memory)
