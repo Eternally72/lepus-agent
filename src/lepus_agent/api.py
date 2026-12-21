@@ -61,7 +61,11 @@ from .schedules.store import (
     resume_schedule,
 )
 from .shared.references import MemoryReference
+from .skills.learning import create_draft as create_skill_draft
+from .skills.learning import from_turns as skill_material_from_turns
 from .skills.policy import SkillPolicy
+from .skills.releases import preview_release as preview_skill_release
+from .skills.releases import publish_release as publish_skill
 from .tasks.controls import resolve_task
 from .tasks.history import Checkpoint, Task, ToolReceipt, list_tasks, read_task
 from .tasks.snapshots import TaskPaused, request_pause
@@ -171,6 +175,7 @@ __all__ = [
     "assess",
     "cancel_schedule",
     "create_schedule",
+    "create_skill_draft",
     "decide",
     "declare",
     "discard_task",
@@ -190,8 +195,10 @@ __all__ = [
     "openai_provider",
     "pause_schedule",
     "pending",
+    "preview_skill_release",
     "profiles",
     "propose_workflow",
+    "publish_skill",
     "publish_workflow",
     "read_run",
     "read_task",
@@ -213,6 +220,7 @@ __all__ = [
     "sandbox_status",
     "schedule_result",
     "set_plugin_enabled",
+    "skill_material_from_turns",
     "token_balance",
     "tool_grants",
     "topics",
