@@ -25,6 +25,85 @@ class GroundingTests(unittest.TestCase):
             on_trace=self.events.append,
         )
 
+    def test_named_field_filters_sibling_claims_from_atoms_and_summaries(self):
+        fact = self.store.record("云岭集市的地址为东堤。", aliases=["云岭集市"])
+        self.store.record("云岭集市的主办单位为南风社。", aliases=["云岭集市"])
+        self.store.record("云岭集市分会的费用为十元。")
+        for mode in (False, "auto"):
+            engine = self.engine(mode)
+            engine.prepare("请问云岭集市的费用是多少？")
+            self.assertTrue(engine.snapshot.hits)
+            self.assertFalse(engine.context_references())
+            engine.prepare("云岭集市的地点在哪里？")
+            self.assertEqual(
+                [r.sources for r in engine.context_references()], [((fact.id, 1),)]
+            )
+            engine.prepare("请问云岭集市的地址和主办单位是什么？")
+            self.assertIn("南风社", str(engine.references()))
+            self.assertIn("东堤", str(engine.references()))
+        self.assertIn(fact, [h.memory for h in api.recall(self.store, "云岭集市").hits])
+
+    def test_time_qualifiers_do_not_substitute_another_event_or_hide_paragraphs(self):
+        self.store.record("飞泉剧场的售票时间为周五。")
+        engine = self.engine()
+        engine.prepare("飞泉剧场的开演日期是哪天？")
+        self.assertFalse(engine.references())
+        engine.prepare("飞泉剧场的售票日期是哪天？")
+        self.assertIn("周五", str(engine.references()))
+        self.store.record("飞泉剧场的地址为西巷。开演定在周六。")
+        engine.prepare("飞泉剧场的开演日期是哪天？")
+        self.assertIn("周六", str(engine.references()))
+
+    def test_indirect_lookup_uses_exact_entity_and_revalidates_its_bridge(self):
+        supplier = self.store.record("山谷营地的供应商为千禾商行。")
+        office = self.store.record("千禾商行的联系电话为67001234。")
+        for i in range(28):
+            self.store.record(f"千禾商行分部{i}的电话为123456。")
+        self.store.record("千禾商行的电话为654321。", global_scope=True)
+        for mode in (False, "auto"):
+            engine = self.engine(mode)
+            engine.prepare("请问山谷营地的供应商的电话是多少？")
+            self.assertEqual(
+                [r.sources for r in engine.context_references()],
+                [((supplier.id, 1), (office.id, 1))],
+            )
+        self.store.revise(supplier.id, 1, "山谷营地的供应商为晴山农场。")
+        self.assertNotIn("67001234", str(engine.references()))
+
+    def test_indirect_schedule_requires_one_team_and_yields_to_direct_evidence(self):
+        roster = self.store.record("巡检队的轮值时间为周六。")
+        self.store.record("巡检队支部的值守日为周二。")
+        team = self.store.record("海滨公园的维护团队为巡检队。")
+        question = "海滨公园的排班表是什么？"
+        for mode in (False, "auto"):
+            engine = self.engine(mode)
+            engine.prepare(question)
+            self.assertEqual(
+                [h.memory for h in engine.snapshot.hits[:2]], [team, roster]
+            )
+            self.assertIn("周六", str(engine.references()))
+            self.assertNotIn("周二", str(engine.references()))
+
+        self.store.record("海滨公园的管理部门为运营部。")
+        engine.prepare(question)
+        self.assertNotIn("周六", str(engine.references()))
+        self.store.record("海滨公园的当班安排为周日。")
+        engine.prepare(question)
+        self.assertIn("周日", str(engine.references()))
+        self.assertNotIn("周六", str(engine.references()))
+
+    def test_neither_negated_links_nor_ambiguous_values_can_supply_a_roster(self):
+        denial = self.store.record("甲岛的管理部门不是晴川公司。")
+        self.store.record("晴川公司的轮值时间为周四。")
+        engine = self.engine()
+        query = "甲岛的排班安排是什么？"
+        engine.prepare(query)
+        self.assertNotIn("周四", str(engine.references()))
+        self.store.revise(denial.id, 1, "甲岛的管理部门为晴川公司。")
+        self.store.record("晴川公司的排班表为周三。")
+        engine.prepare(query)
+        self.assertFalse(engine.references())
+
     def test_provisional_fact_is_not_an_unrelated_requested_field(self):
         temporary = self.store.record(
             "云帆跑团 888E259 的临时联络点1为春树站。",

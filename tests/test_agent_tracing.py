@@ -284,6 +284,18 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         source, _ = frame["injected"][0]["sources"][0]
         self.assertIn(source, visible)
 
+    async def test_an_indirect_fact_does_not_travel_without_its_long_bridge(self):
+        with api.open_local_memory(self.home, workspace=self.workspace) as store:
+            place = "海棠岭自然博物馆第二展厅入口服务站"
+            store.record(f"{place}的运营团队为红枫协会。")
+            fact = store.record("红枫协会的排班表为周五。")
+        full, visible, frame = await self.budgeted_request(
+            f"{place}的值班日是哪天？", 85
+        )
+        self.assertIn(fact.content, full)
+        self.assertNotIn(fact.content, visible)
+        self.assertFalse(frame["injected"])
+
     async def test_compact_references_preserve_warnings_and_requested_profiles(self):
         with api.open_local_memory(self.home, workspace=self.workspace) as store:
             fact = store.record("北河营地设在水杉林。", confidence=0.2)

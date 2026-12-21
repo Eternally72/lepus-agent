@@ -90,6 +90,44 @@ def _score(
     return SkillMatch(item, score, reason, strong)
 
 
+def unique_label(registry: SkillRegistry, query: str) -> SkillMatch | None:
+    """A unique literal beats every description-only match by at least 20."""
+    # Only use the shortcut when literal labels are covered by the tokens.
+    # Mixed scripts can match a substring across a token boundary.
+    if not re.fullmatch(r"[a-z0-9]+(?:[ -][a-z0-9]+)*|[\u3400-\u9fff]+", query):
+        return None
+    tokens = set(terms(query))
+    words = set(query_terms(query)) - _STOP
+    if not words or len(tokens) > 64:
+        return None
+    expression = " OR ".join(f'"{word}"' for word in sorted(tokens))
+    rows = registry.db.execute(
+        """SELECT s.id FROM skill_fts JOIN skills s ON s.id=skill_fts.rowid
+           WHERE skill_fts MATCH ? AND s.workspace IN ('',?)
+             AND s.enabled=1 AND s.status='ready' LIMIT ?""",
+        (
+            "{name aliases} : (" + expression + ")",
+            registry.workspace,
+            VISIBLE_LIMIT + 1,
+        ),
+    ).fetchall()
+    # Shared tokens can belong to different names. Prove uniqueness only
+    # when the entire shortlist fits, otherwise use the ordinary ranking.
+    if len(rows) > VISIBLE_LIMIT:
+        return None
+    found = None
+    for (skill_id,) in rows:
+        item = registry.get(skill_id)
+        hit = _score(item, query, words, "", "")
+        if not hit or hit.reason == "lexical":
+            continue
+        labels = " ".join((item.name, *item.aliases, *item.local_aliases))
+        if found or words.isdisjoint(terms(labels)):
+            return None
+        found = hit
+    return found
+
+
 def search_skills(
     registry: SkillRegistry, query: str, *, category: str | None = None
 ) -> list[SkillMatch]:
