@@ -98,9 +98,7 @@ def clean_forgotten(db: sqlite3.Connection) -> None:
                         ).fetchone()
                     ):
                         raise ValueError("保留用户改动")
-                    directory.write(
-                        name, _ERASED, expected=digest, token=uuid4().hex
-                    )
+                    directory.write(name, _ERASED, expected=digest, token=uuid4().hex)
             except OSError, ValueError:
                 logger.warning(
                     "已暂停技能 #%s，托管文件无法安全清理，请手动核对", skill

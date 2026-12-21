@@ -5,6 +5,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from lepus_agent.storage.database import read_timeout
+
 from . import usage
 from .actions import actions
 from .providers import arguments
@@ -73,7 +75,7 @@ class Menu:
         self._home = home
         self._counts = usage.counts(home)
         self._path: tuple[str, ...] = ()
-        self._arguments: list[Choice] = []
+        self._arguments: list[Choice] | None = []
         self.surface = surface
         self.items: list[Choice] = []
         self.index = 0
@@ -112,21 +114,27 @@ class Menu:
             parts[0] = canonical_name(parts[0], self.surface)
         self._start = cursor - len(prefix)
         path = tuple(parts)
-        if path != self._path:
+        if path != self._path or self._arguments is None:
             self._path = path
             self._arguments = []
             if self._home and path:
                 try:
-                    self._arguments = [
-                        Choice(*row, dynamic=True)
-                        for row in arguments(
-                            self._home, path, self.surface, self._skill_activation
-                        )
-                    ]
+                    with read_timeout.set(0.0):
+                        self._arguments = [
+                            Choice(*row, dynamic=True)
+                            for row in arguments(
+                                self._home, path, self.surface, self._skill_activation
+                            )
+                        ]
+                except sqlite3.OperationalError:
+                    # Retry the same command path on the next keystroke.
+                    self._arguments = None
                 except OSError, ValueError, sqlite3.Error:
                     # A missing or busy catalog must not break editing.
                     pass
-        self.items = choices(prefix, self.surface, path, self._arguments, self._counts)
+        self.items = choices(
+            prefix, self.surface, path, self._arguments or [], self._counts
+        )
 
     def visible(self, limit: int) -> list[tuple[Choice, bool]]:
         start = max(0, min(self.index - limit // 2, len(self.items) - limit))

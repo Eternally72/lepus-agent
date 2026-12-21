@@ -17,6 +17,12 @@ _TERMINAL = {
 RETENTION = 24 * 60 * 60
 
 
+class TaskPaused(ValueError):
+    def __init__(self, number: int):
+        self.number = number
+        super().__init__(f"任务 #{number} 已暂停。输入 /task resume {number} 继续。")
+
+
 def record_checkpoint(
     db: sqlite3.Connection,
     workspace: Path,
@@ -61,6 +67,16 @@ def record_checkpoint(
         )
         return
     if event.kind.startswith("turn.") and schema_version(db) >= 33:
+        # Serialize the last pause check with the answer commit. This also
+        # covers a resumed turn whose last reply is already in the snapshot.
+        if event.kind == "turn.completed":
+            paused = db.execute(
+                """SELECT number FROM task_snapshots JOIN task_checkpoints USING(turn_id)
+                   WHERE turn_id=? AND pause_requested=1""",
+                (event.turn_id,),
+            ).fetchone()
+            if paused:
+                raise TaskPaused(paused[0])
         db.execute("DELETE FROM task_snapshots WHERE turn_id=?", (event.turn_id,))
     status = _TERMINAL.get(
         event.kind, "waiting" if event.kind == "tool.approval_requested" else "running"

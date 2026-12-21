@@ -11,6 +11,69 @@ from tests.test_agent_tracing import ANSWER, Scripted
 
 
 class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rejected_response_settles_reported_usage_without_committing(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, Mock
+
+        client = Mock(max_retries=0)
+        client.chat.completions.create = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[SimpleNamespace(finish_reason="length", message=None)],
+                usage=SimpleNamespace(
+                    prompt_tokens=44,
+                    completion_tokens=17,
+                    total_tokens=61,
+                    prompt_cache_hit_tokens=11,
+                ),
+            )
+        )
+        with self.assertRaisesRegex(api.ProviderError, "length"):
+            await api.run_agent(
+                "截断",
+                api.OpenAIProvider(client, "offline"),
+                **self.scope,
+                record_runs=True,
+                limits=api.TokenLimits(project=100_000),
+            )
+        balance = api.token_balance(**self.scope)
+        self.assertEqual((balance.project, balance.project_pending), (61, 0))
+        (run,) = api.list_runs(**self.scope)
+        self.assertEqual((run.status, run.committed), ("error", False))
+        (usage,) = api.usage_summary(**self.scope)
+        self.assertEqual(
+            (usage.requests, usage.reported, usage.total_tokens, usage.cached_tokens),
+            (1, 1, 61, 11),
+        )
+
+    async def test_approval_cannot_redirect_profile_or_project_during_turn(self):
+        import os
+        from contextlib import chdir
+
+        other = self.work / "other"
+        other.mkdir()
+
+        async def approve(call):
+            os.chdir(other)
+            return True
+
+        call = api.ToolCall(
+            "note", "memory", '{"action":"add","target":"user","content":"tea"}'
+        )
+        with chdir(self.work):
+            await api.run_agent(
+                "记住偏好",
+                Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER),
+                home=Path("profile"),
+                workspace=Path("."),
+                record_runs=True,
+                policy=api.ToolPolicy(confirm=approve),
+            )
+        self.assertFalse((other / "profile").exists())
+        self.assertEqual((self.home / "memories/USER.md").read_text().strip(), "tea")
+        self.assertEqual(len(api.list_tasks(**self.scope)), 1)
+        self.assertEqual(len(api.list_runs(**self.scope)), 1)
+        self.assertFalse(api.list_runs(home=self.home, workspace=other))
+
     def setUp(self):
         self.work = Path(self.enterContext(TemporaryDirectory()))
         self.home = self.work / "profile"

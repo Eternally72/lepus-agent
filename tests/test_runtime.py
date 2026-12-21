@@ -2,7 +2,7 @@ import io
 import json
 import sqlite3
 import unittest
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import chdir, closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
@@ -168,10 +168,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
 class ProjectReadingTests(unittest.TestCase):
     def test_cli_reads_project_readme_and_traces_to_stderr(self):
-        root = Path(__file__).resolve().parents[1]
-        lines = (root / "README.md").read_text().splitlines()
-        command = "uv run python -m unittest discover -s tests -v"
-        line = lines.index(command) + 1
+        root = Path(self.enterContext(TemporaryDirectory()))
+        project = root / "sample"
+        project.mkdir()
+        command = "python -m unittest discover"
+        line = 3
+        (project / "README.md").write_text(
+            f"# 示例项目\n运行测试\n{command}\n其他说明\n", encoding="utf-8"
+        )
 
         async def complete(messages, *, tools):
             if not isinstance(messages[-1], ToolResult):
@@ -186,18 +190,18 @@ class ProjectReadingTests(unittest.TestCase):
             return AssistantMessage(messages[-1].content)
 
         with (
-            TemporaryDirectory(dir=root) as home,
+            chdir(project),
+            patch("lepus_agent.config.PROJECT_ROOT", root),
             patch.dict(
                 "os.environ",
                 {
-                    "LEPUS_HOME": home,
+                    "LEPUS_HOME": "profile",
                     "LEPUS_MODEL": "fake",
                     "LEPUS_API_KEY": "test",
                     "LEPUS_BASE_URL": "https://example.test/v1",
                 },
                 clear=True,
             ),
-            patch("pathlib.Path.cwd", return_value=root),
             patch(
                 "sys.argv",
                 [

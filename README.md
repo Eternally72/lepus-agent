@@ -21,17 +21,24 @@
 
 ## 快速开始
 
-项目使用 [uv](https://docs.astral.sh/uv/) 管理依赖，开发环境使用 Python 3.14.6。
+项目使用 [uv](https://docs.astral.sh/uv/) 管理依赖，开发环境使用 Python 3.14.6。以下命令使用 POSIX Shell。首次同步需要下载 Python 和依赖。
 
 ```bash
 git clone https://github.com/Eternally72/lepus-agent.git
 cd lepus-agent
 uv sync --locked
+./start_cli.sh '/help'
 ```
 
 运行 **`./start_cli.sh`** 进入行式对话，或运行 **`./start_tui.sh`** 打开全屏界面。常用快捷键显示在底栏，按 `F2` 可[预览和切换主题](docs/usage.md#tui)。未配置模型时也能浏览本地会话和管理技能。
 
-首次提问前，在项目根目录创建 `.env`，参照 [`.env.example`](.env.example) 填入同一服务的三个值。下面的项目阅读示例需要模型支持工具调用。
+看到包含 `/sessions`、`/skills` 的命令列表即表示本地入口可用。首次提问前，在项目根目录准备配置。已有 `.env` 会保留。
+
+```sh
+test -e .env || cp .env.example .env
+```
+
+编辑 `.env`，填入同一个 Chat Completions 兼容服务的三个值。其余设置可先保留[示例文件](.env.example)中的默认值。下面的项目阅读示例需要模型支持工具调用。
 
 ```dotenv
 LEPUS_BASE_URL=https://your-provider.example/v1
@@ -44,6 +51,8 @@ LEPUS_API_KEY=your-api-key
 ```bash
 uv run lepus "用一句话介绍天兔座。"
 ```
+
+从其他目录启动时，用脚本的完整路径。当前目录是 Agent 工作区，源码安装的配置与资料仍保存在 Lepus 项目中。遇到启动或权限问题时，可先按[安装验收与排查](docs/engineering.md#q06-安装验收与排查)检查。
 
 直接提问即可。Lepus 默认能查找文件、搜索正文和查看时间。在普通 Git 仓库根目录启动时，还能查看变更和差异。读取网页前会先征求你的同意。[查看工具与权限](docs/usage.md#可选工具组)
 
@@ -86,7 +95,7 @@ uv run lepus "用一句话介绍天兔座。"
 
 ## 参与开发
 
-查看[后续开发计划与验收进度](docs/development-plan.md)。
+查看[开发计划与验收进度](docs/development-plan.md)、[更新记录](CHANGELOG.md)和[工程整理与复验步骤](docs/engineering.md)。[独立评测仓库](https://github.com/Eternally72/lepus-benchmark)提供记忆问答和工具验收的协议、结果与适用范围。
 
 从 [Agent Loop](src/lepus_agent/core/loop.py) 看一次问答如何调用模型和工具。模块分工见[开发指南](docs/development.md)，设计细节见[记忆架构](docs/memory-architecture.md)、[技能方案](docs/skills-plan.md)和[存储与事务](docs/storage-refactor.md)。
 
@@ -95,7 +104,7 @@ uv run lepus "用一句话介绍天兔座。"
 在仓库根目录运行离线测试，无需真实 API Key。
 
 ```bash
-uv run python -m unittest discover -s tests -v
+sh scripts/check.sh offline
 ```
 
 ---

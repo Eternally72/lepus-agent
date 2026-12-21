@@ -101,6 +101,10 @@ def _decode_response(response: ChatCompletion) -> AssistantMessage:
     reasoning = getattr(message, "reasoning_content", None)
     if reasoning is not None and not isinstance(reasoning, str):
         raise ProviderError("模型返回了无效的 reasoning_content")
+    return AssistantMessage(content, calls, reasoning, usage=_decode_usage(response))
+
+
+def _decode_usage(response: ChatCompletion) -> TokenUsage | None:
     usage = getattr(response, "usage", None)
     prompt = getattr(usage, "prompt_tokens", None)
     output = getattr(usage, "completion_tokens", None)
@@ -117,7 +121,7 @@ def _decode_response(response: ChatCompletion) -> AssistantMessage:
             cached = (
                 prompt - miss if type(miss) is int and 0 <= miss <= prompt else None
             )
-    counts = (
+    return (
         TokenUsage(
             prompt,
             output,
@@ -127,7 +131,6 @@ def _decode_response(response: ChatCompletion) -> AssistantMessage:
         if all(type(count) is int and count >= 0 for count in (prompt, output))
         else None
     )
-    return AssistantMessage(content, calls, reasoning, usage=counts)
 
 
 class OpenAIProvider:
@@ -201,7 +204,11 @@ class OpenAIProvider:
         except APIError as exc:
             raise ProviderError("模型服务响应异常") from exc
 
-        reply = _decode_response(response)
+        try:
+            reply = _decode_response(response)
+        except ProviderError as exc:
+            exc.usage = _decode_usage(response)
+            raise
         # Some compatible gateways put an unparsed call in the text channel
         # after a tool result. Never execute or commit it as a user answer.
         if (
@@ -212,7 +219,9 @@ class OpenAIProvider:
                 ("<｜｜DSML｜｜", "<｜DSML｜", "<||DSML||")
             )
         ):
-            raise ProviderError("模型返回了未解析的工具标记，无法作为回答")
+            error = ProviderError("模型返回了未解析的工具标记，无法作为回答")
+            error.usage = reply.usage
+            raise error
         return reply
 
 

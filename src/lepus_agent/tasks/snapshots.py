@@ -15,17 +15,11 @@ from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tools.base import ToolCall, ToolResult
 from lepus_agent.tools.progress import arguments_key
 
-from .checkpoints import RETENTION
+from .checkpoints import RETENTION, TaskPaused
 from .history import ToolReceipt, _progress
 
 MAX_BYTES = 2 * 1024 * 1024
 UNAVAILABLE = "当前项目没有可恢复的该任务，可能已经完成、放弃或过期"
-
-
-class TaskPaused(ValueError):
-    def __init__(self, number: int):
-        self.number = number
-        super().__init__(f"任务 #{number} 已暂停。输入 /task resume {number} 继续。")
 
 
 def task_target(number: int, *, home: Path, workspace: Path) -> tuple[str, int]:

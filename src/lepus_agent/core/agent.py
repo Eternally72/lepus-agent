@@ -72,6 +72,9 @@ async def run_agent(
     resume_number: int | None = None,
 ) -> str:
     """Run one turn against a profile and commit its messages on success."""
+    # Callbacks may change cwd. Preserve the profile path for symlink checks.
+    home = home.absolute()
+    workspace = workspace.resolve()
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("max_steps 必须为正整数")
     if type(detect_loops) is not bool:
@@ -132,7 +135,7 @@ async def run_agent(
                 budget,
                 trace,
                 session.db,
-                scope_key(str(workspace.resolve())),
+                scope_key(str(workspace)),
                 scope_key(session_id),
                 used=journal.spent if journal else 0,
                 save_usage=journal.save_usage if journal else None,

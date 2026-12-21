@@ -24,6 +24,31 @@ ALLOW = api.ToolPolicy({"memory": api.Permission.ALLOW})
 
 
 class ResumeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pause_on_resume_with_cached_answer_still_defers_commit(self):
+        provider = model(api.AssistantMessage("已完成"))
+        delivered = []
+        with self.assertRaises(api.TaskPaused):
+            await self.start(
+                provider,
+                on_event=self.pause_after("model.started"),
+                on_answer=delivered.append,
+            )
+        with self.assertRaises(api.TaskPaused):
+            await api.resume_task(
+                1,
+                provider,
+                **self.scope,
+                on_event=self.pause_after("task.resumed"),
+                on_answer=delivered.append,
+            )
+        self.assertEqual(delivered, [])
+        result = await api.resume_task(
+            1, provider, **self.scope, on_answer=delivered.append
+        )
+        self.assertEqual(result, "已完成")
+        self.assertEqual(delivered, ["已完成"])
+        provider.complete.assert_awaited_once()
+
     async def test_missing_budget_on_resume_does_not_drop_original_limit(self):
         reply = api.AssistantMessage(
             tool_calls=(WRITE,), usage=api.TokenUsage(100000, 1)

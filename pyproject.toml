@@ -20,6 +20,12 @@ lepus-tui = "lepus_agent.lepus_tui.main:main"
 lepus-memory = "lepus_agent.lepus_cli.memory:main"
 lepus-skill = "lepus_agent.lepus_cli.skills:main"
 
+[dependency-groups]
+lint = ["ruff==0.17.1"]
+
+[tool.ruff]
+target-version = "py314"
+
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12.0"]
 build-backend = "uv_build"
