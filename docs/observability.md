@@ -91,7 +91,8 @@ for run in api.list_runs(**scope):
 | `memory.recall.graph` | `intent="mixed"` 表示选择两种关系。`skipped="direct"` 表示直接查事实，`weak_seeds` 表示缺少可定位的线索，`identifier_mismatch` 表示有主题重叠但没有编号匹配。以 `seeds` 非空统计尝试扩散的比例，以 `added > 0` 统计扩散找到新候选的比例。分母均为同组的检索次数 |
 | `memory.recall.graph` | `reference_edges` 是 `edges` 中由原文编号临时补查的边数。路径用 `identifier_reference` 标注，不记录原始编号。补查每个起点、每跳至多做一次 FTS 查询，读取第二条匹配仅用于排除歧义。是否最终使用仍以 `context.prepare.injected` 为准 |
 | `memory.recall.diversity` | `enabled`、`max_per_session`、`keep_top` 标记配置。执行时，`groups_before` 和 `groups_after` 统计截取范围内词法证据的不同来源组数，`changed` 反映候选顺序是否改变。`elapsed_ms` 包含批量查询来源的耗时。不会输出原始会话名 |
-| `memory.recall.ranked[]` | `base_rank`、`lifecycle_rank`、`rank` 依次对应融合后、生命周期调整后、多样性调整后的名次。`rank_delta` 是首尾名次之差 |
+| `memory.recall.ranked[]` | `base_rank`、`lifecycle_rank`、`rank` 依次对应融合后、生命周期调整后和最终名次。`rank_delta` 是首尾名次之差 |
+| `memory.recall.note_pairs` | 可选的带标题笔记配对，按顺序记录两条直接命中的来源 ID。可用 `ranked` 核对版本。配对仅影响排序，不写入关系边，是否注入仍以 `context.prepare.injected` 为准 |
 | `memory.references` | `graph_selected` 是交给上下文预算的纯图 L0 来源数。`graph_max_sources` 是本次上限。`dropped` 里的 `graph_max_sources` 表示超额，`invalid_path` 表示路径缺少可复核的前置版本 |
 | `memory.references.dropped[]` | `identifier_mismatch`、`entity_mismatch`、`scope_mismatch` 和 `attribute_mismatch` 分别表示编号、主体、资料范围和属性不符。排除只影响本轮自动注入 |
 | `memory.recall.property_link`、`memory.dialogue.property_link` | 对已识别的间接属性问题，按顺序记录中间主体和目标事实的来源 ID、版本。后一次精确查找可补入初筛外的记录，对话索引不会为补入项虚构相似度。两条来源一起通过预算后才在 `context.prepare.injected` 中形成一条 `key="property_link"` 的 L0 引用 |

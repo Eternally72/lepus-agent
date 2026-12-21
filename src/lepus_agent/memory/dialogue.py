@@ -11,6 +11,7 @@ from lepus_agent.shared.lexical import normalize, query_terms, terms
 
 from .dialogue_search import SearchPlan, comparison, explore, followup_terms, inventory
 from .policy import RetrievalConfig
+from .slots import Slots, reports_event
 
 type Similarity = Callable[[str], Mapping[int, float]]
 
@@ -143,7 +144,7 @@ class DialogueRanker:
             for word, tf in counter.items():
                 self.postings[word].append((i, tf * 2.2 / (tf + discount)))
 
-    def _lexical(self, words: set[str]) -> Counter:
+    def _lexical(self, words: set[str] | frozenset[str]) -> Counter:
         scores = Counter()
         for word in sorted(words):
             docs = self.postings.get(word, ())
@@ -168,6 +169,9 @@ class DialogueRanker:
                 or not missing[speaker].isdisjoint(self.words[i])
             ):
                 yield i
+
+    def details(self, i: int, words: set[str]) -> frozenset[str]:
+        return self.words[i] - _COMMON - self.people - words - {"yes"}
 
     def topic_links(self, i: int, targets: frozenset[str], query_words: set[str]):
         """Look up distinctive new terms without sending a turn to a scorer."""
@@ -281,6 +285,7 @@ class DialogueRanker:
             topic,
             followup_terms(question),
             compare,
+            Slots.parse(question),
         )
 
     def select(
@@ -328,9 +333,25 @@ class DialogueRanker:
                 # A name alone can dominate the original cosine. Prefer the
                 # name-free query or lexical evidence for the second pass.
                 eligible = set(bm25).union(focused if refine and plan.topic else dense)
+                family = (
+                    self._lexical(plan.slots.relatives) if plan.topic else Counter()
+                )
+                peak_family = max(family.values(), default=1.0)
+                eligible.update(family)
+                missing = set(self._uncovered(pool, eligible, targets, words))
+                # Another event may be in an already represented session.
+                # Reuse existing similarities. The usual topic gate still
+                # prevents a name-only result from evicting a direct answer.
+                if plan.topic and plan.historical:
+                    missing.update(
+                        i
+                        for i in dense
+                        if i not in pool
+                        and self.speakers[i] in targets
+                        and reports_event(self.turns[i].text)
+                    )
                 residual = {
-                    i: relevance(i)
-                    for i in self._uncovered(pool, eligible, targets, words)
+                    i: relevance(i) + 0.35 * family[i] / peak_family for i in missing
                 }
             values = {i: relevance(i) for i in pool}
             picks = explore(

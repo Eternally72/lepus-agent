@@ -13,8 +13,9 @@ from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tracing import Observer, trace_for
 
 from .diversity import session_order
+from .evidence_order import group_notes
 from .graph import pagerank
-from .grounding import NamedLookup
+from .grounding import NamedLookup, destination
 from .identifiers import references
 from .lexical import weak_overlap
 from .lifecycle import Signals, assess
@@ -73,7 +74,14 @@ def focus_property(
     """Resolve explicit possessives with bounded, same-scope phrase lookups."""
     if not hits or any(not h.direct for h in hits):
         return hits, None
-    lookup = NamedLookup.resolve(normalize(query), (h.memory for h in hits))
+    question = normalize(query)
+    lookup = NamedLookup.resolve(question, (h.memory for h in hits))
+    if not lookup and adaptive and config.graph_weight and config.graph_max_sources:
+        route = destination(question, (h.memory for h in hits))
+        if route is not None:
+            trips, lookup = route
+            trip_ids = {item.id for item in trips}
+            hits = [h for h in hits if h.memory.id in trip_ids]
     if not lookup or not lookup.bridges:
         return hits, lookup
     if lookup.next_fields:
@@ -498,6 +506,20 @@ def recall(
                 details,
                 adaptive=mode == "auto",
             )
+            if (
+                mode == "auto"
+                and config.graph_weight
+                and config.graph_max_sources
+                and graph_timeout
+                and not fallback
+                and not connected
+                and not lookup
+                and not config.diversity_enabled
+                and len(hits) > 1
+                and exact not in hits[0].memory.aliases
+                and all(h.direct for h in hits)
+            ):
+                hits = group_notes(exact, hits, config, details)
         if trace:
             # Compare the same fused candidates without lifecycle adjustment.
             direct_hits = [h for h in hits if h.lexical_rank]

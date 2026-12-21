@@ -7,6 +7,7 @@ from itertools import islice
 from typing import TYPE_CHECKING
 
 from .policy import RetrievalConfig
+from .slots import Slots
 
 if TYPE_CHECKING:
     from .dialogue import DialogueRanker
@@ -42,6 +43,7 @@ class SearchPlan:
     topic: str | None
     follow: tuple[str, ...]
     compare: bool
+    slots: Slots
 
     @property
     def collect(self) -> bool:
@@ -125,6 +127,8 @@ def _supplement(index, config, plan, pool: _Pool, words, residual, stages):
         for j in chosen:
             if index.speakers[j] not in covered or not words.isdisjoint(index.words[j]):
                 continue
+            if plan.topic and not plan.slots.relatives.isdisjoint(index.words[j]):
+                continue
             if j in origins and origins[j][1] == "adjacent":
                 continue
             if slots > 1 and any(
@@ -204,6 +208,16 @@ def explore(
             for j in (i - 1, i + 1)
         )
         pool.values[i] += strength * (before + max(before, after)) / 3
+        if (
+            plan.collect
+            and plan.topic
+            and before
+            and index.speakers[i] in plan.targets
+            and index.speakers[i - 1] != index.speakers[i]
+            and index.turns[i - 1].text.rstrip().endswith(("?", "？"))
+            and not words.isdisjoint(index.words[i - 1])
+        ):
+            pool.values[i] += strength * before * 2 / 3
 
     return _select_sources(index, config, plan, pool, weights, words)
 
@@ -221,8 +235,15 @@ def _select_sources(index, config, plan, pool: _Pool, weights, words):
                 speaker *= 1.3
         elif plan.collect and index.speakers[i] in targets:
             text = index.turns[i].text
+            speaker *= plan.slots.weight(text, index.words[i])
             if _SELF_REPORT.search(text):
                 speaker *= 1.3
+                if (
+                    not i
+                    or index.turns[i - 1].session != index.turns[i].session
+                    or index.turns[i - 1].text.rstrip().endswith(("?", "？"))
+                ):
+                    speaker *= 1.35
                 if (
                     plan.historical
                     and len(values) > config.recall_limit
@@ -247,13 +268,41 @@ def _select_sources(index, config, plan, pool: _Pool, weights, words):
     speakers = set()
     selected = set()
     uncovered = set(words)
+    mentioned = defaultdict(list)
+    details = (
+        {i: index.details(i, words) for i in values}
+        if plan.collect and not personal
+        else {}
+    )
+    followups = defaultdict(set)
+    # A / question / A can describe two parts of a single event. Only pair
+    # independently available sources, never create a new retrieval path.
+    if not personal and not plan.many and plan.slots.detail:
+        for i in values:
+            if (
+                i - 2 in values
+                and index.speakers[i] in targets
+                and index.speakers[i] == index.speakers[i - 2] != index.speakers[i - 1]
+                and index.turns[i].session
+                == index.turns[i - 1].session
+                == index.turns[i - 2].session
+                and index.turns[i - 1].text.rstrip().endswith(("?", "？"))
+            ):
+                followups[i].add(i - 2)
+                followups[i - 2].add(i)
 
     def priority(i):
         # Prefer a specifically requested relation over an equally close
         # digression. This selection bonus is never propagated again.
         relation = len(paths[i]) > 1 and paths[i][-2] == "followup"
         benefit = 1.25 if relation else 1.0
+        if i in followups and not followups[i].isdisjoint(selected):
+            benefit *= 1.55
         if plan.many:
+            if details.get(i) and any(
+                details[i] <= prior for prior in mentioned[index.speakers[i]]
+            ):
+                benefit *= 0.5
             if (
                 plan.collect
                 and selected
@@ -282,6 +331,8 @@ def _select_sources(index, config, plan, pool: _Pool, weights, words):
         i = max(pending, key=priority)
         pending.remove(i)
         selected.add(i)
+        if i in details:
+            mentioned[index.speakers[i]].append(details[i])
         uncovered.difference_update(index.words[i])
         if len(paths[i]) > 1:
             linked += 1

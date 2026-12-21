@@ -42,6 +42,11 @@ _EQUIVALENTS = {entry: family for family in _FIELDS for entry in family}
 _WHEN = ("时间", "日期", "日子")
 _ROSTER = re.compile(r"(?:排班|值班|轮班|当班|值守|轮值)(?:表|日|日期|时间|日程|安排)?")
 _TEAM = re.compile(r"(?:团队|小组|部门|班组|单位)$")
+_DESTINATION = re.compile(
+    r"(?:请问)?(?P<anchor>[\u3400-\u9fff]{1,10}?(?:本|下|上|这)?(?:周|星期)[一二三四五六日天])"
+    r"(?:要|准备|打算|会|将)?去(?:哪里|哪儿?|什么地方)\??"
+)
+_TRIP = re.compile(r"(?:要|准备|打算|会|将)?(去|前往|参加|出席|参与)([\w-]{2,40})")
 
 
 def _fields(field: str) -> tuple[str, ...]:
@@ -172,6 +177,37 @@ class NamedLookup:
                 return None
             target = item
         return target
+
+
+def destination(
+    query: str, records: Iterable[Memory]
+) -> tuple[list[Memory], NamedLookup | None] | None:
+    """Keep an explicit weekday verbatim. Never guess which week was meant."""
+    match = _DESTINATION.fullmatch(query)
+    if not match or _MULTIPLE.search(match["anchor"]):
+        return None
+    anchor = match["anchor"]
+    trips = []
+    for item in records:
+        text = _PREFACE.sub("", normalize(item.content)).rstrip("。.!！")
+        if not text.startswith(anchor):
+            continue
+        action = text[len(anchor) :]
+        if not re.search(r"去|前往|参加|出席|参与|取消|改期|在|到|地点|安排", action):
+            continue
+        trips.append((item, _TRIP.fullmatch(action)))
+    # Preserve conflicting statements in their own words. A single definite
+    # attendance statement is required before looking up a venue.
+    if len(trips) == 1:
+        item, action = trips[0]
+        if (
+            action
+            and action[1] in ("参加", "出席", "参与")
+            and not _MULTIPLE.search(action[2])
+            and not tentative_quote(item.content, item.content)
+        ):
+            return [item], NamedLookup(action[2], _fields("地点"), (item,))
+    return [item for item, _ in trips], None
 
 
 @dataclass(frozen=True)
