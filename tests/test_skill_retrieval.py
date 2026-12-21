@@ -74,6 +74,8 @@ class Library:
 class RetrievalTests(Library, unittest.TestCase):
     def test_unique_alias_cost_stays_bounded_with_many_description_hits(self):
         target = self.add("minutes", aliases=["访谈整理"])
+        self.add("writing", aliases=["访谈撰稿"])
+        self.add("cleanup", aliases=["文件整理"])
         for i in range(180):
             self.add(f"archive-{i}", "整理访谈档案")
         db = self.registry.db
