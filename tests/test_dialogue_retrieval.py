@@ -140,6 +140,352 @@ class DialogueTests(unittest.TestCase):
         self.assertNotIn(title.id, self.prepare(question, graph=False))
         self.assertNotIn(title.id, self.prepare(question, graph_max_sources=0))
 
+    def test_second_search_follows_a_new_topic_to_a_missing_speaker(self):
+        anchor = self.turn("I play the marimba.", "Ava")
+        self.turn("I repair the marimba.", "Max", "workshop")
+        match = self.turn("I practise marimba on Fridays.", "Noah", "music")
+        question = "Which instruments do Ava and Noah both play?"
+        self.assertEqual(self.prepare(question), [anchor.id, match.id])
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertEqual(trace["supplemental"], [(match.id, 1)])
+        self.assertNotIn("marimba", json.dumps(trace))
+        self.assertEqual(
+            self.engine.snapshot.hits[1].path, (anchor.id, "topic_link", match.id)
+        )
+        self.store.forget(anchor.id, 1)
+        self.assertNotIn("Fridays", str(self.engine.references()))
+
+    def test_inventory_fills_in_another_session_without_recursive_drift(self):
+        anchor = self.turn("I packed the cobalt tent.", "Nora")
+        next_item = self.turn("The cobalt tent came with a footprint.", "Nora", "b")
+        self.turn("My footprint was in the snow.", "Nora", "c")
+        question = "List all camping gear Nora packed."
+        scorer = Mock(return_value={0: 0.9})
+        self.assertEqual(
+            self.prepare(
+                question, index=api.DialogueIndex(self.entries, similarity=scorer)
+            ),
+            [anchor.id, next_item.id],
+        )
+        self.assertNotIn("cobalt", str(scorer.call_args_list))
+        self.assertEqual(scorer.call_count, 2)
+        for options in (
+            {"graph": False},
+            {"graph_max_sources": 0},
+            {"graph_weight": 0},
+        ):
+            self.assertEqual(self.prepare(question, **options), [anchor.id])
+        self.assertEqual(self.prepare("What did Nora pack recently?"), [anchor.id])
+
+    def test_comparison_keeps_a_complete_pair_over_repeated_direct_matches(self):
+        anchor = self.turn("I play marimba.", "Ava")
+        self.turn("I play violin.", "Ava", "b")
+        self.turn("I play trumpet.", "Ava", "c")
+        shared = self.turn("I practise marimba every day.", "Noah", "d")
+        self.turn("I sometimes play football.", "Noah", "e")
+        question = "Which instruments do Ava and Noah both play?"
+        self.assertCountEqual(
+            self.prepare(question, recall_limit=2), [anchor.id, shared.id]
+        )
+        self.assertEqual(
+            [r.sources[0][0] for r in self.engine.context_references()],
+            [anchor.id, shared.id],
+        )
+
+    def test_inventory_preserves_distinct_answers_over_cross_session_repetitions(self):
+        violin = self.turn("I play the violin.", "Ada")
+        self.turn("Yes, I play the violin.", "Ada", "b")
+        bass = self.turn("I play bass in an orchestra.", "Ada", "c")
+        results = self.prepare("Which instruments does Ada play?", recall_limit=2)
+        self.assertEqual(results, [violin.id, bass.id])
+
+    def test_inventory_promotes_an_answer_to_a_relevant_question_over_a_reaction(self):
+        self.turn("Which crafts do you practise?", "Ben")
+        reply = self.turn("I weave baskets.", "Ada")
+        self.turn("I like the crafts in that photo.", "Ada", "b")
+        index = api.DialogueIndex(
+            self.entries, similarity=lambda _: {0: 0.84, 1: 0.32, 2: 0.85}
+        )
+        self.assertEqual(
+            self.prepare(
+                "Which crafts does Ada practise?", index=index, recall_limit=1
+            ),
+            [reply.id],
+        )
+
+    def test_date_constraint_prioritizes_the_event_over_a_repeated_topic(self):
+        expected = self.turn("I visited the observatory in 2024.", "Ada")
+        self.turn("I visited the observatory in 2023.", "Ada", "b")
+        self.turn("I returned to the observatory in 2023.", "Ada", "c")
+        index = api.DialogueIndex(
+            self.entries, similarity=lambda _: {0: 0.32, 1: 0.95, 2: 0.9}
+        )
+        self.assertEqual(
+            self.prepare(
+                "Which sites did Ada visit in 2024?", index=index, recall_limit=1
+            ),
+            [expected.id],
+        )
+
+    def test_history_prioritizes_concrete_experiences_over_general_preferences(self):
+        trip = self.turn("I went sailing on the lake with my sister.", "Ada")
+        self.turn("I love outdoor activities with family.", "Ada", "b")
+        index = api.DialogueIndex(self.entries, similarity=lambda _: {0: 0.75, 1: 0.8})
+        self.assertEqual(
+            self.prepare(
+                "Which activities has Ada done with family?",
+                index=index,
+                recall_limit=1,
+            ),
+            [trip.id],
+        )
+
+    def test_inventory_values_a_concrete_reply_over_repeated_mentions(self):
+        self.turn("How was your weekend?", "Sam")
+        answer = self.turn("I went sailing with friends.", "Ada")
+        self.turn("Great news!", "Sam", "b")
+        self.turn("I like outdoor activities.", "Ada", "b")
+        index = api.DialogueIndex(self.entries, similarity=lambda _: {1: 0.77, 3: 0.55})
+        self.assertEqual(
+            self.prepare(
+                "Which activities does Ada enjoy?", index=index, recall_limit=1
+            ),
+            [answer.id],
+        )
+
+    def test_family_activity_recall_finds_a_relative_beyond_a_literal_match(self):
+        self.turn("I like family activities.", "Alex")
+        answer = self.turn("We took my sister hiking.", "Alex", "b")
+        self.turn("I took my sister shopping.", "Pat", "c")
+        self.assertIn(
+            answer.id,
+            self.prepare("Which activities has Alex done with family?", recall_limit=2),
+        )
+
+    def test_followup_about_the_same_event_keeps_the_second_answer(self):
+        start = self.turn("The workshop was amazing.", "Ada")
+        self.turn("What did you choose?", "Leo")
+        end = self.turn("I chose brass.", "Ada")
+        self.turn("The workshop is sold out.", "Ada", "b")
+        index = api.DialogueIndex(
+            self.entries, similarity=lambda _: {0: 0.95, 2: 0.63, 3: 0.74}
+        )
+        self.assertEqual(
+            self.prepare(
+                "What did Ada choose at the workshop?", index=index, recall_limit=2
+            ),
+            [start.id, end.id],
+        )
+
+    def test_an_unrelated_session_cannot_supply_the_followup(self):
+        start = self.turn("The workshop was amazing.", "Ada")
+        self.turn("What did you choose?", "Leo", "b")
+        self.turn("I chose brass.", "Ada", "b")
+        other = self.turn("The workshop is sold out.", "Ada", "c")
+        index = api.DialogueIndex(
+            self.entries, similarity=lambda _: {0: 0.95, 2: 0.63, 3: 0.74}
+        )
+        self.assertEqual(
+            self.prepare(
+                "What did Ada choose at the workshop?", index=index, recall_limit=2
+            ),
+            [start.id, other.id],
+        )
+
+    def test_concrete_episode_can_be_probed_but_name_alone_cannot_displace_an_answer(
+        self,
+    ):
+        best = self.turn("I visited the aquarium.", "Ava")
+        episode = self.turn("I went kayaking.", "Ava", "other")
+        self.turn("Thank you Ava.", "Ava", "misc")
+        scores = Mock(side_effect=[{0: 0.9, 1: 0.7, 2: 0.6}, {0: 0.85}])
+        index = api.DialogueIndex(self.entries, similarity=scores)
+        self.assertEqual(
+            self.prepare(
+                "Which places has Ava visited?",
+                index=index,
+                candidate_limit=1,
+                recall_limit=1,
+            ),
+            [best.id],
+        )
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertEqual(trace["supplemental"], [(episode.id, 1)])
+        self.assertEqual(trace["withheld"], [(episode.id, 1)])
+        self.assertEqual(scores.call_count, 2)
+
+    def test_elapsed_time_needs_two_events_even_when_a_reaction_starts_a_session(self):
+        first = self.turn("I finished Maple last week.", "Ada")
+        self.turn("Good news!", "Ben", "b")
+        last = self.turn("I finished Cedar this week.", "Ada", "b")
+        self.turn("I still miss working on Maple.", "Ada", "c")
+        index = api.DialogueIndex(
+            self.entries, similarity=lambda _: {0: 0.97, 2: 0.68, 3: 0.92}
+        )
+        self.assertEqual(
+            self.prepare(
+                "How many weeks elapsed between Ada completing Maple and Cedar?",
+                index=index,
+                recall_limit=2,
+            ),
+            [first.id, last.id],
+        )
+
+    def test_a_joint_event_does_not_ask_for_shared_interests(self):
+        event = self.turn("I met Noah at the marimba recital.", "Ava")
+        self.turn("I practise marimba every day.", "Noah", "d")
+        self.assertEqual(
+            self.prepare("Where did Ava and Noah meet at the recital?"), [event.id]
+        )
+
+    def test_an_inventory_probes_the_subject_when_questions_fill_the_shortlist(self):
+        self.turn("Which crafts have you tried?", "Ben")
+        self.turn("I have tried all the crafts.", "Charles", "b")
+        answer = self.turn("My first attempt was weaving.", "Mia", "c")
+        scorer = Mock(return_value={0: 0.9, 1: 0.7, 2: 0.65})
+        result = self.prepare(
+            "Which crafts has Mia tried?",
+            index=api.DialogueIndex(self.entries, similarity=scorer),
+            candidate_limit=1,
+            recall_limit=1,
+        )
+        self.assertEqual(result, [answer.id])
+        self.assertTrue(self.engine.snapshot.hits[0].direct)
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertEqual(trace["supplemental"], [(answer.id, 1)])
+        self.assertEqual(trace["selected"][0]["similarity"], 0.65)
+
+    def test_inventory_prioritizes_self_reports_over_echoed_questions(self):
+        self.turn("What sports have you played?", "Alex")
+        tennis = self.turn("I played tennis.", "Alex", "b")
+        rugby = self.turn("I played rugby.", "Alex", "c")
+        self.assertCountEqual(
+            self.prepare("What sports has Alex played?", recall_limit=2),
+            [tennis.id, rugby.id],
+        )
+
+    def test_topic_and_speaker_probes_share_one_non_recursive_shortlist(self):
+        anchor = self.turn("I packed my cobalt tent.", "Nora")
+        self.turn("My other choice was something else.", "Nora", "b")
+        self.turn("A cobalt tent with pegs.", "Nora", "c")
+        self.turn("Something else is not camping gear.", "Nora", "d")
+        question = "List all items Nora packed."
+        scorer = Mock(return_value={0: 0.95, 1: 0.6})
+        got = self.prepare(
+            question,
+            candidate_limit=1,
+            index=api.DialogueIndex(self.entries, similarity=scorer),
+        )
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertEqual(len(trace["supplemental"]), 1)
+        self.assertIn(anchor.id, got)
+        self.assertEqual(len(got), 2)
+
+    def test_inventory_can_recover_a_reply_outside_the_initial_graph_seeds(self):
+        self.turn("Which awards did you win?", "Tom")
+        a = self.turn("A silver medal.", "Mia")
+        self.turn("Did you win more awards?", "Tom", "later")
+        b = self.turn("Also an honourable mention.", "Mia", "later")
+        self.turn("Did you win more awards this week?", "Tom", "third")
+        self.turn("I bought boots.", "Mia", "fourth")
+        question = "List all awards Mia won."
+        self.assertCountEqual(
+            self.prepare(question, graph_seeds=1, recall_limit=2), [a.id, b.id]
+        )
+        self.assertEqual(
+            len(
+                self.prepare(
+                    question, graph_seeds=1, graph_max_sources=1, recall_limit=2
+                )
+            ),
+            2,
+        )
+        self.assertEqual(sum(not hit.direct for hit in self.engine.snapshot.hits), 1)
+
+    def test_history_looks_for_distinct_events_instead_of_habitual_restatements(self):
+        self.turn("I visited parks.", "Lee")
+        early = self.turn("I visited parks last week.", "Lee", "b")
+        late = self.turn("Yesterday I visited parks.", "Lee", "c")
+        self.assertCountEqual(
+            self.prepare("List all parks Lee visited.", recall_limit=2),
+            [early.id, late.id],
+        )
+
+    def test_future_plans_do_not_trigger_historical_supplements(self):
+        plan = self.turn("I am planning to try indoor skating.", "Ali")
+        self.turn("I watched indoor skating yesterday.", "Ali", "previous")
+        self.assertEqual(
+            self.prepare("What sports activity is Ali planning to try?"), [plan.id]
+        )
+
+    def test_confirmation_from_the_name_alone_does_not_expand_inventory(self):
+        anchor = self.turn("I climbed Kings Peak.", "Lee")
+        self.turn("Lee, thanks for calling.", "Lee", "b")
+        scorer = Mock(side_effect=[{0: 0.9, 1: 0.49}, {0: 0.85, 1: 0.12}])
+        self.assertEqual(
+            self.prepare(
+                "List all peaks Lee climbed.",
+                candidate_limit=1,
+                index=api.DialogueIndex(self.entries, similarity=scorer),
+            ),
+            [anchor.id],
+        )
+
+    def test_two_topics_share_slots_before_near_duplicate_evidence(self):
+        first = self.turn("I won gold in music.", "Nora")
+        self.turn("I won gold in music again.", "Nora", "repeat")
+        other = self.turn("I won silver in science at our school fair.", "Nora", "fair")
+        self.assertCountEqual(
+            self.prepare(
+                "Which medals has Nora won in music and science?",
+                index=api.DialogueIndex(
+                    self.entries, similarity=lambda _: {0: 0.95, 1: 0.92, 2: 0.45}
+                ),
+                recall_limit=2,
+            ),
+            [first.id, other.id],
+        )
+
+    def test_a_different_session_alone_cannot_displace_the_only_answer(self):
+        answer = self.turn("I practise violin.", "Lee")
+        noise = self.turn("I bought milk yesterday.", "Lee", "b")
+        index = api.DialogueIndex(self.entries, similarity=lambda _: {0: 0.9, 1: 0.8})
+        result = self.prepare(
+            "List all instruments Lee has used.",
+            candidate_limit=1,
+            recall_limit=1,
+            index=index,
+        )
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertEqual(trace["supplemental"], [(noise.id, 1)])
+        self.assertEqual(trace["withheld"], [(noise.id, 1)])
+        self.assertEqual(result, [answer.id])
+
+    def test_an_indirect_mention_cannot_displace_its_only_anchor(self):
+        answer = self.turn("I packed a cobalt lantern.", "Lee")
+        self.turn("I repaired the cobalt lantern yesterday.", "Lee", "b")
+        self.assertEqual(
+            self.prepare("List all items Lee packed.", recall_limit=1, graph_weight=1),
+            [answer.id],
+        )
+
+    def test_a_missing_topic_can_be_found_later_in_the_same_session(self):
+        first = self.turn("I won a music award.", "Nora")
+        self.turn("Congratulations!", "Bo")
+        self.turn("Thanks!", "Nora")
+        second = self.turn("My science exhibition also received a prize.", "Nora")
+        self.prepare(
+            "List every music and science award Nora won.",
+            candidate_limit=1,
+            graph_hops=1,
+        )
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertEqual(trace["supplemental"], [(second.id, 1)])
+        self.assertEqual(
+            [h.memory for h in self.engine.snapshot.hits[:2]],
+            [first, second],
+        )
+
     def test_topic_probe_uses_only_question_terms_and_keeps_original_cosine(self):
         first = self.turn("We spent Sunday climbing.", "Sam")
         second = self.turn("My newest hobby is kayaking.", "Sam", "b")

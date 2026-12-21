@@ -57,7 +57,13 @@ for run in api.list_runs(**scope):
 
 ### 对话检索缺口
 
-在 `memory.dialogue` 中，`multihop` 表示本轮启用了分阶段搜索。`direct` 是原始词法与向量候选，`refined` 是可选的补查候选，`expanded` 为实际访问的邻居。三者按原文位置列出记忆 ID 和版本，允许重叠。事件不记录补查文本。`followup` 路径表示依据已命中的动作查找另一位发言人的历史记录。`similarity` 只表示原问题的有效相似度。`freshness_weight` 记录本轮使用的时效权重。
+在 `memory.dialogue` 中，`multihop` 表示本轮启用了分阶段搜索。`direct` 是原始词法与向量候选，`refined` 是可选的第一人称主题候选，`expanded` 为实际访问的邻居。三者按原文位置列出记忆 ID 和版本，允许重叠。
+
+`supplemental` 仅列出二次检索新增的候选，空列表表示没有补到新来源，缺省表示未进入此阶段或来自旧版。`withheld` 是其中因名额有限且缺少关联依据而未进入排序的子集。统计可参与排序的证据时，从全部候选的并集中扣除这部分。事件不记录补查文本。
+
+`topic_link` 表示沿低频词查到另一段对话，`adjacent` 包括同会话的相邻回答，`followup` 表示依据已命中的动作查找另一位发言人的历史记录。有独立词法或语义依据的补查结果可保留直接路径。`similarity` 只表示原问题的有效相似度。`freshness_weight` 记录本轮使用的时效权重。`selected` 的顺序包含互补性调整，最终注入仍需查看上下文事件。
+
+普通 L0 的 `memory.recall.graph.supplemental_probes` 统计混合关系问题中，首选路径之外实际检查了多少个备选中间节点。探查过的分支可能没有加入图，也不一定进入上下文。
 
 核对缺证时，先看目标版本是否出现在候选并集，再看 `selected`，最后看 `context.prepare.injected`。只用于寻路的记录可出现在路径中而不进入上下文。旧版没有候选轨迹，回退检索也可能没有该事件，这两种情况都无法据此判断候选是否缺失。
 
@@ -85,7 +91,8 @@ for run in api.list_runs(**scope):
 | `memory.recall.graph` | `intent="mixed"` 表示选择两种关系。`skipped="direct"` 表示直接查事实，`weak_seeds` 表示缺少可定位的线索，`identifier_mismatch` 表示有主题重叠但没有编号匹配。以 `seeds` 非空统计尝试扩散的比例，以 `added > 0` 统计扩散找到新候选的比例。分母均为同组的检索次数 |
 | `memory.recall.graph` | `reference_edges` 是 `edges` 中由原文编号临时补查的边数。路径用 `identifier_reference` 标注，不记录原始编号。补查每个起点、每跳至多做一次 FTS 查询，读取第二条匹配仅用于排除歧义。是否最终使用仍以 `context.prepare.injected` 为准 |
 | `memory.recall.diversity` | `enabled`、`max_per_session`、`keep_top` 标记配置。执行时，`groups_before` 和 `groups_after` 统计截取范围内词法证据的不同来源组数，`changed` 反映候选顺序是否改变。`elapsed_ms` 包含批量查询来源的耗时。不会输出原始会话名 |
-| `memory.recall.ranked[]` | `base_rank`、`lifecycle_rank`、`rank` 依次对应融合后、生命周期调整后、多样性调整后的名次。`rank_delta` 是首尾名次之差 |
+| `memory.recall.ranked[]` | `base_rank`、`lifecycle_rank`、`rank` 依次对应融合后、生命周期调整后和最终名次。`rank_delta` 是首尾名次之差 |
+| `memory.recall.note_pairs` | 可选的带标题笔记配对，按顺序记录两条直接命中的来源 ID。可用 `ranked` 核对版本。配对仅影响排序，不写入关系边，是否注入仍以 `context.prepare.injected` 为准 |
 | `memory.references` | `graph_selected` 是交给上下文预算的纯图 L0 来源数。`graph_max_sources` 是本次上限。`dropped` 里的 `graph_max_sources` 表示超额，`invalid_path` 表示路径缺少可复核的前置版本 |
 | `memory.references.dropped[]` | `identifier_mismatch`、`entity_mismatch`、`scope_mismatch` 和 `attribute_mismatch` 分别表示编号、主体、资料范围和属性不符。排除只影响本轮自动注入 |
 | `memory.recall.property_link`、`memory.dialogue.property_link` | 对已识别的间接属性问题，按顺序记录中间主体和目标事实的来源 ID、版本。后一次精确查找可补入初筛外的记录，对话索引不会为补入项虚构相似度。两条来源一起通过预算后才在 `context.prepare.injected` 中形成一条 `key="property_link"` 的 L0 引用 |

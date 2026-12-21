@@ -1,0 +1,92 @@
+"""Reorder independent L0 lexical matches without manufacturing graph edges."""
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from lepus_agent import api
+
+
+class EvidenceOrderTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        db = self.enterContext(api.open_state(root / "state"))
+        self.root, self.db = root, db
+        self.events = []
+        self.store = api.AtomicStore(
+            db, root, "test", now=lambda: 10, on_trace=self.events.append
+        )
+        self.question = "Who designed the Seabird lighthouse?"
+        self.anchor = self.note("Seabird", "The Seabird lighthouse is in Northport.")
+        self.other = self.note("Harbor", "Another lighthouse was designed by Tom.")
+
+    def note(self, name, text, **options):
+        return self.store.record(name + "\n" + text, aliases=[name], **options)
+
+    def search(self, automatic=True, graph="auto", **config):
+        result = api.recall(
+            self.store,
+            self.question,
+            automatic=automatic,
+            graph=graph,
+            config=api.RetrievalConfig(**config),
+        )
+        self.assertTrue(all(h.direct for h in result.hits))
+        return [h.memory for h in result.hits]
+
+    def test_follow_title_then_rare_name_with_fixed_slots(self):
+        port = self.note("Northport", "The lighthouse belongs to Oaklight Trust.")
+        architect = self.note(
+            "Architect", "The Oaklight Trust hired Lisa for a lighthouse."
+        )
+        baseline = self.search(automatic=False)
+        self.assertEqual(baseline[:2], [self.anchor, self.other])
+        self.assertEqual(self.search()[:3], [self.anchor, port, architect])
+        self.assertEqual(
+            self.events[-1].data["note_pairs"],
+            [(self.anchor.id, port.id), (port.id, architect.id)],
+        )
+        self.assertNotIn("Northport", json.dumps(self.events[-1].data))
+        self.assertCountEqual(self.search(), baseline)
+        self.assertEqual(self.search(graph_hops=1)[:3], [self.anchor, port, self.other])
+        self.assertEqual(
+            self.search(graph_max_sources=1)[:3], [self.anchor, port, self.other]
+        )
+        for opts in (
+            {"graph": "off"},
+            {"graph_weight": 0},
+            {"graph_max_sources": 0},
+        ):
+            self.assertEqual(self.search(**opts), baseline)
+
+    def test_no_cross_scope_substring_or_query_name_link(self):
+        self.note("Northport", "The lighthouse is here.", global_scope=True)
+        self.note("North", "The lighthouse is cold.")
+        self.note("Travel", "A view of the Seabird.")
+        self.assertEqual(self.search(), self.search(automatic=False))
+
+    def test_repeated_alias_and_popular_name_cannot_resolve_a_reference(self):
+        for i in range(4):
+            self.note("Northport", f"The lighthouse is near neighborhood {i}.")
+        self.assertEqual(self.search(), self.search(automatic=False))
+
+    def test_ordinary_untitled_records_keep_their_order(self):
+        self.store.record("The Northport coast has a lighthouse.")
+        self.assertEqual(self.search(), self.search(automatic=False))
+
+    def test_injection_revalidates_each_independent_note(self):
+        port = self.note("Northport", "The lighthouse belongs to Oaklight Trust.")
+        policy = api.MemoryPolicy(
+            read="auto", graph="auto", retrieval=api.RetrievalConfig(max_sources=2)
+        )
+        engine = api.MemoryEngine(
+            self.db, self.root / "state", self.root, "test", policy, now=lambda: 10
+        )
+        engine.prepare(self.question)
+        self.assertEqual(
+            [r.sources[0] for r in engine.context_references()],
+            [(self.anchor.id, 1), (port.id, 1)],
+        )
+        self.store.forget(port.id, 1)
+        self.assertNotIn(port.id, str(engine.context_references()))
