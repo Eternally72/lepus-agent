@@ -163,7 +163,7 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
                 text = raw.decode("utf-8-sig")
             except UnicodeDecodeError:
                 continue
-            except OSError, ValueError:
+            except (OSError, ValueError):  # fmt: skip
                 partial = True
                 continue
             if query not in text:

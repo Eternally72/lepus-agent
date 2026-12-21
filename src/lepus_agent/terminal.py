@@ -57,7 +57,7 @@ from lepus_agent.tools.permissions import tool_grants
 from lepus_agent.tools.plugins.commands import plugin_command
 from lepus_agent.tools.sandbox.backend import sandbox_status
 from lepus_agent.tools.sandbox.review import review_sandbox
-from lepus_agent.tools.workflows.commands import workflow_command
+from lepus_agent.tools.workflows.commands import workflow_command, workflow_preview
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
 
@@ -93,7 +93,7 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--tools",
-        help="默认 auto 自动选择工具，联网、沙箱和委派逐次询问。可指定 workspace、git、web、browser、sandbox、plugins、agents，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
+        help="默认 auto 自动选择工具，联网、沙箱、委派和工作流逐次询问。可指定 workspace、git、web、browser、sandbox、plugins、agents、workflows，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
     )
     parser.add_argument(
         "--skills",
@@ -184,17 +184,20 @@ def approval_question(call: ToolCall) -> str:
         "web_fetch": "允许联网读取以下网页？",
         "browser_open": "允许隔离浏览器联网读取这个地址？不使用已有浏览器资料。",
         "plugin_call": "允许在断网沙箱中把这些参数交给本地插件？",
+        "workflow_run": "允许执行下列只读工作流？结果将返回模型。",
         "delegate_task": "允许子代理只读核查？最多额外请求模型 3 次，共用本轮额度。",
         "web_search": "允许向已配置的搜索服务发送以下搜索词？",
     }.get(call.name, f"允许执行 {call.name}？")
 
 
-def tool_arguments(call: ToolCall) -> str:
+def tool_arguments(call: ToolCall, *, approval_home: Path | None = None) -> str:
     try:
         arguments = json.loads(call.arguments)
     except ValueError:
         # The history may include a failed call with malformed arguments.
         return call.arguments
+    if approval_home and call.name == "workflow_run" and isinstance(arguments, dict):
+        return workflow_preview(approval_home, arguments.get("release"))
     text = json.dumps(arguments, ensure_ascii=False, indent=2)
     if not text.replace("\n", "").isprintable():
         return json.dumps(arguments, ensure_ascii=True, indent=2)
@@ -301,7 +304,7 @@ class Conversation:
         return self.settings
 
     async def workflow_command(self, line: str) -> str:
-        return await workflow_command(self.home, line)
+        return await workflow_command(self.home, line, ToolPolicy(self.overrides))
 
     async def plugin_command(self, line: str) -> str:
         return await plugin_command(

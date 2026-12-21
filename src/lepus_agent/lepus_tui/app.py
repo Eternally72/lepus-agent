@@ -499,7 +499,7 @@ class LepusApp(App[None]):
         await self._append("notice", result)
 
     async def _confirm(self, call: ToolCall) -> bool:
-        return bool(await self.push_screen_wait(Approval(call)))
+        return bool(await self.push_screen_wait(Approval(call, self.chat.home)))
 
     def _on_event(self, event: RunEvent) -> None:
         if event.kind == "model.started":

@@ -59,4 +59,8 @@ def build_tools(
             if policy.optional_permission(t.definition.name)
             in (Permission.ALLOW, Permission.ASK)
         )
+        if policy.optional_permission("workflow_run") == Permission.ASK:
+            from .workflows.tool import workflow_tools
+
+            tools.extend(workflow_tools(profile, root, tools, policy))
     return tuple(tools)

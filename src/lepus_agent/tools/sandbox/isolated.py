@@ -1,4 +1,4 @@
-"""Execute a bundled worker on private inputs. Never copy a workspace or stage edits."""
+"""Run a bundled worker on the caller's bounded inputs without staging edits."""
 
 import json
 from pathlib import Path
@@ -7,7 +7,12 @@ from .backend import exchange
 
 
 async def run_worker(
-    worker: Path, payload: dict, timeout: float, *, plugin: str | None = None
+    worker: Path,
+    payload: dict,
+    timeout: float,
+    *,
+    plugin: str | None = None,
+    modules: tuple[str, ...] = (),
 ) -> dict:
     files = {
         "worker.py": worker.read_text(encoding="utf-8"),
@@ -15,6 +20,13 @@ async def run_worker(
     }
     if plugin is not None:
         files["plugin.py"] = plugin
+    for module in modules:
+        if not all(p.isidentifier() for p in module.split(".")):
+            raise ValueError("无效的内置模块路径")
+        relative = module.replace(".", "/") + ".py"
+        files["lib/lepus_agent/" + relative] = (
+            Path(__file__).resolve().parents[2] / relative
+        ).read_text(encoding="utf-8")
     request = {
         "argv": ["/usr/bin/python3", "-I", "-B", "-S", "worker.py"],
         "files": files,

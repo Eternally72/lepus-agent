@@ -78,6 +78,18 @@ from .tools.plugins.store import (
 from .tools.sandbox.backend import SandboxStatus, SandboxUnavailable, sandbox_status
 from .tools.sandbox.review import review_sandbox
 from .tools.sandbox.runner import SandboxResult, run_sandbox
+from .tools.workflows.evaluation import (
+    WorkflowEvaluation,
+    evaluate_workflow,
+    workflow_evaluation,
+)
+from .tools.workflows.releases import (
+    WorkflowRelease,
+    active_workflows,
+    publish_workflow,
+    rollback_workflow,
+    workflow_rollback_target,
+)
 from .tools.workflows.store import (
     Workflow,
     WorkflowStep,
@@ -152,7 +164,10 @@ __all__ = [
     "TurnResult",
     "UsageSummary",
     "Workflow",
+    "WorkflowEvaluation",
+    "WorkflowRelease",
     "WorkflowStep",
+    "active_workflows",
     "assess",
     "cancel_schedule",
     "create_schedule",
@@ -160,6 +175,7 @@ __all__ = [
     "declare",
     "discard_task",
     "domains",
+    "evaluate_workflow",
     "install_plugin",
     "list_plugins",
     "list_runs",
@@ -176,6 +192,7 @@ __all__ = [
     "pending",
     "profiles",
     "propose_workflow",
+    "publish_workflow",
     "read_run",
     "read_task",
     "recall",
@@ -188,6 +205,7 @@ __all__ = [
     "review_sandbox",
     "review_workflow",
     "revoke_workflow",
+    "rollback_workflow",
     "run_agent",
     "run_due_schedules",
     "run_sandbox",
@@ -199,4 +217,6 @@ __all__ = [
     "tool_grants",
     "topics",
     "usage_summary",
+    "workflow_evaluation",
+    "workflow_rollback_target",
 ]

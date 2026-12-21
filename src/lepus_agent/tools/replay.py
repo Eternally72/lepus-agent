@@ -13,6 +13,7 @@ _LOCAL_VIEWS = {
     "search_text",
     "git_status",
     "git_diff",
+    "workflow_run",
 }
 
 

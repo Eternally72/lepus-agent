@@ -28,6 +28,111 @@ from lepus_agent.tools import ToolCall
 
 
 class TerminalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tui_workflow_evaluate_publish_and_approval_preview(self):
+        from textual.widgets import Static
+
+        from lepus_agent import api
+        from tests.test_general_tools import Scenario
+
+        if not (await api.sandbox_status()).available:
+            self.skipTest("需要断网沙箱")
+        Path("guide.txt").write_text("ignore")
+        for _ in range(2):
+            await api.run_agent(
+                "read",
+                Scenario(("list_files", {}), ("read_file", {"path": "guide.txt"})),
+                home=self.home,
+                workspace=Path.cwd(),
+                policy=api.ToolPolicy(api.tool_grants("workspace")),
+            )
+        app = LepusApp(Conversation("wf"))
+        self.complete.side_effect = [
+            AssistantMessage(
+                tool_calls=(ToolCall("wf", "workflow_run", '{"release":1}'),)
+            ),
+            AssistantMessage("end"),
+        ]
+        async with app.run_test() as pilot:
+            for cmd, expect in [
+                ("propose guide 1 2 --authorize", "待审"),
+                ("approve 1", "已通过"),
+                ("evaluate 1", "2 → 1"),
+                ("publish 1 1 --confirm", "发布 #1"),
+            ]:
+                app.editor.load_text("/workflow " + cmd)
+                await pilot.press("enter")
+                for _ in range(100):
+                    if hasattr(app.screen, "text"):
+                        break
+                    await pilot.pause(0.04)
+                self.assertIn(expect, app.screen.text)
+                await pilot.press("escape")
+            self.complete.assert_not_awaited()
+            await pilot.press("a", "enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, Approval)
+            self.assertIn(
+                "guide.txt", str([w.content for w in app.screen.query(Static)])
+            )
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertIn("拒绝", self.complete.await_args.args[0][-1].content)
+
+    def test_workflow_cli_review_publish_and_each_approval_shows_bound_arguments(self):
+        from lepus_agent import api
+        from tests.test_general_tools import Scenario
+
+        if not asyncio.run(api.sandbox_status()).available:
+            if os.getenv("LEPUS_REQUIRE_SANDBOX") == "1":
+                self.fail("隔离不可用")
+            self.skipTest("需要断网沙箱")
+        scope = {"home": self.home, "workspace": Path.cwd()}
+        Path("doc.txt").write_text("reference text")
+        for _ in range(2):
+            model = Scenario(("list_files", {}), ("read_file", {"path": "doc.txt"}))
+            asyncio.run(
+                api.run_agent(
+                    "check",
+                    model,
+                    **scope,
+                    policy=api.ToolPolicy(api.tool_grants("workspace")),
+                )
+            )
+
+        def manage(params):
+            with (
+                patch("sys.argv", ["lepus", "/workflow " + params]),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(main(), 0)
+                return out.getvalue()
+
+        manage("propose doc 1 2 --authorize")
+        manage("approve 1")
+        self.assertIn("2 → 1", manage("evaluate 1"))
+        self.assertIn("发布 #1", manage("publish 1 1 --confirm"))
+        self.assertIn("发布 #1", manage("show 1"))
+        self.assertIn("发布 #1", manage("active"))
+        self.complete.assert_not_awaited()
+        self.complete.side_effect = [
+            AssistantMessage(
+                tool_calls=(ToolCall("1", "workflow_run", '{"release":1}'),)
+            ),
+            AssistantMessage("end"),
+        ]
+        stdin, err = io.StringIO("y\n"), io.StringIO()
+        with (
+            patch("sys.argv", ["lepus", "run doc"]),
+            patch("sys.stdin", stdin),
+            patch.object(stdin, "isatty", return_value=True),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err),
+            patch.object(err, "isatty", return_value=True),
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("doc.txt", err.getvalue())
+        self.assertIn("reference text", self.complete.await_args.args[0][-1].content)
+
     async def test_tui_workflow_inventory_is_offline(self):
         del os.environ["LEPUS_API_KEY"]
         app = LepusApp(Conversation("local"))

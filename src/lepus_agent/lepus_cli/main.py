@@ -4,6 +4,7 @@ import logging
 import sys
 from contextlib import suppress
 from dataclasses import asdict
+from pathlib import Path
 from uuid import uuid4
 
 from rich.console import Console
@@ -100,8 +101,10 @@ async def _confirm_local(question: str, details: str) -> bool:
     return sys.stdin.readline().strip().casefold() in {"y", "yes", "是"}
 
 
-async def _confirm(call: ToolCall) -> bool:
-    return await _confirm_local(approval_question(call), tool_arguments(call))
+async def _confirm(call: ToolCall, home: Path | None = None) -> bool:
+    return await _confirm_local(
+        approval_question(call), tool_arguments(call, approval_home=home)
+    )
 
 
 def _trace(event: RunEvent) -> None:
@@ -335,7 +338,7 @@ def _interactive(chat: Conversation, trace: bool) -> int:
             asyncio.run(
                 chat.send(
                     line,
-                    _confirm,
+                    lambda call: _confirm(call, chat.home),
                     _trace if trace else _progress,
                     skills.review_install,
                     on_answer=output,
@@ -427,7 +430,11 @@ def main() -> int:
                 resume_number=task.resume if task else None,
                 session_id=session_id,
                 on_answer=output,
-                policy=ToolPolicy(overrides, _confirm, skills.review_install),
+                policy=ToolPolicy(
+                    overrides,
+                    lambda call: _confirm(call, settings.home),
+                    skills.review_install,
+                ),
                 on_event=_trace
                 if args.trace
                 else (_progress if settings.memory.write == "review" else None),

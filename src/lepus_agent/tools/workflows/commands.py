@@ -2,6 +2,15 @@
 
 from pathlib import Path
 
+from ..permissions import ToolPolicy
+from .evaluation import WorkflowEvaluation, evaluate_workflow, workflow_evaluation
+from .releases import (
+    WorkflowRelease,
+    active_workflows,
+    publish_workflow,
+    rollback_workflow,
+    workflow_rollback_target,
+)
 from .store import (
     Workflow,
     list_workflows,
@@ -10,7 +19,10 @@ from .store import (
     revoke_workflow,
 )
 
-_USAGE = "/workflow list · propose 名称 任务编号 任务编号 --authorize · show|approve|reject|revoke 候选编号"
+_USAGE = (
+    "/workflow list · propose 名称 任务编号 任务编号 --authorize · show|approve|reject|revoke 候选编号\n"
+    "/workflow evaluate 候选编号 · publish 候选编号 评测编号 --confirm · active · rollback 发布编号 [--confirm]"
+)
 _STATE = {
     "pending": "待审",
     "approved": "审核已通过",
@@ -43,7 +55,33 @@ def _number(raw: str) -> int:
     return int(raw)
 
 
-async def workflow_command(home: Path, line: str) -> str:
+def _report(report: WorkflowEvaluation) -> str:
+    status = (
+        "通过"
+        if report.passed
+        else {"running": "未完成", "invalid": "失效", "mismatch": "输出不一致"}.get(
+            report.outcome, "失败"
+        )
+    )
+    return f"评测 #{report.number} · {status} · 工具调用 {report.baseline_calls} → {report.candidate_calls}"
+
+
+def _release(release: WorkflowRelease) -> str:
+    previous = f" · 可核对上一发布 #{release.previous}" if release.previous else ""
+    return (
+        f"发布 #{release.number} · {_label(release.workflow)} · 评测 #{release.evaluation}"
+        + previous
+    )
+
+
+def workflow_preview(home: Path, release: int) -> str:
+    for active in active_workflows(home=home, workspace=Path.cwd()):
+        if type(release) is int and active.number == release:
+            return f"发布 #{release}\n" + _show(active.workflow)
+    return "未找到有效发布，请拒绝该调用"
+
+
+async def workflow_command(home: Path, line: str, policy: ToolPolicy) -> str:
     scope = {"home": home, "workspace": Path.cwd()}
     _, *parts = line.split()
     match parts:
@@ -68,8 +106,36 @@ async def workflow_command(home: Path, line: str) -> str:
             number = _number(key)
             for item in list_workflows(**scope):
                 if item.number == number:
-                    return _show(item)
+                    lines = [_show(item)]
+                    if report := workflow_evaluation(number, **scope):
+                        lines.append(_report(report))
+                    lines.extend(
+                        _release(r)
+                        for r in active_workflows(**scope)
+                        if r.workflow.number == number
+                    )
+                    return "\n".join(lines)
             raise ValueError("当前项目没有该候选")
+        case ["evaluate", key]:
+            return _report(
+                await evaluate_workflow(_number(key), policy=policy, **scope)
+            )
+        case ["active"]:
+            return (
+                "\n".join(map(_release, active_workflows(**scope)))
+                or "暂无已发布工作流"
+            )
+        case ["publish", key, report, "--confirm"]:
+            return _release(
+                publish_workflow(
+                    _number(key), evaluation=_number(report), approved=True, **scope
+                )
+            )
+        case ["rollback", key]:
+            target = workflow_rollback_target(_number(key), **scope)
+            return f"回退预览 · 发布 #{target.number}\n{_show(target.workflow)}\n确认回退请使用 /workflow rollback {key} --confirm"
+        case ["rollback", key, "--confirm"]:
+            return _release(rollback_workflow(_number(key), approved=True, **scope))
         case ["approve" | "reject" as action, key]:
             return _label(
                 review_workflow(_number(key), approve=action == "approve", **scope)
