@@ -104,9 +104,10 @@ def _learn(chat: Conversation, line: str, *, interactive: bool = False) -> None:
 
 
 def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None:
-    if line.strip() != "/skills":
+    args = parse_slash(line)
+    if not args.enabled_only:
         skills.run(
-            parse_slash(line),
+            args,
             chat.home,
             interactive=interactive,
             overrides=chat.overrides,
@@ -124,7 +125,9 @@ def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None
         print("本次已关闭技能，$名称 会作为普通文本发送")
     else:
         print("输入 $范围/名称 任务 即可使用")
-    print("/skills list 查看全部 · /skill 名称 查看原文 · /help 查看管理命令")
+    print(
+        "/skills list 查看全部 · /skills show 名称 查看原文 · /help skills 查看管理命令"
+    )
 
 
 def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") -> None:
@@ -142,7 +145,7 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
         print(asyncio.run(chat.schedule_command(line, progress)))
     elif command == "/sandbox":
         print(asyncio.run(sandbox_command(chat.home, line, _confirm_local)))
-    elif command == "/sessions":
+    elif command == "/sessions" and not name:
         sessions = chat.sessions()
         for session in sessions:
             current = "*" if chat.session_id == session.session_id else " "
@@ -151,7 +154,7 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
             )
         if not sessions:
             print("暂无已完成的会话")
-    elif command in ("/resume", "/new"):
+    elif command in ("/sessions", "/new"):
         switch_session(chat, request)
         print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     elif request.route == "skills":

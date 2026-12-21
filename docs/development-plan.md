@@ -109,7 +109,7 @@ LEPUS_REQUIRE_SANDBOX=1 uv run --locked python -m unittest tests.test_workflows 
 | U03 | 根据子命令和当前项目补全动态参数 | 已完成 |
 | U04 | 中文关键词检索与本地使用频率排序，执行时只认完整命令 | 已完成 |
 
-命令目录与界面范围见 `commands/registry.py`，子命令提示见 `commands/actions.py`。两端共用 `commands/completion.py` 的编辑状态和 `commands/providers.py` 的本地候选来源。业务模块继续执行最终校验。使用方式见[命令补全](usage.md#命令补全)。
+命令目录与界面范围见 `commands/registry.py`，子命令提示见 `commands/actions.py`。同一界面的命令名和别名必须唯一。帮助、补全和使用频率排序共用主命令名，旧写法只参与输入解析。两端共用 `commands/completion.py` 的编辑状态和 `commands/providers.py` 的本地候选来源。业务模块继续执行最终校验。使用方式见[命令补全](usage.md#命令补全)。
 
 ```sh
 uv run --locked python -m unittest tests.test_commands tests.test_cli tests.test_terminals tests.test_skill_terminals -q

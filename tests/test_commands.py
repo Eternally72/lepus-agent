@@ -83,8 +83,10 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/help", str(app.status.content))
             for command, panel in [
                 ("/memory", MemoryPanel),
+                ("/review", MemoryPanel),
                 ("/tools", ToolDetails),
                 ("/sessions", Sessions),
+                ("/resume", Sessions),
             ]:
                 app.editor.load_text(command)
                 await pilot.press("enter")
@@ -163,6 +165,10 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(prompt(), "/task")
             source.send_text("normal text /t\r")
             self.assertEqual(prompt(), "normal text /t")
+            source.send_text("/skill\r")
+            self.assertEqual(prompt(), "/skill")
+            source.send_text("/skills hist\t guide\r")
+            self.assertEqual(prompt(), "/skills history guide")
 
     def test_subcommands_follow_the_selected_parent_and_ui_capabilities(self):
         from lepus_agent.commands.completion import Menu
@@ -430,3 +436,126 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             await app.workers.wait_for_complete()
             self.assertEqual(self.complete.await_count, 2)
             self.assertEqual(self.complete.await_args.args[0][-1].content, "/tasks")
+
+    def test_skill_help_and_search_offer_one_canonical_command(self):
+        from lepus_agent.commands.completion import Menu
+        from lepus_agent.commands.registry import help_text, parse
+
+        for surface in ("cli", "tui", "once"):
+            names = [row.split()[0] for row in help_text(surface).splitlines()]
+            self.assertEqual(names.count("/skills"), 1)
+            self.assertNotIn("/skill", names)
+            self.assertEqual(
+                help_text(surface, topic="skill"), help_text(surface, topic="/skills")
+            )
+            self.assertEqual(parse("/skill history foo", surface).name, "/skills")
+            menu = Menu(surface)
+            for query in ("/", "/ski", "/skill", "/技能"):
+                menu.update(query, len(query))
+                matches = [
+                    item.value for item in menu.items if item.value.startswith("/ski")
+                ]
+                self.assertEqual(matches, ["/skills"], (surface, query))
+            menu.update("/ski", 4)
+            self.assertEqual(menu.key("tab"), ("/skills", 7))
+            self.assertEqual(menu.key("tab"), ("/skills", 7))
+        self.assertFalse(self.home.exists())
+
+    def test_both_spellings_preserve_skill_views_and_lookup_offline(self):
+        from lepus_agent.application.runtime import open_registry
+
+        del os.environ["LEPUS_API_KEY"]
+        fixture = Path(__file__).parent / "fixtures/skills/project-guide/SKILL.md"
+        with open_registry(self.home) as registry:
+            path = registry.project_dir / "project-guide" / "SKILL.md"
+            path.parent.mkdir(parents=True)
+            path.write_text(fixture.read_text())
+            registry.register("project/project-guide")
+        self.assertNotIn("project/project-guide", self.cli("/skills")[1])
+        complete_list = self.cli("/skills list")[1]
+        self.assertIn("project/project-guide", complete_list)
+        self.assertEqual(self.cli("/skill")[1], complete_list)
+        snapshot = self.cli("/skills show project/project-guide")[1]
+        self.assertIn("SKILL.md", snapshot)
+        for cmd in (
+            "/skills project-guide",
+            "/skill project/project-guide",
+            "/skill show project-guide",
+        ):
+            self.assertEqual(self.cli(cmd)[1], snapshot, cmd)
+        self.assertEqual(
+            self.cli("/skills history project-guide")[1],
+            self.cli("/skill history project-guide")[1],
+        )
+        self.complete.assert_not_awaited()
+
+    def test_help_and_completion_hide_aliases_for_each_terminal(self):
+        from lepus_agent.commands.completion import Menu
+        from lepus_agent.commands.registry import help_text, parse
+
+        for surface in ("cli", "tui", "once"):
+            names = [row.split()[0] for row in help_text(surface).splitlines()]
+            self.assertEqual(len(names), len(set(names)))
+            self.assertFalse({"/skill", "/resume", "/quit"} & set(names))
+            self.assertEqual("/review" in names, surface != "tui")
+            menu = Menu(surface)
+            menu.update("/", 1)
+            self.assertEqual([item.value for item in menu.items], names)
+            menu.update("/退出", 3)
+            self.assertEqual(
+                [item.value for item in menu.items],
+                [] if surface == "once" else ["/exit"],
+            )
+        self.assertEqual(parse("/review", "cli").name, "/review")
+        self.assertEqual(parse("/review", "tui").name, "/memory")
+        for line in ("/resume notes", "/sessions notes"):
+            with self.assertRaises(ValueError):
+                parse(line, "once")
+        self.assertNotIn("/learn help ", help_text("tui", topic="learn"))
+        self.assertIn("/task resume", help_text("cli", topic="task"))
+        self.assertIn("/schedule resume", help_text("cli", topic="schedule"))
+
+    def test_session_menu_and_legacy_resume_switch_only_existing_sessions(self):
+        from lepus_agent.commands.completion import Menu
+
+        self.assertEqual(self.cli("--session", "notes", "saved message")[0], 0)
+        self.complete.reset_mock()
+        for command in ("/sessions", "/resume"):
+            menu = Menu("cli", self.home)
+            menu.update(command + " n", len(command) + 2)
+            self.assertEqual(menu.key("tab")[0], command + " notes")
+            _, out, err = self.cli(
+                stdin=f"{command} notes\n/history\n{command} missing\n/exit\n"
+            )
+            self.assertIn("你 › saved message", out)
+            self.assertIn("请使用 /sessions", err)
+        self.complete.assert_not_awaited()
+
+    def test_old_command_counts_move_to_primary_names_without_arguments(self):
+        import json
+
+        from lepus_agent.commands.completion import Menu
+
+        self.home.mkdir()
+        stats = self.home / "command-usage.json"
+        stats.write_text(
+            json.dumps(
+                {
+                    "/skill": 4,
+                    "/skills": 3,
+                    "/sessions": 4,
+                    "/resume": 2,
+                    "/quit": 8,
+                    "/skill private": 9,
+                }
+            )
+        )
+        menu = Menu("tui", self.home)
+        menu.update("/s", 2)
+        self.assertEqual(
+            [item.value for item in menu.items[:2]], ["/skills", "/sessions"]
+        )
+        menu.record("/review")
+        self.assertEqual(
+            json.loads(stats.read_text()), {"/skills": 7, "/sessions": 6, "/memory": 1}
+        )

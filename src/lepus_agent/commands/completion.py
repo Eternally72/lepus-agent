@@ -8,7 +8,7 @@ from pathlib import Path
 from . import usage
 from .actions import actions
 from .providers import arguments
-from .registry import COMMANDS, Surface
+from .registry import Surface, canonical_name, catalog
 
 type Draft = tuple[str, int]
 
@@ -48,13 +48,7 @@ def choices(
     elif path:
         pool = []
     else:
-        pool = [
-            Choice(name, cmd.description)
-            for cmd in COMMANDS
-            if surface in cmd.surfaces
-            for name in (cmd.name, *cmd.aliases)
-            if name == cmd.name or prefix != "/"
-        ]
+        pool = [Choice(cmd.name, cmd.description) for cmd in catalog(surface)]
     if (
         prefix.startswith("#")
         and path
@@ -89,7 +83,7 @@ class Menu:
         self._moved = False
 
     def record(self, name: str) -> None:
-        usage.record(self._counts, self._home, name)
+        usage.record(self._counts, self._home, canonical_name(name, self.surface))
 
     def update(self, text: str, cursor: int) -> None:
         if (text, cursor) == self._current:
@@ -114,6 +108,8 @@ class Menu:
             prefix = prefix[1:]
         if len(parts) > 2:
             return
+        if parts:
+            parts[0] = canonical_name(parts[0], self.surface)
         self._start = cursor - len(prefix)
         path = tuple(parts)
         if path != self._path:
@@ -164,17 +160,19 @@ class Menu:
         text, cursor = self._original
         value = text[: self._start] + self.items[self.index].value
         draft = (value + text[cursor:], len(value))
-        if (
-            self._start
-            and not self._moved
-            and not self._cycling
-            and (
+        if not self._moved and not self._cycling:
+            # Exact aliases, free text and identifiers must survive Space and Enter.
+            if (
+                not self._path
+                and canonical_name(text[:cursor], self.surface) != text[:cursor]
+            ):
+                return None
+            if self._path and (
                 cursor == self._start
-                or text.startswith(("/learn ", "/skill "))
+                or self._path in {("/learn",), ("/skills",)}
                 or self.items[self.index].dynamic
-            )
-        ):
-            return None
+            ):
+                return None
         if key == "enter":
             if draft == self._current:
                 return None

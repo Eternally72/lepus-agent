@@ -48,7 +48,7 @@ def _version(value: str) -> int:
 def parser(*, slash: bool = False) -> argparse.ArgumentParser:
     options = {"add_help": not slash, "exit_on_error": not slash, "allow_abbrev": False}
     root = argparse.ArgumentParser(
-        prog="/skill" if slash else "lepus-skill",
+        prog="/skills" if slash else "lepus-skill",
         description="在本地管理文本技能。修改时请写全 project/名称 或 global/名称，并核对当前版本。",
         **options,
     )
@@ -123,11 +123,13 @@ def parser(*, slash: bool = False) -> argparse.ArgumentParser:
 
 
 def parse_slash(line: str) -> argparse.Namespace:
-    command, *args = shlex.split(line)
-    if command == "/skill" and args and args[0] not in READ_ONLY | MUTATIONS:
+    _, *args = shlex.split(line)
+    if args and args[0] not in READ_ONLY | MUTATIONS:
         args.insert(0, "show")
     try:
-        return parser(slash=True).parse_args(args or ["list"])
+        parsed = parser(slash=True).parse_args(args or ["list"])
+        parsed.enabled_only = not args
+        return parsed
     except argparse.ArgumentError as exc:
         raise ValueError(
             f"技能命令参数错误，运行 lepus-skill --help 查看用法 · {exc}"
