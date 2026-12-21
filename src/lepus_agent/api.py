@@ -68,6 +68,13 @@ from .tasks.snapshots import TaskPaused, request_pause
 from .tools import Permission, Tool, ToolCall, ToolDefinition, ToolPolicy, ToolResult
 from .tools.browser import BrowserPage, TextBrowser
 from .tools.permissions import tool_grants
+from .tools.plugins.store import (
+    Plugin,
+    install_plugin,
+    list_plugins,
+    remove_plugin,
+    set_plugin_enabled,
+)
 from .tools.sandbox.backend import SandboxStatus, SandboxUnavailable, sandbox_status
 from .tools.sandbox.review import review_sandbox
 from .tools.sandbox.runner import SandboxResult, run_sandbox
@@ -99,6 +106,7 @@ __all__ = [
     "Observer",
     "OpenAIProvider",
     "Permission",
+    "Plugin",
     "Profile",
     "ProviderError",
     "ProviderTimeout",
@@ -142,6 +150,8 @@ __all__ = [
     "declare",
     "discard_task",
     "domains",
+    "install_plugin",
+    "list_plugins",
     "list_runs",
     "list_schedule_runs",
     "list_schedules",
@@ -157,6 +167,7 @@ __all__ = [
     "read_run",
     "read_task",
     "recall",
+    "remove_plugin",
     "request_pause",
     "resolve_task",
     "resume_schedule",
@@ -169,6 +180,7 @@ __all__ = [
     "run_turn",
     "sandbox_status",
     "schedule_result",
+    "set_plugin_enabled",
     "token_balance",
     "tool_grants",
     "topics",

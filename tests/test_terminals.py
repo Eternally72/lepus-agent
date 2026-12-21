@@ -28,6 +28,27 @@ from lepus_agent.tools import ToolCall
 
 
 class TerminalTests(unittest.IsolatedAsyncioTestCase):
+    def test_plugin_local_management_never_forwards_commands_as_prompts(self):
+        del os.environ["LEPUS_API_KEY"]
+        with (
+            patch("sys.argv", ["lepus", "/plugin list"]),
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("暂无", stdout.getvalue())
+        self.complete.assert_not_awaited()
+
+    async def test_tui_shows_local_plugin_inventory_without_a_model(self):
+        del os.environ["LEPUS_API_KEY"]
+        app = LepusApp(Conversation("plugin"))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/plugin list")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("暂无", app.screen.text)
+            await pilot.press("escape")
+            self.complete.assert_not_awaited()
+
     async def test_tui_browser_prompts_with_destination_before_open(self):
         from textual.widgets import Static
 

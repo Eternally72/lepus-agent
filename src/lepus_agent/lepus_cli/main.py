@@ -42,6 +42,7 @@ HELP = """ /new [名称]      开始新会话
  /tasks [编号]   查看当前项目的任务状态、检查点和待核对操作
  /task           暂存、暂停、恢复或放弃长任务
  /schedule       管理定时计划、执行到期任务或查看回答
+ /plugin         查看、安装或启停本项目的隔离插件
  /usage [编号]   查看当前项目或单次运行的模型用量
  /budget         查看当前会话和项目的 Token 配额
  /context [编号] 查看最近一次或指定运行的上下文用量
@@ -178,6 +179,8 @@ def _command(chat: Conversation, line: str) -> None:
     name = rest[0] if rest else ""
     if command in report.COMMANDS:
         print(report.render(chat.home, line, chat.session_id))
+    elif command == "/plugin":
+        print(asyncio.run(chat.plugin_command(line)))
     elif command == "/schedule":
 
         def progress(message: str) -> None:
@@ -369,6 +372,7 @@ def main() -> int:
             print(report.render(profile_home(), args.prompt, args.session))
             return 0
         if args.prompt is None or args.prompt.split(maxsplit=1)[0] in {
+            "/plugin",
             "/schedule",
             "/skill",
             "/skills",
@@ -383,7 +387,7 @@ def main() -> int:
             )
             if args.prompt is None:
                 return _interactive(chat, args.trace)
-            if args.prompt.split(maxsplit=1)[0] == "/schedule":
+            if args.prompt.split(maxsplit=1)[0] in {"/schedule", "/plugin"}:
                 _command(chat, args.prompt)
             elif args.prompt.split(maxsplit=1)[0] == "/learn":
                 _learn(chat, args.prompt)

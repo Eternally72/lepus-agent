@@ -206,6 +206,7 @@ CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工�
 | `web` | `web_fetch`、已配置的 `web_search` | 每次询问。读取指定网页，或向配置的服务提交搜索词。无交互时拒绝 |
 | `sandbox` | `sandbox_run` | 检测到 Linux 沙箱组件时自动提供。每次单独审批，在断网副本运行命令。禁止 `read_file` 会同时禁止该工具 |
 | `browser` | `browser_open`、`browser_back` | 检测到隔离组件时自动提供。每个地址单独审批，返回上一页只读本轮缓存。禁止 `web_fetch` 会同时禁止浏览器 |
+| `plugins` | `plugin_call` | 有隔离组件且项目有启用的插件时自动提供。每次调用都要审批 |
 
 需要限制范围时，可以在 `.env` 设置 `LEPUS_TOOLS=workspace`，或在启动时用 `--tools workspace,git` 指定固定组合。命令行优先于环境配置。`--tools auto` 恢复自动选择，`--tools none` 保留原有基础工具。最后应用逐项设置，例如 `--tools none --tool-permission current_time=allow` 只额外添加时钟，`--tool-permission search_text=deny` 移除正文搜索。`read_file` 需要确认或被拒绝时，`search_text` 和 `git_diff` 也受相同限制。启用技能不会扩大权限。
 
@@ -218,6 +219,23 @@ CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工�
 **网页与搜索。** 给出网址即可请求读取公开的 UTF-8 HTML、纯文本或 Markdown。要使用关键词搜索，还需将 `LEPUS_SEARCH_URL` 设为你信任且启用了 JSON 输出的 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，例如 `https://search.example.org/search`。示例地址需要替换。查询使用 `q` 和 `format=json`，结果包含标题、链接和摘要。不会自动跟进链接。
 
 每次请求仅访问公网 HTTPS 的 443 端口，检查所有解析地址并固定连接地址，不跟随重定向，不使用环境代理、模型密钥或已有 Cookie。只接收未压缩响应，下载上限 512 KiB，总请求超时 10 秒，正文最多 8,000 字符。审批前核对网址和搜索词，避免发送隐私信息。网页及搜索结果都作为外部资料处理。工具参数和结果会随成功轮次进入会话，`/runs` 只展示脱敏诊断。
+
+## 本地隔离插件
+
+在仓库根目录运行 `./start_cli.sh` 或 `./start_tui.sh`，逐行输入以下命令。把 1 换成安装后显示的编号。也可以直接运行 `./start_cli.sh "/plugin list"`，管理命令无需模型密钥。
+
+```text
+/plugin add docs/examples/double.py
+/plugin show 1
+/plugin enable 1
+请用 double 插件算出 21 的两倍
+/plugin disable 1
+/plugin remove 1
+```
+
+安装时会在断网沙箱中执行一次[示例程序](examples/double.py)来读取声明。安装后默认停用。先核对文件摘要和工具声明，再启用。文件必须是项目内不超过 64 KiB 的 UTF-8 单文件 Python 程序，只能使用沙箱中的标准库。禁止或需审批的 `read_file` 会阻止安装。每个项目最多同时启用 4 个插件。
+
+启用后，模型能看到工具名、参数和简介。审批前检查交给插件的数据，返回的文本也会传给模型。插件每次都在全新沙箱中运行，不继承主机密钥或项目文件。修改原文件不改变已安装的快照。升级时停用旧版，添加并核对新版。移除仅删除快照。停用会阻止仍在等待审批的调用，已经启动的调用可用中断键停止。
 
 ## 隔离文本浏览器
 
