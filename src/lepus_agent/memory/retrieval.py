@@ -179,6 +179,33 @@ def _expand(
             (*params, src, *relations, *hint_params, limit),
         )
 
+    def mixed_neighbors(src: int, relations: tuple[str, ...], depth: int):
+        # Prefer addressing both relations directly. If one is still missing,
+        # try the next visible bridge only when the previous one is a dead end.
+        rows = []
+        for relation in relations:
+            rows.extend(neighbors(src, (relation,), 1))
+            if len(rows) == config.graph_neighbors:
+                break
+        follow = tuple(r for r in relations if all(row[-2] != r for row in rows))
+        if (
+            len(rows) == 1
+            and follow
+            and depth < plan.hops
+            and config.graph_neighbors > 1
+        ):
+            for offset, bridge in enumerate(
+                neighbors(src, (rows[0][-2],), config.graph_neighbors)
+            ):
+                if bridge[0] in records:
+                    continue
+                if offset and stats is not None:
+                    stats["supplemental_probes"] += 1
+                end = next(neighbors(bridge[0], follow, 1), None)
+                if end and end[0] not in records:
+                    return [bridge], follow
+        return rows, follow
+
     edges: dict[int, dict[int, float]] = {}
     frontier = [(src, plan.relations) for src in records]
     for hop in range(1, plan.hops + 1):
@@ -189,16 +216,7 @@ def _expand(
         pending = []
         for src, relations in frontier:
             if plan.intent == "mixed":
-                # Reserve one place per requested relation within the same cap.
-                # Only follow a missing relation through the first match.
-                rows = []
-                for relation in relations:
-                    rows.extend(neighbors(src, (relation,), 1))
-                    if len(rows) == config.graph_neighbors:
-                        break
-                follow = tuple(
-                    r for r in relations if all(row[-2] != r for row in rows)
-                )
+                rows, follow = mixed_neighbors(src, relations, hop)
             else:
                 rows = neighbors(src, relations, config.graph_neighbors)
                 follow = plan.continuation or relations
@@ -348,6 +366,7 @@ def recall(
                 "nodes": len(seeds),
                 "edges": 0,
                 "reference_edges": 0,
+                "supplemental_probes": 0,
             }
         if seeds:
             deadline = monotonic() + graph_timeout
@@ -417,10 +436,20 @@ def recall(
             return exact in hit.memory.aliases, weight / (20 + ranks[hit.memory.rowid])
 
         best = max((h for h in hits if h.lexical_rank), key=priority, default=None)
+        # A mixed two-hop route has matched both requested relations. Keep its
+        # bridge and endpoint next to the protected subject, in that order.
+        chains = {}
+        if plan.intent == "mixed":
+            for hit in hits:
+                if len(hit.path) == 5:
+                    root, _, bridge, _, end = hit.path
+                    chains[root] = {bridge: 1, end: 2}
 
         def ranking_key(hit: Hit, first: Hit | None, score: float) -> tuple:
+            chain = chains.get(first.memory.id) if first else None
             return (
                 hit is not first,
+                chain.get(hit.memory.id, 3) if chain else 3,
                 hit.memory.rowid not in connected,
                 -score,
                 hit.memory.rowid,

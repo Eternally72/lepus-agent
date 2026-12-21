@@ -57,7 +57,11 @@ for run in api.list_runs(**scope):
 
 ### 对话检索缺口
 
-在 `memory.dialogue` 中，`multihop` 表示本轮启用了分阶段搜索。`direct` 是原始词法与向量候选，`refined` 是可选的补查候选，`expanded` 为实际访问的邻居。三者按原文位置列出记忆 ID 和版本，允许重叠。事件不记录补查文本。`followup` 路径表示依据已命中的动作查找另一位发言人的历史记录。`similarity` 只表示原问题的有效相似度。`freshness_weight` 记录本轮使用的时效权重。
+在 `memory.dialogue` 中，`multihop` 表示本轮启用了分阶段搜索。`direct` 是原始词法与向量候选，`refined` 是可选的第一人称主题候选，`expanded` 为实际访问的邻居。三者按原文位置列出记忆 ID 和版本，允许重叠。`supplemental` 仅列出二次检索新增的候选，空列表表示没有补到新来源，缺省表示未进入此阶段或来自旧版。事件不记录补查文本。
+
+`topic_link` 表示沿低频词查到另一段对话，`adjacent` 包括同会话的相邻回答，`followup` 表示依据已命中的动作查找另一位发言人的历史记录。有独立词法或语义依据的补查结果可保留直接路径。`similarity` 只表示原问题的有效相似度。`freshness_weight` 记录本轮使用的时效权重。`selected` 的顺序包含互补性调整，最终注入仍需查看上下文事件。
+
+普通 L0 的 `memory.recall.graph.supplemental_probes` 统计混合关系问题中，首选路径之外实际检查了多少个备选中间节点。探查过的分支可能没有加入图，也不一定进入上下文。
 
 核对缺证时，先看目标版本是否出现在候选并集，再看 `selected`，最后看 `context.prepare.injected`。只用于寻路的记录可出现在路径中而不进入上下文。旧版没有候选轨迹，回退检索也可能没有该事件，这两种情况都无法据此判断候选是否缺失。
 

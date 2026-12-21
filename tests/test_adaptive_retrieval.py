@@ -402,6 +402,47 @@ class AdaptiveTests(unittest.TestCase):
             [r.sources[0][0] for r in engine.context_references()], [root.id]
         )
 
+    def test_mixed_lookup_revisits_an_alternative_bridge_for_missing_proof(self):
+        root = self.store.record("北港起重机停工。", aliases=["海星"])
+        proof = self.store.record("质检单签字留档。")
+        bridge = self.store.record(
+            "刹车系统检测异常。",
+            aliases=["海星"],
+            related_id=proof.id,
+            relation="supports",
+        )
+        newer = self.store.record("年度采购记录。", aliases=["海星"])
+        question = "北港起重机的相关资料，依据是什么？"
+        self.assertEqual(self.search(question, limit=3), [root, bridge, proof])
+        self.assertEqual(self.graph["supplemental_probes"], 1)
+        for option in ("graph_neighbors", "graph_hops"):
+            self.assertEqual(
+                self.search(question, config=api.RetrievalConfig(**{option: 1})),
+                [root, newer],
+            )
+        self.assertEqual(self.search(question, graph_timeout=0), [root])
+        self.store.archive(proof.id, 1)
+        self.assertEqual(self.search(question), [root, newer])
+
+    def test_mixed_ranking_preserves_a_complete_chain_under_competing_seeds(self):
+        other = self.store.record("滤网堵塞")
+        self.store.record(
+            "蓝杉站停产", related_id=other.id, relation="caused_by", aliases=["厂房"]
+        )
+        proof = self.store.record("检测流水")
+        cause = self.store.record("泵体破损", related_id=proof.id, relation="supports")
+        root = self.store.record(
+            "蓝杉站停产", related_id=cause.id, relation="caused_by", aliases=["泵房"]
+        )
+        question = "蓝杉站为什么停产，依据是什么？"
+        self.assertEqual(self.search(question, limit=3), [root, cause, proof])
+        engine = self.engine(max_sources=3)
+        engine.prepare(question)
+        self.assertEqual(
+            [r.sources[0][0] for r in engine.context_references()],
+            [root.id, cause.id, proof.id],
+        )
+
     def test_visibility_skip_reasons_and_timeout_fallback(self):
         query = "青橘批次的前置条件"
         self.assertEqual(self.search(query, history=True), [self.start])

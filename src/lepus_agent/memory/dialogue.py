@@ -9,7 +9,7 @@ from itertools import islice
 
 from lepus_agent.shared.lexical import normalize, query_terms, terms
 
-from .dialogue_search import SearchPlan, explore, followup_terms, inventory
+from .dialogue_search import SearchPlan, comparison, explore, followup_terms, inventory
 from .policy import RetrievalConfig
 
 type Similarity = Callable[[str], Mapping[int, float]]
@@ -152,6 +152,48 @@ class DialogueRanker:
                 scores[i] += idf * weight
         return scores
 
+    def _uncovered(self, pool, eligible, targets, words):
+        """Find missing topics or sessions for each requested speaker."""
+        sessions = set()
+        covered = defaultdict(set)
+        for i in pool:
+            speaker = self.speakers[i]
+            sessions.add((speaker, self.turns[i].session))
+            covered[speaker].update(words.intersection(self.words[i]))
+        missing = {speaker: words - covered[speaker] for speaker in targets}
+        for i in eligible - pool:
+            speaker = self.speakers[i]
+            if speaker in targets and (
+                (speaker, self.turns[i].session) not in sessions
+                or not missing[speaker].isdisjoint(self.words[i])
+            ):
+                yield i
+
+    def topic_links(self, i: int, targets: frozenset[str], query_words: set[str]):
+        """Look up distinctive new terms without sending a turn to a scorer."""
+        links = Counter()
+        overlap = Counter()
+        for word in sorted(self.words[i] - query_words - self.people - _COMMON):
+            docs = self.postings[word]
+            if not 2 <= len(docs) <= 6 or not word.isalpha():
+                continue
+            if word.isascii() and len(word) < 4:
+                continue
+            for j, weight in docs:
+                if (
+                    self.speakers[j] in targets
+                    and self.turns[j].session != self.turns[i].session
+                ):
+                    links[j] += weight / len(docs)
+                    overlap[j] += 1
+        return Counter(
+            {
+                j: score
+                for j, score in links.items()
+                if overlap[j] >= 2 or self.speakers[i] != self.speakers[j]
+            }
+        )
+
     def neighbors(self, i: int, recommend: bool, *, plan: SearchPlan | None = None):
         if recommend:
             for j in reversed(self.preferences.get(self.turns[i].session, ())):
@@ -231,12 +273,14 @@ class DialogueRanker:
             targets = {"user"}
         else:
             return None
+        compare = len(targets) > 1 and comparison(question)
         return SearchPlan(
             frozenset(targets),
-            past or bool(_MANY.search(question)),
+            past or compare or bool(_MANY.search(question)),
             past,
             topic,
             followup_terms(question),
+            compare,
         )
 
     def select(
@@ -273,12 +317,25 @@ class DialogueRanker:
                 if stages is not None:
                     stages["refined"] = refined
                 pool = pool | refined
-            values = {
-                i: (dense.get(i, 0) + focused.get(i, 0)) / (2 if focused else 1)
-                + 0.4 * bm25[i] / peak
-                for i in pool
-            }
-            picks = explore(self, config, values, plan, weights, stages)
+
+            def relevance(i):
+                return (dense.get(i, 0) + focused.get(i, 0)) / (
+                    2 if focused else 1
+                ) + 0.4 * bm25[i] / peak
+
+            residual = {}
+            if plan.collect:
+                # A name alone can dominate the original cosine. Prefer the
+                # name-free query or lexical evidence for the second pass.
+                eligible = set(bm25).union(focused if refine and plan.topic else dense)
+                residual = {
+                    i: relevance(i)
+                    for i in self._uncovered(pool, eligible, targets, words)
+                }
+            values = {i: relevance(i) for i in pool}
+            picks = explore(
+                self, config, values, plan, weights, stages, words, residual
+            )
             return [
                 Evidence(i, value, ranks.get(i), dense.get(i), path)
                 for i, value, path in picks
