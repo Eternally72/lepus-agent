@@ -78,6 +78,14 @@ from .tools.plugins.store import (
 from .tools.sandbox.backend import SandboxStatus, SandboxUnavailable, sandbox_status
 from .tools.sandbox.review import review_sandbox
 from .tools.sandbox.runner import SandboxResult, run_sandbox
+from .tools.workflows.store import (
+    Workflow,
+    WorkflowStep,
+    list_workflows,
+    propose_workflow,
+    review_workflow,
+    revoke_workflow,
+)
 from .tracing import Observer, TraceEvent
 
 __all__ = [
@@ -143,6 +151,8 @@ __all__ = [
     "TransientProviderError",
     "TurnResult",
     "UsageSummary",
+    "Workflow",
+    "WorkflowStep",
     "assess",
     "cancel_schedule",
     "create_schedule",
@@ -156,6 +166,7 @@ __all__ = [
     "list_schedule_runs",
     "list_schedules",
     "list_tasks",
+    "list_workflows",
     "open_local_memory",
     "open_registry",
     "open_session",
@@ -164,6 +175,7 @@ __all__ = [
     "pause_schedule",
     "pending",
     "profiles",
+    "propose_workflow",
     "read_run",
     "read_task",
     "recall",
@@ -174,6 +186,8 @@ __all__ = [
     "resume_task",
     "review_profile",
     "review_sandbox",
+    "review_workflow",
+    "revoke_workflow",
     "run_agent",
     "run_due_schedules",
     "run_sandbox",

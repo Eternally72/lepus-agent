@@ -16,6 +16,7 @@ from lepus_agent.storage.migration import apply_migrations
 from lepus_agent.tasks import schema as tasks
 from lepus_agent.tools.plugins import schema as plugins
 from lepus_agent.tools.sandbox import schema as sandbox
+from lepus_agent.tools.workflows import schema as workflows
 
 from .lifecycle import ProfileConnection
 
@@ -80,6 +81,7 @@ MIGRATIONS = (
     tasks.SNAPSHOTS,
     schedules.SCHEDULES,
     plugins.PLUGINS,
+    workflows.CANDIDATES,
 )
 
 
