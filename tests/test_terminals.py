@@ -28,6 +28,46 @@ from lepus_agent.tools import ToolCall
 
 
 class TerminalTests(unittest.IsolatedAsyncioTestCase):
+    def test_cli_delegation_displays_cost_and_only_approved_task(self):
+        from tests.test_subagents import call
+
+        self.complete.side_effect = [
+            call(),
+            AssistantMessage("子结论"),
+            AssistantMessage("结束"),
+        ]
+        stdin, err = io.StringIO("y\n"), io.StringIO()
+        with (
+            patch("sys.argv", ["lepus", "请独立复查"]),
+            patch("sys.stdin", stdin),
+            patch.object(stdin, "isatty", return_value=True),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err),
+            patch.object(err, "isatty", return_value=True),
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("检查说明文件", err.getvalue())
+        self.assertIn("额度", err.getvalue())
+        self.assertEqual(self.complete.await_count, 3)
+        self.assertIn("子结论", self.complete.await_args.args[0][-1].content)
+
+    async def test_tui_delegation_refusal_skips_child_model(self):
+        from textual.widgets import Static
+
+        from tests.test_subagents import call
+
+        self.complete.side_effect = [call(), AssistantMessage("未执行")]
+        app = LepusApp(Conversation("test"))
+        async with app.run_test() as pilot:
+            await pilot.press("a", "enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, Approval)
+            self.assertIn("子代理", str(app.screen.query_one(".title", Static).content))
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertIn("拒绝", self.complete.await_args.args[0][-1].content)
+            self.assertEqual(self.complete.await_count, 2)
+
     def test_plugin_local_management_never_forwards_commands_as_prompts(self):
         del os.environ["LEPUS_API_KEY"]
         with (
@@ -217,7 +257,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         extra = {"list_files", "search_files", "search_text", "current_time"}
         from lepus_agent.api import tool_grants
 
-        local = extra | (set(tool_grants("auto")) & {"sandbox_run"})
+        local = extra | {"delegate_task"} | (set(tool_grants("auto")) & {"sandbox_run"})
         online = {"web_fetch"} | (
             set(tool_grants("auto")) & {"browser_open", "browser_back"}
         )
@@ -225,7 +265,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tools("--tool-permission", "web_fetch=deny") - baseline, local)
         self.assertEqual(
             tools("--tool-permission", "read_file=deny") - baseline,
-            (extra - {"search_text"}) | online,
+            (extra - {"search_text"}) | online | {"delegate_task"},
         )
         self.assertEqual(tools("--tools", "workspace") - baseline, extra)
         os.environ["LEPUS_TOOLS"] = "workspace"

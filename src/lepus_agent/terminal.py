@@ -92,7 +92,7 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--tools",
-        help="默认 auto 自动选择工具，联网和沙箱执行逐次询问。可指定 workspace、git、web、browser、sandbox、plugins，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
+        help="默认 auto 自动选择工具，联网、沙箱和委派逐次询问。可指定 workspace、git、web、browser、sandbox、plugins、agents，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
     )
     parser.add_argument(
         "--skills",
@@ -183,6 +183,7 @@ def approval_question(call: ToolCall) -> str:
         "web_fetch": "允许联网读取以下网页？",
         "browser_open": "允许隔离浏览器联网读取这个地址？不使用已有浏览器资料。",
         "plugin_call": "允许在断网沙箱中把这些参数交给本地插件？",
+        "delegate_task": "允许子代理只读核查？最多额外请求模型 3 次，共用本轮额度。",
         "web_search": "允许向已配置的搜索服务发送以下搜索词？",
     }.get(call.name, f"允许执行 {call.name}？")
 

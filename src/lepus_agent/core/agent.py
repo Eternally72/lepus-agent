@@ -6,6 +6,7 @@ from pathlib import Path
 from time import perf_counter_ns
 from uuid import uuid4
 
+from lepus_agent.application.delegation import with_delegation
 from lepus_agent.application.resume import bind_context
 from lepus_agent.application.runtime import open_session
 from lepus_agent.application.turns import TurnRecorder
@@ -159,6 +160,15 @@ async def run_agent(
                 policy=tool_policy,
                 tool_event_id=recorder.tool_event_id,
                 now=now,
+            )
+            tools = with_delegation(
+                tools,
+                tool_policy,
+                provider,
+                budget=budget,
+                max_steps=max_steps,
+                detect_loops=detect_loops,
+                trace=trace,
             )
             ref, prompt = parse_invocation(prompt, skill_policy)
             skill = None

@@ -102,7 +102,9 @@ for event in events:
 
 启用配额后，`budget.reserve` 记录请求的 `tokens` 预留量，触发本地上限时以 `blocked` 区分 `run`、`session`、`project`。本地拒绝不会产生 `model.started` 或 `model.request`。`token_balance` 展示跨轮次的已结算量和未结算预留，独立于诊断记录开关与保留期。
 
-`model.request` 统计一次逻辑调用。`request` 在运行内递增，`purpose` 区分 `main`、`memory_extraction` 和 `skill_observation`。`model`、`tools`、`tool_calls` 以及 `parameters` 中的输出上限、超时和重试配置按 Provider 可用信息记录。已识别的请求超时带 `timeout=True`。内置 OpenAI 连接超时为 30 秒，SDK 重试上限为 0。自定义 Provider 内部的网络尝试、重试次数和计费金额无法从逻辑请求数推断。
+`model.request` 统计一次逻辑调用。`request` 在运行内递增，`purpose` 区分 `main`、`subagent`、`memory_extraction` 和 `skill_observation`。`model`、`tools`、`tool_calls` 以及 `parameters` 中的输出上限、超时和重试配置按 Provider 可用信息记录。已识别的请求超时带 `timeout=True`。内置 OpenAI 连接超时为 30 秒，SDK 重试上限为 0。自定义 Provider 内部的网络尝试、重试次数和计费金额无法从逻辑请求数推断。
+
+子代理的步骤嵌套在父任务的 `delegate_task` 执行区间内，`step` 从 1 重新计数。按 `span_id` 和 `parent_id` 还原调用关系。按 `model.request` 求和可同时覆盖父子请求。父工具耗时已包含子代理耗时，避免重复累加。
 
 `usage_reported` 为真时读取 `input_tokens`、`output_tokens`、`total_tokens`、`cached_tokens`。总量优先采用服务报告，缺少总量时使用完整输入和输出之和。缺失数据为 `None`，零为实际报告的零。`usage_coverage` 以有完整用量的逻辑请求数除以全部逻辑请求数，分母为零时为空。
 
