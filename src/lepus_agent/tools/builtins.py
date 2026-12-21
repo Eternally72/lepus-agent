@@ -40,7 +40,11 @@ def build_tools(
     if engine is not None:
         tools.extend(atomic_tools(engine))
     if policy and policy.overrides:
+        from .plugins.tool import plugin_tools
+
         root, profile = workspace.resolve(), home.resolve()
+        if policy.optional_permission("plugin_call") == Permission.ASK:
+            tools.extend(plugin_tools(profile, root))
         extras = (
             *file_tools(root, profile),
             clock_tool(now),

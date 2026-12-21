@@ -54,6 +54,7 @@ from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import ReviewRelease
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 from lepus_agent.tools.permissions import tool_grants
+from lepus_agent.tools.plugins.commands import plugin_command
 from lepus_agent.tools.sandbox.backend import sandbox_status
 from lepus_agent.tools.sandbox.review import review_sandbox
 
@@ -91,7 +92,7 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--tools",
-        help="默认 auto 自动选择工具，联网和沙箱执行逐次询问。可指定 workspace、git、web、browser、sandbox，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
+        help="默认 auto 自动选择工具，联网和沙箱执行逐次询问。可指定 workspace、git、web、browser、sandbox、plugins，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
     )
     parser.add_argument(
         "--skills",
@@ -181,6 +182,7 @@ def approval_question(call: ToolCall) -> str:
         "skill_install": "允许读取或下载技能以供预览？",
         "web_fetch": "允许联网读取以下网页？",
         "browser_open": "允许隔离浏览器联网读取这个地址？不使用已有浏览器资料。",
+        "plugin_call": "允许在断网沙箱中把这些参数交给本地插件？",
         "web_search": "允许向已配置的搜索服务发送以下搜索词？",
     }.get(call.name, f"允许执行 {call.name}？")
 
@@ -295,6 +297,14 @@ class Conversation:
         if self.settings is None:
             raise ValueError(self.configuration_error)
         return self.settings
+
+    async def plugin_command(self, line: str) -> str:
+        return await plugin_command(
+            self.home,
+            line,
+            can_read=self.overrides.get("read_file", Permission.ALLOW)
+            == Permission.ALLOW,
+        )
 
     async def schedule_command(self, line: str, progress: Callable[[str], None]) -> str:
         watch = line.split() == ["/schedule", "watch"]

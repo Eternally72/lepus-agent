@@ -199,6 +199,23 @@ asyncio.run(example())
 
 计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
 
+## 本地隔离插件
+
+```python
+scope = dict(home=home, workspace=workspace)
+plugin = await api.install_plugin("docs/examples/double.py", **scope)
+print(plugin.digest, plugin.tools)
+# 由可信宿主核对内容并决定是否启用。
+api.set_plugin_enabled(plugin.number, True, **scope)
+policy = api.ToolPolicy(api.tool_grants("plugins"), confirm=confirm)
+await api.run_agent("用 double 计算 21 的两倍", provider, policy=policy, **scope)
+api.remove_plugin(plugin.number, **scope)
+```
+
+`api.list_plugins(**scope)` 返回本项目的已安装条目。宿主负责授权安装和管理。`plugin_call` 的参数为 `{"plugin":1,"tool":"double","arguments":{"n":21}}`。即使将调用权限设为 `allow`，仍要逐次审批。
+
+按 MCP 2025-11-25 的 [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 实现[初始化](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)和[工具发现与调用](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)的受限子集。仅接收单页 1–8 个工具，对象参数最多 12 个字段，字段限字符串、布尔、整数或数字。仅支持文本结果。每次调用重新握手并比对声明，运行上限 8 秒。不支持远程服务、分页、服务端请求或持久进程。
+
 ## 隔离文本浏览器
 
 `browser = api.TextBrowser()` 为本次运行创建独立历史。可信宿主核准公网 URL 后，调用 `page = await browser.open(url, timeout=15)`。`BrowserPage` 包含 `title`、`url`、`text`、`truncated` 和 `links`，每个链接为标题和绝对地址。后续只可打开当前页列出的同源地址。`browser.back()` 返回上一页。隔离不可用时抛出 `api.SandboxUnavailable`。Agent 使用 `api.ToolPolicy(api.tool_grants("browser"), confirm=confirm)` 逐项审批。详见[能力边界](usage.md#隔离文本浏览器)。
