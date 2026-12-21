@@ -70,6 +70,17 @@ class DialogueTests(unittest.TestCase):
             [r.sources for r in self.engine.context_references()], [((anchor.id, 1),)]
         )
 
+    def test_trace_distinguishes_candidates_from_selected_without_text(self):
+        left = self.turn("Who built the lighthouse?", "Lee")
+        right = self.turn("The harbor staff.", "Ava")
+        other = self.turn("The lighthouse is old!", "Lee", "other")
+        picked = self.prepare("lighthouse", recall_limit=1)
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertCountEqual(trace["direct"], [(left.id, 1), (other.id, 1)])
+        self.assertEqual(trace["expanded"], [(right.id, 1)])
+        self.assertEqual([x["id"] for x in trace["selected"]], picked)
+        self.assertNotIn("lighthouse", json.dumps(trace))
+
     def test_shared_entity_then_reply_respects_path_depth_and_retraction(self):
         anchor = self.turn("I booked a ferry to Riverton.")
         pivot = self.turn("Where in Riverton?", session="b")
@@ -84,11 +95,165 @@ class DialogueTests(unittest.TestCase):
         self.assertNotIn("pier", str(self.engine.references()))
         self.assertNotIn("Riverton", json.dumps([e.data for e in self.events]))
 
+    def test_bridge_can_guide_search_without_using_an_answer_slot(self):
+        pivot = self.turn("What did you collect at Elmwood?", "Ava")
+        answer = self.turn("Seashells and driftwood.", "Leo")
+        self.turn("What else did you collect at Elmwood?", "Ava", "b")
+        other = self.turn("Amber.", "Leo", "b")
+        self.assertCountEqual(
+            self.prepare("What did Leo collect at Elmwood?", recall_limit=2),
+            [answer.id, other.id],
+        )
+        self.assertNotIn("What did you", str(self.engine.references()))
+        self.store.forget(pivot.id, 1)
+        self.assertNotIn("Seashells", str(self.engine.references()))
+        self.assertIn("Amber", str(self.engine.references()))
+
     def test_hubs_do_not_link_unrelated_sessions(self):
         items = [
             self.turn(f"Meet at Downtown for task{i}", session=str(i)) for i in range(7)
         ]
         self.assertEqual(self.prepare("task1"), [items[1].id])
+
+    def test_named_subject_continues_across_sessions_with_a_small_fanout(self):
+        self.turn("A nearby unrelated message.", "Mia")
+        anchor = self.turn("I borrowed 《春江集》.", "Mia")
+        self.turn("Great!", "Leo")
+        end = self.turn("《春江集》 was by a poet from Suzhou.", "Mia", "b")
+        self.assertIn(
+            end.id, self.prepare("What books did Mia borrow?", graph_neighbors=2)
+        )
+        self.assertEqual(
+            next(h.path for h in self.engine.snapshot.hits if h.memory == end),
+            (anchor.id, "shared_entity", end.id),
+        )
+
+    def test_followup_uses_a_missing_relation_across_speakers(self):
+        title = self.turn("I recommended 《The Glass River》.", "Kay")
+        self.turn("I prefer mysteries.", "Sam", "b")
+        reply = self.turn("I read that book you recommended.", "Sam", "c")
+        self.turn("Let's go outside.", "Kay", "c")
+        question = "Which book did Sam read on Kay's advice?"
+        self.assertCountEqual(
+            self.prepare(question, recall_limit=2), [reply.id, title.id]
+        )
+        self.assertNotIn(title.id, self.prepare(question, graph=False))
+        self.assertNotIn(title.id, self.prepare(question, graph_max_sources=0))
+
+    def test_topic_probe_uses_only_question_terms_and_keeps_original_cosine(self):
+        first = self.turn("We spent Sunday climbing.", "Sam")
+        second = self.turn("My newest hobby is kayaking.", "Sam", "b")
+        question = "Which activities does Sam enjoy?"
+        scorer = Mock(side_effect=[{0: 0.86}, {1: 0.85}])
+        index = api.DialogueIndex(self.entries, similarity=scorer)
+        self.assertCountEqual(
+            self.prepare(question, index=index), [first.id, second.id]
+        )
+        self.assertEqual(scorer.call_count, 2)
+        self.assertNotIn("kayaking", str(scorer.call_args_list))
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertEqual(trace["refined"], [(second.id, 1)])
+        self.assertIsNone(
+            next(h["similarity"] for h in trace["selected"] if h["id"] == second.id)
+        )
+
+    def test_disabled_fixed_or_zero_budget_never_calls_a_second_probe(self):
+        self.turn("I enjoy swimming.", "Nora")
+        question = "Which sports does Nora enjoy?"
+        for options in (
+            {"graph": False},
+            {"graph": "on"},
+            {"graph_weight": 0},
+            {"graph_max_sources": 0},
+        ):
+            with self.subTest(options=options):
+                scorer = Mock(return_value={0: 0.9})
+                self.prepare(
+                    question,
+                    index=api.DialogueIndex(self.entries, similarity=scorer),
+                    **options,
+                )
+                scorer.assert_called_once_with(question)
+
+    def test_comparison_covers_each_speaker_before_more_of_the_same(self):
+        one = self.turn("I visited Oslo.", "Amy")
+        self.turn("I visited Rome.", "Amy", "b")
+        other = self.turn("I visited the old harbor in Oslo.", "Tim", "c")
+        self.assertCountEqual(
+            self.prepare("Which cities have Amy and Tim both visited?", recall_limit=2),
+            [one.id, other.id],
+        )
+
+    def test_neighbor_reinforces_a_direct_answer_without_hiding_its_origin(self):
+        self.turn("Do you enjoy it?", "Lee")
+        answer = self.turn("Very much, the scenery is perfect.", "Mia")
+        self.turn("My sister has a new bike.", "Mia", "b")
+        index = api.DialogueIndex(
+            self.entries, similarity=lambda _: {0: 0.9, 1: 0.6, 2: 0.8}
+        )
+        self.assertEqual(
+            self.prepare("Does Mia like cycling?", index=index, recall_limit=1),
+            [answer.id],
+        )
+        self.assertTrue(self.engine.snapshot.hits[0].direct)
+
+    def test_inventory_prioritizes_user_facts_over_repeated_advice(self):
+        a = self.turn("I spent 20 dollars on bike repairs.")
+        self.turn("For bike repairs you can buy these items.", "assistant")
+        self.turn("Bike repairs can cost 20 dollars.", "assistant", "b")
+        b = self.turn(
+            "I paid 50 for the bike's brake service at the store.", "user", "c"
+        )
+        self.assertCountEqual(
+            self.prepare(
+                "How much did I spend in total on my bike repairs?", recall_limit=2
+            ),
+            [a.id, b.id],
+        )
+
+    def test_recalling_a_conversation_is_not_a_personal_inventory(self):
+        self.turn("I joined a history tour.")
+        self.turn("The guided tour included three galleries.", "assistant")
+        self.prepare(
+            "I was thinking of our earlier conversation. How many galleries were on the tour?"
+        )
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertFalse(trace["multihop"])
+
+    def test_chinese_speaker_and_two_hops_without_injecting_bridge(self):
+        start = self.turn("李小明借阅了《流光》。", "李小明")
+        bridge = self.turn("《流光》的译者是谁？", "小雨", "b")
+        target = self.turn("林杉。", "李小明", "b")
+        q = "李小明借阅了哪些作品？"
+        self.assertEqual(self.prepare(q, recall_limit=2), [start.id, target.id])
+        self.assertEqual(
+            self.engine.snapshot.hits[1].path,
+            (start.id, "shared_entity", bridge.id, "adjacent", target.id),
+        )
+        self.assertNotIn(target.id, self.prepare(q, graph_hops=1))
+
+    def test_past_inventory_relaxes_age_but_preserves_current_lookup(self):
+        old = self.turn("I visited an observatory.", "Mia")
+        recent_store = api.AtomicStore(self.db, self.root, "later", now=lambda: 90_000)
+        recent = recent_store.record("Mia: I visited an observatory yesterday.")
+        self.entries.append(
+            (
+                recent,
+                api.DialogueTurn("b", "Mia", "I visited an observatory yesterday."),
+            )
+        )
+        index = api.DialogueIndex(self.entries)
+        policy = api.MemoryPolicy(
+            graph="auto", retrieval=api.RetrievalConfig(half_life_fact=1)
+        )
+        history = index.recall(
+            recent_store, "List all observatories Mia visited", policy
+        )
+        current = index.recall(
+            recent_store, "Which observatory did Mia visit recently?", policy
+        )
+        self.assertEqual(history.hits[0].memory.id, old.id)
+        self.assertEqual(current.hits[0].memory.id, recent.id)
 
     def test_semantic_hit_is_direct_and_low_or_invalid_scores_are_not_used(self):
         item = self.turn("My bicycle is red.")

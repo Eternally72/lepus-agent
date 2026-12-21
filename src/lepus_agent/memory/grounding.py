@@ -65,14 +65,15 @@ def _single_claim(item: Memory) -> Claim | None:
 class NamedLookup:
     subject: str
     fields: tuple[str, ...]
-    bridge: Memory | None = None
+    bridges: tuple[Memory, ...] = ()
     target: Memory | None = None
+    next_fields: tuple[str, ...] = ()
 
     @classmethod
     def resolve(cls, query: str, records: Iterable[Memory]) -> NamedLookup | None:
         line = query.rpartition("\n")[2]
         if (
-            line.count("的") not in (1, 2)
+            line.count("的") not in (1, 2, 3)
             or _MULTIPLE.search(line)
             or IDENTIFIER.search(line)
         ):
@@ -81,8 +82,10 @@ class NamedLookup:
         if not match or is_relational(line):
             return None
         subject, field = match.groups()
-        via, _, field = field.rpartition("的")
-        fields = _fields(field)
+        *via, field = field.split("的")
+        if not field or not all(via):
+            return None
+        fields = _fields(via[1] if len(via) == 2 else field)
         links = []
         anchored = False
         for item in records:
@@ -92,7 +95,7 @@ class NamedLookup:
             anchored = True
             if not via and not set(fields).isdisjoint(_fields(claim.attribute)):
                 return cls(subject, fields)
-            if (via and claim.attribute in _fields(via)) or (
+            if (via and claim.attribute in _fields(via[0])) or (
                 not via and "排班" in fields and _TEAM.search(claim.attribute)
             ):
                 links.append((item, claim.value))
@@ -101,31 +104,49 @@ class NamedLookup:
             if re.fullmatch(r"[\w-]{2,40}", name) and not tentative_quote(
                 bridge.content, bridge.content
             ):
-                return cls(name, fields, bridge)
+                return cls(
+                    name,
+                    fields,
+                    (bridge,),
+                    next_fields=_fields(field) if len(via) == 2 else (),
+                )
+        if len(via) == 2:
+            # A missing or ambiguous first link cannot justify a later value.
+            return cls(subject, fields, next_fields=_fields(field))
         return (
             cls(subject, fields) if anchored and not via and len(fields) > 1 else None
         )
 
     def exclusion(self, item: Memory) -> str | None:
-        if self.bridge:
-            if item == self.bridge:
+        if self.next_fields and not self.bridges:
+            return "invalid_path"
+        if self.bridges:
+            if item in self.bridges:
                 return None
-            if item.workspace != self.bridge.workspace:
+            if item.workspace != self.bridges[0].workspace:
                 return "scope_mismatch"
         claim = _single_claim(item)
         if not claim:
             return None
         if claim.entity != self.subject and (
-            self.bridge or self.subject not in item.aliases
+            self.bridges or self.subject not in item.aliases
         ):
             return "entity_mismatch"
         if set(self.fields).isdisjoint((*_fields(claim.attribute), *item.aliases)):
             return "attribute_mismatch"
         return None
 
+    def advance(self, item: Memory) -> NamedLookup | None:
+        claim = _single_claim(item)
+        if not claim or not re.fullmatch(r"[\w-]{2,40}", claim.value):
+            return None
+        if claim.value == self.subject:
+            return None
+        return NamedLookup(claim.value, self.next_fields, (*self.bridges, item))
+
     def linked_fact(self, store: AtomicStore, view: View, limit: int) -> Memory | None:
         """One bounded phrase lookup. A shared value alone cannot establish a link."""
-        if not self.bridge:
+        if not self.bridges:
             return None
         where, params = view.predicate()
         phrase = 'terms : "' + " ".join(terms(self.subject + "的")) + '"'
@@ -133,7 +154,7 @@ class NamedLookup:
             f"""SELECT {COLUMNS} FROM {TABLES} JOIN memory_fts ON memory_fts.rowid=v.id
                 WHERE {where} AND m.workspace=? AND memory_fts MATCH ?
                 LIMIT ?""",
-            (*params, self.bridge.workspace, phrase, limit + 1),
+            (*params, self.bridges[0].workspace, phrase, limit + 1),
         ).fetchall()
         if len(rows) > limit:
             return None
@@ -145,7 +166,7 @@ class NamedLookup:
                 continue
             if (
                 target
-                or item == self.bridge
+                or item in self.bridges
                 or tentative_quote(item.content, item.content)
             ):
                 return None

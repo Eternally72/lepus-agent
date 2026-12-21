@@ -55,6 +55,12 @@ for run in api.list_runs(**scope):
 
 `answer_latency_ms` 从进入 Agent 计至成功提交并准备调用 `on_answer`，未提交时缺省。`agent.total` 还包含回答回调、后续学习和会话关闭。若学习请求被取消，调用方仍会收到取消异常，`committed=True` 表示回答已保存。可选提取失败可能被宿主捕获，需查看子阶段状态。
 
+### 对话检索缺口
+
+在 `memory.dialogue` 中，`multihop` 表示本轮启用了分阶段搜索。`direct` 是原始词法与向量候选，`refined` 是可选的补查候选，`expanded` 为实际访问的邻居。三者按原文位置列出记忆 ID 和版本，允许重叠。事件不记录补查文本。`followup` 路径表示依据已命中的动作查找另一位发言人的历史记录。`similarity` 只表示原问题的有效相似度。`freshness_weight` 记录本轮使用的时效权重。
+
+核对缺证时，先看目标版本是否出现在候选并集，再看 `selected`，最后看 `context.prepare.injected`。只用于寻路的记录可出现在路径中而不进入上下文。旧版没有候选轨迹，回退检索也可能没有该事件，这两种情况都无法据此判断候选是否缺失。
+
 ## 工具循环与结果核对
 
 `turn.step.data.loop_period` 在停止重复调用的步骤为 `1`，交替调用为 `2`。最后回答所在步骤按需记录[工具核对状态](python-api.md#循环检测与执行结果) `verification`。只有替换或补充回答时才记录 `answer_adjusted=True`。这三个字段可进入本地诊断，不附加工具参数、结果正文、比较指纹或原始回答。

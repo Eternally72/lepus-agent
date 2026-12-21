@@ -92,6 +92,53 @@ class GroundingTests(unittest.TestCase):
         self.assertIn("周日", str(engine.references()))
         self.assertNotIn("周六", str(engine.references()))
 
+    def test_three_facts_are_verified_and_budgeted_together(self):
+        start = self.store.record("春江营地的供应商为青叶公司。")
+        bridge = self.store.record("青叶公司的售后部门为滨湖小组。")
+        end = self.store.record("滨湖小组的负责人为刘远。")
+        self.store.record("青叶公司的负责人为王宁。")
+        question = "春江营地的供应商的售后部门的负责人是谁？"
+        engine = self.engine("auto")
+        engine.prepare(question)
+        self.assertEqual(
+            [r.sources for r in engine.context_references()],
+            [((start.id, 1), (bridge.id, 1), (end.id, 1))],
+        )
+        self.store.forget(bridge.id, 1)
+        self.assertFalse(engine.references())
+
+    def test_long_chain_does_not_mix_ambiguous_suppliers_or_scopes(self):
+        self.store.record("星辰站的供应商为晴川公司。")
+        self.store.record("晴川公司的服务部门为西北小组。")
+        self.store.record("西北小组的负责人为柳明。", global_scope=True)
+        question = "星辰站的供应商的服务部门的负责人是谁？"
+        engine = self.engine("auto")
+        engine.prepare(question)
+        self.assertFalse(engine.references())
+
+        self.store.record("西北小组的负责人为金华。")
+        self.store.record("星辰站的供应商为山水公司。")
+        engine.prepare(question)
+        self.assertFalse(engine.references())
+
+    def test_long_chain_does_not_overrun_a_small_budget(self):
+        self.store.record("南港社的供应商为振华公司。")
+        self.store.record("振华公司的工程部门为研发小组。")
+        self.store.record("研发小组的电话为12345678。")
+        for options in (
+            {"max_sources": 2},
+            {"recall_limit": 2},
+            {"graph_hops": 1},
+            {"graph_max_sources": 1},
+        ):
+            with self.subTest(options=options):
+                policy = api.MemoryPolicy(
+                    graph="auto", retrieval=api.RetrievalConfig(**options)
+                )
+                engine = api.MemoryEngine(self.db, self.home, self.root, "read", policy)
+                engine.prepare("南港社的供应商的工程部门的电话号码是多少？")
+                self.assertFalse(engine.references())
+
     def test_neither_negated_links_nor_ambiguous_values_can_supply_a_roster(self):
         denial = self.store.record("甲岛的管理部门不是晴川公司。")
         self.store.record("晴川公司的轮值时间为周四。")

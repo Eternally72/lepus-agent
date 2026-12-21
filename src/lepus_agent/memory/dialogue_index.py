@@ -1,6 +1,7 @@
 """Bind a transcript to the exact visible L0 versions used to build it."""
 
 from collections.abc import Iterable
+from dataclasses import replace
 
 from lepus_agent.shared.lexical import normalize
 
@@ -71,16 +72,26 @@ class DialogueIndex:
                 return None
             scores = self._similarity(query) if self._similarity else None
             config = policy.retrieval
+            adaptive = policy.graph_mode == "auto" and bool(
+                config.graph_weight and config.graph_max_sources
+            )
+            plan = self._ranker.plan(query) if adaptive else None
+            if plan and plan.historical:
+                config = replace(config, freshness_weight=0.0)
             signals = [
                 assess(m, now, config=config) if policy.lifecycle else None
                 for m in self._items
             ]
+            stages = {} if store.trace else None
             picks = self._ranker.select(
                 query,
                 config,
                 graph=policy.graph_mode != "off",
+                plan=plan,
+                refine=self._similarity,
                 similarities=scores,
                 weights=[s.multiplier if s else 1.0 for s in signals],
+                stages=stages,
             )
             hits = []
             for pick in picks:
@@ -109,14 +120,22 @@ class DialogueIndex:
                 policy.lifecycle,
                 now,
                 info,
+                adaptive=adaptive,
             )
             hits = hits[: config.recall_limit]
             if any(self._snapshot.get(h.memory.rowid) != h.memory for h in hits):
                 info["fallback"] = "snapshot_changed"
                 return None
-            if store.trace:
+            if stages is not None:
+                for name, positions in stages.items():
+                    info[name] = [
+                        (self._items[i].id, self._items[i].version)
+                        for i in sorted(positions)
+                    ]
                 info.update(
                     records=len(self._items),
+                    multihop=plan is not None,
+                    freshness_weight=config.freshness_weight,
                     semantic_count=len(scores) if scores else 0,
                     selected=[
                         {
@@ -130,4 +149,10 @@ class DialogueIndex:
                         for h in hits
                     ],
                 )
-            return Recall(tuple(hits), lookup=lookup)
+            selected = {h.memory.id for h in hits}
+            bridges = tuple(
+                self._items[i]
+                for i in dict.fromkeys(k for p in picks for k in p.path[:-1:2])
+                if self._items[i].id not in selected
+            )
+            return Recall(tuple(hits), lookup=lookup, bridges=bridges)
