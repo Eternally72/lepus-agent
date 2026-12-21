@@ -66,6 +66,7 @@ from .tasks.controls import resolve_task
 from .tasks.history import Checkpoint, Task, ToolReceipt, list_tasks, read_task
 from .tasks.snapshots import TaskPaused, request_pause
 from .tools import Permission, Tool, ToolCall, ToolDefinition, ToolPolicy, ToolResult
+from .tools.browser import BrowserPage, TextBrowser
 from .tools.permissions import tool_grants
 from .tools.sandbox.backend import SandboxStatus, SandboxUnavailable, sandbox_status
 from .tools.sandbox.review import review_sandbox
@@ -75,6 +76,7 @@ from .tracing import Observer, TraceEvent
 __all__ = [
     "AssistantMessage",
     "AtomicStore",
+    "BrowserPage",
     "Candidate",
     "Checkpoint",
     "Claim",
@@ -115,6 +117,7 @@ __all__ = [
     "StepLimitExceeded",
     "Task",
     "TaskPaused",
+    "TextBrowser",
     "TextMessage",
     "TokenBalance",
     "TokenLimitExceeded",

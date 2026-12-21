@@ -28,6 +28,33 @@ from lepus_agent.tools import ToolCall
 
 
 class TerminalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tui_browser_prompts_with_destination_before_open(self):
+        from textual.widgets import Static
+
+        from lepus_agent import api
+
+        self.complete.side_effect = [
+            AssistantMessage(
+                tool_calls=(
+                    ToolCall("a", "browser_open", '{"url":"https://docs.example/"}'),
+                )
+            ),
+            AssistantMessage("已取消"),
+        ]
+        app = LepusApp(Conversation("chat", api.tool_grants("browser")))
+        with patch("socket.getaddrinfo") as dns:
+            async with app.run_test() as pilot:
+                await pilot.press("a", "enter")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, Approval)
+                self.assertIn(
+                    "隔离浏览器", str(app.screen.query_one(".title", Static).content)
+                )
+                await pilot.press("n")
+                await pilot.pause()
+                self.assertIn("拒绝", self.complete.await_args.args[0][-1].content)
+                dns.assert_not_called()
+
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(chdir(root))
@@ -170,16 +197,19 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         from lepus_agent.api import tool_grants
 
         local = extra | (set(tool_grants("auto")) & {"sandbox_run"})
-        self.assertEqual(tools() - baseline, local | {"web_fetch"})
+        online = {"web_fetch"} | (
+            set(tool_grants("auto")) & {"browser_open", "browser_back"}
+        )
+        self.assertEqual(tools() - baseline, local | online)
         self.assertEqual(tools("--tool-permission", "web_fetch=deny") - baseline, local)
         self.assertEqual(
             tools("--tool-permission", "read_file=deny") - baseline,
-            (extra - {"search_text"}) | {"web_fetch"},
+            (extra - {"search_text"}) | online,
         )
         self.assertEqual(tools("--tools", "workspace") - baseline, extra)
         os.environ["LEPUS_TOOLS"] = "workspace"
         self.assertEqual(tools() - baseline, extra)
-        self.assertEqual(tools("--tools", "auto") - baseline, local | {"web_fetch"})
+        self.assertEqual(tools("--tools", "auto") - baseline, local | online)
         self.assertEqual(tools("--tools", "none"), baseline)
         self.assertEqual(
             tools("--tool-permission", "search_text=deny") - baseline,

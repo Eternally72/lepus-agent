@@ -199,6 +199,10 @@ asyncio.run(example())
 
 计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
 
+## 隔离文本浏览器
+
+`browser = api.TextBrowser()` 为本次运行创建独立历史。可信宿主核准公网 URL 后，调用 `page = await browser.open(url, timeout=15)`。`BrowserPage` 包含 `title`、`url`、`text`、`truncated` 和 `links`，每个链接为标题和绝对地址。后续只可打开当前页列出的同源地址。`browser.back()` 返回上一页。隔离不可用时抛出 `api.SandboxUnavailable`。Agent 使用 `api.ToolPolicy(api.tool_grants("browser"), confirm=confirm)` 逐项审批。详见[能力边界](usage.md#隔离文本浏览器)。
+
 ## 在断网副本中执行命令
 
 模型调用通过 `api.ToolPolicy(api.tool_grants("sandbox"), confirm=confirm)` 接入。`confirm` 接收 `ToolCall`，只授权本次执行。即便显式指定 `sandbox_run=allow`，没有确认也不会启动进程。Python 主动调用 `run_sandbox` 时，调用方负责批准命令和输入范围。示例只在空目录运行系统 Python，无需模型。
