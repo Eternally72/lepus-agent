@@ -39,11 +39,12 @@ class Hit:
     def score(self) -> float:
         return self.base_score * (self.signals.multiplier if self.signals else 1.0)
 
-    def reference(self) -> str:
+    def reference(self, *, show_id: bool = True) -> str:
         item = self.memory
+        identity = f"{item.id} " if show_id else ""
         warning = self.signals.warning if self.signals else ""
         via = " 编号引用" if "identifier_reference" in self.path[1::2] else ""
-        return f"[{item.id} v{item.version} {item.kind}{warning}{via}] {item.content}"
+        return f"[{identity}v{item.version} {item.kind}{warning}{via}] {item.content}"
 
 
 @dataclass(frozen=True)

@@ -84,6 +84,7 @@ for run in api.list_runs(**scope):
 | `memory.references.dropped[]` | `identifier_mismatch` 表示直接记录或上层摘录的编号与查询不符。`attribute_mismatch` 表示查询没有要求相关临时或候补安排，且原属性与所问属性缺少匹配。排除只影响本轮自动注入 |
 | `context.prepare.injected[]` | `key="unmatched_detail"` 是专名或年份未获直接印证时送达的核对提示。`level="fixed"` 且 `sources` 为空，不计入记忆命中、证据数量或实际拒答。仅统计 `memory.references.selected` 会包含超出预算未送达的提示 |
 | `context.prepare.injected[]` | `key="search_mismatch"` 表示本轮显式搜索发现了不符合原始提问编号或属性的记录。它是后续步骤的无来源提示，搜索返回的实际来源仍以 `memory.search` 和工具调用 ID 为准 |
+| `context.prepare.compacted[]` | `injected` 中省去长 ID 的引用子集。记录完整来源 ID 和版本，不含正文，统计注入数量时仅计一次。旧版追踪可按空列表处理 |
 
 配合[示例](python-api.md)中的 `events`，下面的代码统计每一步实际放入系统提示的结构化版本。
 

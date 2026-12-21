@@ -107,3 +107,7 @@ MEMORY_DECISIONS = (
               WHERE json_extract(value, '$[0]')=old.id);
        END""",
 )
+
+MEMORY_CONTENT_LOOKUP = (
+    "CREATE INDEX memory_versions_by_content ON memory_versions(content)",
+)

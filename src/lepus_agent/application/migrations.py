@@ -83,6 +83,7 @@ MIGRATIONS = (
     plugins.PLUGINS,
     workflows.CANDIDATES,
     workflows.EVALUATIONS + workflows.RELEASES,
+    memory.MEMORY_CONTENT_LOOKUP,
 )
 
 

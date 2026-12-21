@@ -269,6 +269,30 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
             await self.turn(prompt)
             self.assertIn("GUIDE-BODY", self.messages()[0].content)
 
+    async def test_literal_text_does_not_route_even_to_a_similar_description(self):
+        self.add("paper", aliases=["文献制表"], body="PAPER-BODY")
+        self.add("docs", "文献制表", body="DOCS-BODY")
+        for prompt in (
+            "把「文献制表」这几个字改成斜体",
+            "请把“文献制表”分成两行",
+            "Count the letters in the word 'paper'.",
+            "把 paper 这个词拼一遍",
+        ):
+            with self.subTest(prompt=prompt):
+                await self.turn(prompt)
+                self.assertIsNone(self.selector())
+                self.assertNotIn("-BODY", self.messages()[0].content)
+                self.assertEqual(self.messages()[-1].content, prompt)
+
+        for prompt in (
+            "请用「文献制表」处理附件",
+            "先写下「文献制表」这个词，再用文献制表整理数据",
+            "$paper 将「文献制表」这四个字加粗",
+        ):
+            with self.subTest(prompt=prompt):
+                await self.turn(prompt)
+                self.assertIn("PAPER-BODY", self.messages()[0].content)
+
     async def test_conflict_resolved_then_actual_file_read_in_three_steps(self):
         self.pair()
         self.complete.side_effect = [

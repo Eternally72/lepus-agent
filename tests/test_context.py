@@ -4,10 +4,32 @@ from unittest.mock import AsyncMock, Mock
 from lepus_agent.core.context import ContextBudget, TurnContext
 from lepus_agent.core.loop import run
 from lepus_agent.provider.base import AssistantMessage, TextMessage
+from lepus_agent.shared.references import MemoryReference
 from lepus_agent.tools import ToolCall, ToolDefinition, ToolResult
 
 
 class ContextTests(unittest.IsolatedAsyncioTestCase):
+    def test_short_forms_use_the_counter_after_reserving_history_and_fixed_text(self):
+        system = TextMessage("system", "身份")
+        history = [TextMessage("user", "上轮"), AssistantMessage("好")]
+        current = [TextMessage("user", "这轮")]
+        refs = [
+            "手写规则",
+            MemoryReference("甲" * 20, "L0", compact="甲"),
+            MemoryReference("乙" * 20, "L0", compact="乙"),
+        ]
+        fixed = ContextBudget(count_tokens=len).input_size(
+            [system, *history, *current], []
+        )
+        extra = "\n\n手写规则\n\n甲\n\n乙"
+        budget = ContextBudget(fixed + len(extra) + 16, 16, count_tokens=len)
+        context = TurnContext(system, history, [], budget, lambda: refs)
+        details = {}
+        request = context.prepare(current, details=details)
+        self.assertEqual(request[0].content, system.content + extra)
+        self.assertEqual(request[1:], [*history, *current])
+        self.assertEqual(details["remaining"], 0)
+
     def test_cache_history_keeps_the_prefix_and_rechecks_each_reference(self):
         system = TextMessage("system", "identity")
         history = [TextMessage("user", "earlier"), AssistantMessage("done")]

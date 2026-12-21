@@ -134,6 +134,58 @@ def _trim_results(
     return None
 
 
+def _fit_references(
+    refs: Sequence[str | MemoryReference], available: int, size: Callable[[str], int]
+) -> dict[int, tuple[str, int]]:
+    """Preserve normal order and full citations unless a shorter form adds evidence."""
+    full = []
+    selected = {}
+    missing = []
+    spare = available
+    for i, ref in enumerate(refs):
+        block = "\n\n" + (ref.content if isinstance(ref, MemoryReference) else ref)
+        cost = size(block)
+        full.append((block, cost))
+        if cost <= spare:
+            selected[i] = full[i]
+            spare -= cost
+        elif isinstance(ref, MemoryReference) and ref.compact:
+            missing.append(i)
+    if not missing:
+        return selected
+
+    # Reserve everything already included except explicitly deferrable background.
+    # Measure both forms with the caller's counter, including protocol separators.
+    trial = {}
+    spare = available
+    for i in [*selected, *missing]:
+        ref = refs[i]
+        if isinstance(ref, MemoryReference) and ref.background:
+            continue
+        block, cost = full[i]
+        if isinstance(ref, MemoryReference) and ref.compact:
+            short = "\n\n" + ref.compact
+            if (short_cost := size(short)) < cost:
+                block, cost = short, short_cost
+        if cost <= spare:
+            trial[i] = block, cost
+            spare -= cost
+    if not any(i in trial for i in missing):
+        return selected
+
+    # Restore deferred references, then full IDs wherever there is room.
+    for i in selected:
+        if i not in trial and full[i][1] <= spare:
+            trial[i] = full[i]
+            spare -= full[i][1]
+    for i in sorted(trial):
+        extra = full[i][1] - trial[i][1]
+        if extra <= spare:
+            trial[i] = full[i]
+            spare -= extra
+    return trial
+
+
 class TurnContext:
     """Freeze the system message, tool schemas and replay costs for one turn."""
 
@@ -257,6 +309,7 @@ class TurnContext:
     ) -> list[Message]:
         injected = []
         dropped = []
+        compacted = []
         extra = ""
         late_memory = []
         summary = ""
@@ -270,14 +323,19 @@ class TurnContext:
             # references must never crowd out a question or tool response.
             recent = self._suffixes[0][1] if self._suffixes else 0
             if self.references and remaining > recent:
-                for ref in self.references():
-                    text = ref.content if isinstance(ref, MemoryReference) else ref
-                    block = "\n\n" + text
-                    cost = self._budget.size(block)
-                    fits = cost <= remaining - recent
+                refs = tuple(self.references())
+                fitted = _fit_references(refs, remaining - recent, self._budget.size)
+                for i, ref in enumerate(refs):
                     if details is not None and isinstance(ref, MemoryReference):
-                        (injected if fits else dropped).append(ref.metadata())
-                    if fits:
+                        (injected if i in fitted else dropped).append(ref.metadata())
+                        if (
+                            i in fitted
+                            and ref.compact
+                            and fitted[i][0] != "\n\n" + ref.content
+                        ):
+                            compacted.append(ref.metadata())
+                    if i in fitted:
+                        block, cost = fitted[i]
                         remaining -= cost
                         extra += block
             elif self.references:
@@ -355,6 +413,7 @@ class TurnContext:
                 - self._budget.output
                 - sum(costs.values()),
                 injected=injected,
+                compacted=compacted,
                 dropped=dropped,
                 skipped_for_budget=skipped,
                 not_evaluated=list(planned) if skipped else [],
