@@ -4,6 +4,7 @@ from time import time
 from typing import TYPE_CHECKING
 
 from .base import Permission, Tool
+from .browser import browser_tools
 from .clock import clock_tool
 from .echo import ECHO
 from .files import file_tools
@@ -45,6 +46,7 @@ def build_tools(
             clock_tool(now),
             *git_tools(root, profile),
             *web_tools(policy.search_url),
+            *browser_tools(),
             sandbox_tool(root, profile, tool_event_id),
         )
         tools.extend(

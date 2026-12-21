@@ -205,6 +205,7 @@ CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工�
 | `git` | `git_status`、`git_diff` | 仅在普通仓库根目录自动提供。允许查看状态和单个文件的差异，`staged=true` 查看暂存区 |
 | `web` | `web_fetch`、已配置的 `web_search` | 每次询问。读取指定网页，或向配置的服务提交搜索词。无交互时拒绝 |
 | `sandbox` | `sandbox_run` | 检测到 Linux 沙箱组件时自动提供。每次单独审批，在断网副本运行命令。禁止 `read_file` 会同时禁止该工具 |
+| `browser` | `browser_open`、`browser_back` | 检测到隔离组件时自动提供。每个地址单独审批，返回上一页只读本轮缓存。禁止 `web_fetch` 会同时禁止浏览器 |
 
 需要限制范围时，可以在 `.env` 设置 `LEPUS_TOOLS=workspace`，或在启动时用 `--tools workspace,git` 指定固定组合。命令行优先于环境配置。`--tools auto` 恢复自动选择，`--tools none` 保留原有基础工具。最后应用逐项设置，例如 `--tools none --tool-permission current_time=allow` 只额外添加时钟，`--tool-permission search_text=deny` 移除正文搜索。`read_file` 需要确认或被拒绝时，`search_text` 和 `git_diff` 也受相同限制。启用技能不会扩大权限。
 
@@ -217,6 +218,14 @@ CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工�
 **网页与搜索。** 给出网址即可请求读取公开的 UTF-8 HTML、纯文本或 Markdown。要使用关键词搜索，还需将 `LEPUS_SEARCH_URL` 设为你信任且启用了 JSON 输出的 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，例如 `https://search.example.org/search`。示例地址需要替换。查询使用 `q` 和 `format=json`，结果包含标题、链接和摘要。不会自动跟进链接。
 
 每次请求仅访问公网 HTTPS 的 443 端口，检查所有解析地址并固定连接地址，不跟随重定向，不使用环境代理、模型密钥或已有 Cookie。只接收未压缩响应，下载上限 512 KiB，总请求超时 10 秒，正文最多 8,000 字符。审批前核对网址和搜索词，避免发送隐私信息。网页及搜索结果都作为外部资料处理。工具参数和结果会随成功轮次进入会话，`/runs` 只展示脱敏诊断。
+
+## 隔离文本浏览器
+
+CLI 与 TUI 均可直接提问“打开这个 HTTPS 文档，沿页面列出的同源入门链接查看第一章”。`--tools browser` 可单独启用，`/sandbox` 可检查隔离条件。首次打开指定公网地址，之后只能访问当前页列出的同源链接。每次联网都会显示目标 URL，返回上一页不会重新请求。多步导航请留足 `LEPUS_MAX_STEPS`。
+
+宿主先确认断网沙箱可用，再按网页工具的地址和证书规则下载一个 HTML 文档。每份文档交给独立进程，使用临时主目录，无法读取工作区和已有浏览器资料。没有自动重定向、脚本、表单、子资源或 Cookie。正文上限 8,000 字，最多列出 24 个链接。历史只在本次运行内保留最近 8 页。任务恢复后旧工具结果仍可见，浏览器历史重新开始。
+
+这是静态文本浏览器，依赖脚本渲染的网站可能看不到正文。网页内容和链接均视为外部数据，批准前请核对完整地址和查询参数。
 
 ## 断网沙箱
 
