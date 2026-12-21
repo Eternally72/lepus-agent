@@ -39,6 +39,22 @@ class DialogueTests(unittest.TestCase):
         self.engine.prepare(question, dialogue=index or api.DialogueIndex(self.entries))
         return [hit.memory.id for hit in self.engine.snapshot.hits]
 
+    def test_structured_import_can_recover_a_missing_link_without_faking_similarity(
+        self,
+    ):
+        source = self.store.record("天池的管理部门为保护站。")
+        target = self.store.record("保护站的当班日为周六。")
+        index = api.DialogueIndex(
+            [(m, api.DialogueTurn(m.id, "用户", m.content)) for m in (source, target)],
+            similarity=lambda _: {0: 0.99},
+        )
+        self.assertEqual(
+            self.prepare("天池的轮值安排是什么？", index=index), [source.id, target.id]
+        )
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertIsNone(trace["selected"][1]["similarity"])
+        self.assertEqual(trace["property_link"], [(source.id, 1), (target.id, 1)])
+
     def test_reply_can_supply_answer_without_lexical_overlap(self):
         anchor = self.turn("Where is the observatory?", "Mia")
         answer = self.turn("On the hill.", "Liam")

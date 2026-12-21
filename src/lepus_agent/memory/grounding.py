@@ -1,15 +1,16 @@
 """Narrow automatic evidence selection without changing stored facts or search."""
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.shared.references import MemoryReference
 
-from .claims import identify
+from .claims import Claim, identify, tentative_quote
 from .identifiers import IDENTIFIER, single_identifier
 from .query import is_relational
-from .store import Memory
+from .store import COLUMNS, TABLES, AtomicStore, Memory, View
 
 # Keep the gate small: a single named property of a single numbered subject.
 _PROPERTY = re.compile(r"\s*的\s*([\w-]{2,32})")
@@ -23,6 +24,133 @@ _PREFACE = re.compile(
 _DETAIL = re.compile(
     r"\b(?:[A-Z][a-z]+(?:[A-Z][a-z]+)*|[a-z][A-Z][a-z]+|(?:19|20)\d{2})\b"
 )
+_NAMED = re.compile(
+    r"(?:请问|帮我确认一下|请告诉我|我想知道)?\s*(?P<subject>[\w-]{2,40}?)"
+    r"(?:目前|当前|现在)?\s*的\s*(?P<field>[\w-]{2,24}?)"
+    r"(?:确定|大约)?(?:是|为|在|叫)?(?:什么|哪里|哪儿|谁|哪一天|哪天|几号|多少[钱人]?|几[点元])?\?$"
+)
+_FIELDS = (
+    ("地址", "地点", "位置", "场地", "会场", "场所"),
+    ("负责人", "项目负责人", "主责人", "责任人"),
+    ("负责小组", "负责团队", "负责部门", "主管部门"),
+    ("费用", "花费", "开销", "支出"),
+    ("预算", "预算金额", "经费预算"),
+    ("电话", "电话号码", "联系电话", "联系号码"),
+    ("邮箱", "邮件地址", "电子邮箱"),
+)
+_EQUIVALENTS = {entry: family for family in _FIELDS for entry in family}
+_WHEN = ("时间", "日期", "日子")
+_ROSTER = re.compile(r"(?:排班|值班|轮班|当班|值守|轮值)(?:表|日|日期|时间|日程|安排)?")
+_TEAM = re.compile(r"(?:团队|小组|部门|班组|单位)$")
+
+
+def _fields(field: str) -> tuple[str, ...]:
+    if _ROSTER.fullmatch(field):
+        return (field, "排班")
+    if field.endswith(_WHEN):
+        return tuple(field[:-2] + suffix for suffix in _WHEN)
+    name = re.sub(r"(?<=人)(?:个人)?姓名$", "", field)
+    return _EQUIVALENTS.get(name, (field,))
+
+
+def _single_claim(item: Memory) -> Claim | None:
+    # Do not infer anything about a paragraph from its first clause.
+    text = _PREFACE.sub("", normalize(item.content)).rstrip("。.!！")
+    if re.search(r"[。.!！;；\n]", text) or "," in text.partition("的")[2]:
+        return None
+    return identify(text, text)
+
+
+@dataclass(frozen=True)
+class NamedLookup:
+    subject: str
+    fields: tuple[str, ...]
+    bridge: Memory | None = None
+    target: Memory | None = None
+
+    @classmethod
+    def resolve(cls, query: str, records: Iterable[Memory]) -> NamedLookup | None:
+        line = query.rpartition("\n")[2]
+        if (
+            line.count("的") not in (1, 2)
+            or _MULTIPLE.search(line)
+            or IDENTIFIER.search(line)
+        ):
+            return None
+        match = _NAMED.fullmatch(line)
+        if not match or is_relational(line):
+            return None
+        subject, field = match.groups()
+        via, _, field = field.rpartition("的")
+        fields = _fields(field)
+        links = []
+        anchored = False
+        for item in records:
+            claim = _single_claim(item)
+            if not claim or claim.entity != subject:
+                continue
+            anchored = True
+            if not via and not set(fields).isdisjoint(_fields(claim.attribute)):
+                return cls(subject, fields)
+            if (via and claim.attribute in _fields(via)) or (
+                not via and "排班" in fields and _TEAM.search(claim.attribute)
+            ):
+                links.append((item, claim.value))
+        if len(links) == 1:
+            bridge, name = links[0]
+            if re.fullmatch(r"[\w-]{2,40}", name) and not tentative_quote(
+                bridge.content, bridge.content
+            ):
+                return cls(name, fields, bridge)
+        return (
+            cls(subject, fields) if anchored and not via and len(fields) > 1 else None
+        )
+
+    def exclusion(self, item: Memory) -> str | None:
+        if self.bridge:
+            if item == self.bridge:
+                return None
+            if item.workspace != self.bridge.workspace:
+                return "scope_mismatch"
+        claim = _single_claim(item)
+        if not claim:
+            return None
+        if claim.entity != self.subject and (
+            self.bridge or self.subject not in item.aliases
+        ):
+            return "entity_mismatch"
+        if set(self.fields).isdisjoint((*_fields(claim.attribute), *item.aliases)):
+            return "attribute_mismatch"
+        return None
+
+    def linked_fact(self, store: AtomicStore, view: View, limit: int) -> Memory | None:
+        """One bounded phrase lookup. A shared value alone cannot establish a link."""
+        if not self.bridge:
+            return None
+        where, params = view.predicate()
+        phrase = 'terms : "' + " ".join(terms(self.subject + "的")) + '"'
+        rows = store.db.execute(
+            f"""SELECT {COLUMNS} FROM {TABLES} JOIN memory_fts ON memory_fts.rowid=v.id
+                WHERE {where} AND m.workspace=? AND memory_fts MATCH ?
+                LIMIT ?""",
+            (*params, self.bridge.workspace, phrase, limit + 1),
+        ).fetchall()
+        if len(rows) > limit:
+            return None
+        target = None
+        for row in rows:
+            item = store.memory(row)
+            claim = _single_claim(item)
+            if not claim or claim.entity != self.subject or self.exclusion(item):
+                continue
+            if (
+                target
+                or item == self.bridge
+                or tentative_quote(item.content, item.content)
+            ):
+                return None
+            target = item
+        return target
 
 
 @dataclass(frozen=True)
@@ -49,16 +177,12 @@ class PropertyLookup:
         return cls(code, match[1])
 
     def exclusion(self, item: Memory) -> str | None:
-        # Never reject a whole paragraph based on the first clause.
-        text = _PREFACE.sub("", normalize(item.content)).rstrip("。.!！")
-        if re.search(r"[。.!！;；\n]", text) or "," in text.partition("的")[2]:
-            return None
-        claim = identify(text, text)
+        claim = _single_claim(item)
         if not claim or not (subject := single_identifier(claim.entity)):
             return None
         if subject != self.identifier:
             if (
-                self.identifier not in IDENTIFIER.findall(text)
+                self.identifier not in IDENTIFIER.findall(normalize(item.content))
                 and self.identifier not in item.aliases
             ):
                 return "identifier_mismatch"

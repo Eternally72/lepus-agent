@@ -90,6 +90,34 @@ def _score(
     return SkillMatch(item, score, reason, strong)
 
 
+def unique_label(registry: SkillRegistry, query: str) -> SkillMatch | None:
+    """A unique literal beats every description-only match by at least 20."""
+    # Only use the shortcut when literal labels are covered by the tokens.
+    # Mixed scripts can match a substring across a token boundary.
+    if not query.isascii() and not re.fullmatch(r"[\u3400-\u9fff\s]+", query):
+        return None
+    tokens = set(terms(query))
+    words = set(query_terms(query)) - _STOP
+    if not words or len(tokens) > 64:
+        return None
+    expression = " OR ".join(f'"{word}"' for word in sorted(tokens))
+    rows = registry.db.execute(
+        """SELECT s.id FROM skill_fts JOIN skills s ON s.id=skill_fts.rowid
+           WHERE skill_fts MATCH ? AND s.workspace IN ('',?)
+             AND s.enabled=1 AND s.status='ready' LIMIT 2""",
+        ("{name aliases} : (" + expression + ")", registry.workspace),
+    ).fetchall()
+    if len(rows) != 1:
+        return None
+    item = registry.get(rows[0][0])
+    if not words.intersection(
+        terms(" ".join((item.name, *item.aliases, *item.local_aliases)))
+    ):
+        return None
+    hit = _score(item, query, words, "", "")
+    return hit if hit and hit.reason != "lexical" else None
+
+
 def search_skills(
     registry: SkillRegistry, query: str, *, category: str | None = None
 ) -> list[SkillMatch]:

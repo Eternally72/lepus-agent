@@ -12,7 +12,7 @@ from lepus_agent.tools import Tool, ToolPolicy
 
 from .frontmatter import SkillFormatError, validate_name
 from .policy import SkillPolicy, check_requirements
-from .retrieval import VISIBLE_LIMIT, search_skills
+from .retrieval import VISIBLE_LIMIT, SkillMatch, search_skills, unique_label
 from .store import SkillInfo, SkillRegistry
 from .versions import SkillVersion
 
@@ -180,21 +180,31 @@ def suggest(
     query = normalize(prompt[:4000])
     if len(prompt) > 4000 or _NO_AUTO.search(query):
         return skip("query_filtered")
+
+    def check(hit: SkillMatch) -> SkillVersion | None:
+        if hit.reason != "lexical" and _mention_only(query, hit.item):
+            return None
+        try:
+            snapshot = registry.resolve(hit.item.id)
+            if snapshot.version != hit.item.version:
+                return None
+            check_requirements(snapshot.document, tools, tool_policy)
+            return snapshot
+        except ValueError:
+            return None
+
     try:
         # Remove only the text being typeset. It could match another skill's
         # description too, or the same alias could be invoked later in the task.
         query = _LITERAL_TEXT.sub(" ", query)
+        if (label := unique_label(registry, query)) and (snapshot := check(label)):
+            return ActiveSkill(
+                label.item.ref, snapshot, registry, label.reason, label.item.revocations
+            )
         matches = search_skills(registry, query)
         eligible = []
         for hit in matches:
-            if hit.reason != "lexical" and _mention_only(query, hit.item):
-                continue
-            try:
-                snapshot = registry.resolve(hit.item.id)
-                if snapshot.version != hit.item.version:
-                    continue
-                check_requirements(snapshot.document, tools, tool_policy)
-            except ValueError:
+            if not (snapshot := check(hit)):
                 continue
             eligible.append((hit, snapshot))
             if len(eligible) == VISIBLE_LIMIT:

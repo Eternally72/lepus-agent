@@ -72,6 +72,21 @@ class Library:
 
 
 class RetrievalTests(Library, unittest.TestCase):
+    def test_unique_alias_cost_stays_bounded_with_many_description_hits(self):
+        target = self.add("minutes", aliases=["访谈整理"])
+        for i in range(180):
+            self.add(f"archive-{i}", "整理访谈档案")
+        db = self.registry.db
+        ticks = []
+        db.set_progress_handler(lambda: ticks.append(1), 100)
+        try:
+            selected = suggest("开始访谈整理", self.registry, (), ToolPolicy())
+        finally:
+            db.set_progress_handler(None, 0)
+        self.assertEqual(selected.ref, target.ref)
+        self.assertEqual(selected.reason, "alias")
+        self.assertLess(len(ticks), 60)
+
     def test_local_bilingual_aliases_survive_rebuild_and_preserve_upstream(self):
         item = self.add("paper", aliases=["extract tables"])
         before = self.registry.snapshot(item.ref)
@@ -226,6 +241,23 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "未找到"):
             await self.turn("$nonexistent " + QUERY)
         self.assertEqual(self.complete.await_count, 2)
+
+    async def test_local_alias_collision_and_modified_file_still_require_checks(self):
+        item = self.add("paper", body="PAPER-BODY")
+        self.registry.set_local_aliases(item.id, ["校验附件"], version=1)
+        self.add("docs", aliases=["校验附件"], scope="global", body="DOCS-BODY")
+        await self.turn("校验附件")
+        self.assertEqual(
+            set(self.selector().parameters["properties"]["ref"]["enum"]),
+            {"project/paper", "global/docs"},
+        )
+        self.registry.set_enabled("global/docs", False, version=1)
+        await self.turn("校验附件")
+        self.assertIn("PAPER-BODY", self.messages()[0].content)
+        (self.registry.project_dir / "paper" / "SKILL.md").write_text("modified")
+        await self.turn("校验附件")
+        self.assertNotIn("PAPER-BODY", self.messages()[0].content)
+        self.assertIsNone(self.selector())
 
     async def test_empty_library_off_explicit_and_simple_questions_keep_normal_tools(
         self,

@@ -8,7 +8,7 @@ from .dialogue import DialogueRanker, DialogueTurn, Similarity
 from .identifiers import IDENTIFIER
 from .lifecycle import assess
 from .policy import MemoryPolicy
-from .retrieval import Hit, Recall
+from .retrieval import Hit, Recall, focus_property
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 
 
@@ -97,6 +97,23 @@ class DialogueIndex:
                 hits.append(
                     Hit(self._items[i], path, pick.lexical_rank, None, base, signal)
                 )
+            similarities = {
+                h.memory.id: p.similarity for h, p in zip(hits, picks, strict=True)
+            }
+            hits, lookup = focus_property(
+                store,
+                store.view(at=now),
+                query,
+                hits,
+                config,
+                policy.lifecycle,
+                now,
+                info,
+            )
+            hits = hits[: config.recall_limit]
+            if any(self._snapshot.get(h.memory.rowid) != h.memory for h in hits):
+                info["fallback"] = "snapshot_changed"
+                return None
             if store.trace:
                 info.update(
                     records=len(self._items),
@@ -107,10 +124,10 @@ class DialogueIndex:
                             "version": h.memory.version,
                             "path": h.path,
                             "lexical_rank": h.lexical_rank,
-                            "similarity": p.similarity,
+                            "similarity": similarities.get(h.memory.id),
                             "score": h.score,
                         }
-                        for h, p in zip(hits, picks, strict=True)
+                        for h in hits
                     ],
                 )
-            return Recall(tuple(hits))
+            return Recall(tuple(hits), lookup=lookup)

@@ -81,7 +81,8 @@ for run in api.list_runs(**scope):
 | `memory.recall.diversity` | `enabled`、`max_per_session`、`keep_top` 标记配置。执行时，`groups_before` 和 `groups_after` 统计截取范围内词法证据的不同来源组数，`changed` 反映候选顺序是否改变。`elapsed_ms` 包含批量查询来源的耗时。不会输出原始会话名 |
 | `memory.recall.ranked[]` | `base_rank`、`lifecycle_rank`、`rank` 依次对应融合后、生命周期调整后、多样性调整后的名次。`rank_delta` 是首尾名次之差 |
 | `memory.references` | `graph_selected` 是交给上下文预算的纯图 L0 来源数。`graph_max_sources` 是本次上限。`dropped` 里的 `graph_max_sources` 表示超额，`invalid_path` 表示路径缺少可复核的前置版本 |
-| `memory.references.dropped[]` | `identifier_mismatch` 表示直接记录或上层摘录的编号与查询不符。`attribute_mismatch` 表示查询没有要求相关临时或候补安排，且原属性与所问属性缺少匹配。排除只影响本轮自动注入 |
+| `memory.references.dropped[]` | `identifier_mismatch`、`entity_mismatch`、`scope_mismatch` 和 `attribute_mismatch` 分别表示编号、主体、资料范围和属性不符。排除只影响本轮自动注入 |
+| `memory.recall.property_link`、`memory.dialogue.property_link` | 对已识别的间接属性问题，按顺序记录中间主体和目标事实的来源 ID、版本。后一次精确查找可补入初筛外的记录，对话索引不会为补入项虚构相似度。两条来源一起通过预算后才在 `context.prepare.injected` 中形成一条 `key="property_link"` 的 L0 引用 |
 | `context.prepare.injected[]` | `key="unmatched_detail"` 是专名或年份未获直接印证时送达的核对提示。`level="fixed"` 且 `sources` 为空，不计入记忆命中、证据数量或实际拒答。仅统计 `memory.references.selected` 会包含超出预算未送达的提示 |
 | `context.prepare.injected[]` | `key="search_mismatch"` 表示本轮显式搜索发现了不符合原始提问编号或属性的记录。它是后续步骤的无来源提示，搜索返回的实际来源仍以 `memory.search` 和工具调用 ID 为准 |
 | `context.prepare.compacted[]` | `injected` 中省去长 ID 的引用子集。记录完整来源 ID 和版本，不含正文，统计注入数量时仅计一次。旧版追踪可按空列表处理 |

@@ -13,7 +13,7 @@ from lepus_agent.tracing import Observer, Trace
 from .dialogue import asks_for_suggestions
 from .dialogue_index import DialogueIndex
 from .domains import Domain, domains
-from .grounding import PropertyLookup, detail_warning, requested_details
+from .grounding import NamedLookup, PropertyLookup, detail_warning, requested_details
 from .identifiers import IDENTIFIER, record_text, single_identifier
 from .notes import MemoryStore
 from .policy import MemoryPolicy
@@ -50,7 +50,7 @@ class MemoryEngine:
         self.previous: dict[str, Memory] = {}
         self.group: Topic | None = None
         self._group_mismatches: set[str] = set()
-        self._property: PropertyLookup | None = None
+        self._property: PropertyLookup | NamedLookup | None = None
         self._details: frozenset[str] = frozenset()
         self._searched = False
         self._search_mismatch = False
@@ -141,7 +141,9 @@ class MemoryEngine:
                     (h.memory for h in self.snapshot.hits if h.direct),
                 )
                 if not self.previous and all(h.direct for h in self.snapshot.hits):
-                    self._property = PropertyLookup.from_query(query)
+                    self._property = (
+                        PropertyLookup.from_query(query) or self.snapshot.lookup
+                    )
                 self._details = requested_details(prompt)
             with self.trace.span("memory.upper") as info:
                 selected = []
@@ -165,7 +167,14 @@ class MemoryEngine:
                         self._background_profiles = {
                             p.id for p in selected[:4] if p.key not in query
                         }
-                if searchable and not self.previous:
+                if (
+                    searchable
+                    and not self.previous
+                    and not (
+                        isinstance(self._property, NamedLookup)
+                        and self._property.bridge
+                    )
+                ):
                     self.group = self._group(query)
                     if (
                         self.group
@@ -279,7 +288,7 @@ class MemoryEngine:
             if self._search_mismatch:
                 result.append(
                     MemoryReference(
-                        "本轮搜索命中了其他编号或用途不同的临时记录。记录仍有效不代表它能证明所问属性。"
+                        "本轮搜索包含其他主体、编号或属性的记录。记录仍有效不代表它能证明所问属性。"
                         "没有其他依据时，直接说明无法确认该属性，不重复搜索，勿将无关值列为答案。",
                         "fixed",
                         key="search_mismatch",
@@ -413,6 +422,26 @@ class MemoryEngine:
                 hits.append(hit)
             else:
                 drop("L0", "invalidated", (hit.memory,))
+
+        if isinstance(self._property, NamedLookup) and self._property.bridge:
+            # A value about an intermediate entity is not evidence on its own.
+            # Revalidate both records above, then budget their text as one unit.
+            pair = self._property.bridge, self._property.target
+            if self.trace:
+                info.update(graph_selected=0, graph_max_sources=graph_limit)
+            if not pair[1] or tuple(h.memory for h in hits[:2]) != pair:
+                drop("L0", "invalid_path", (m for m in pair if m))
+            elif len(covered) + 2 > limit:
+                drop("L0", "max_sources", pair)
+            else:
+                add(
+                    "\n".join(h.reference() for h in hits[:2]),
+                    "L0",
+                    pair,
+                    "property_link",
+                    compact="\n".join(h.reference(show_id=False) for h in hits[:2]),
+                )
+            return result
 
         verified = covered | {hit.memory.id for hit in hits}
         uncovered = self._query_terms.copy()

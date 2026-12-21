@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from math import isfinite
 from time import monotonic, perf_counter_ns
@@ -14,6 +14,7 @@ from lepus_agent.tracing import Observer, trace_for
 
 from .diversity import session_order
 from .graph import pagerank
+from .grounding import NamedLookup
 from .identifiers import references
 from .lexical import weak_overlap
 from .lifecycle import Signals, assess
@@ -52,6 +53,42 @@ class Recall:
     hits: tuple[Hit, ...]
     fallback: str | None = None
     at: float | None = None
+    lookup: NamedLookup | None = None
+
+
+def focus_property(
+    store: AtomicStore,
+    view: View,
+    query: str,
+    hits: list[Hit],
+    config: RetrievalConfig,
+    lifecycle: bool,
+    now: float,
+    info: dict,
+) -> tuple[list[Hit], NamedLookup | None]:
+    """Resolve at most one subject substitution, independent of graph traversal."""
+    if not hits or any(not h.direct for h in hits):
+        return hits, None
+    lookup = NamedLookup.resolve(normalize(query), (h.memory for h in hits))
+    if not lookup or not lookup.bridge:
+        return hits, lookup
+    source = next(h for h in hits if h.memory == lookup.bridge)
+    target = lookup.linked_fact(store, view, config.candidate_limit)
+    if not target:
+        return hits, lookup
+    paired = next((h for h in hits if h.memory == target), None)
+    if not paired:
+        paired = Hit(
+            target,
+            (target.id,),
+            1,
+            None,
+            1 / 21,
+            assess(target, now, config=config) if lifecycle else None,
+        )
+    info["property_link"] = [(m.id, m.version) for m in (lookup.bridge, target)]
+    ordered = [source, paired, *(h for h in hits if h not in (source, paired))]
+    return ordered[: config.candidate_limit], replace(lookup, target=target)
 
 
 def _lexical(store: AtomicStore, query: str, view: View, limit: int) -> list[Memory]:
@@ -398,6 +435,11 @@ def recall(
             hits = [lexical[next(order)] if h.lexical_rank else h for h in hits]
             if trace:
                 diversity["elapsed_ms"] = (perf_counter_ns() - diversity_start) / 1e6
+        lookup = None
+        if automatic and not history and at is None:
+            hits, lookup = focus_property(
+                store, view, query, hits, config, adjust, now, details
+            )
         if trace:
             # Compare the same fused candidates without lifecycle adjustment.
             direct_hits = [h for h in hits if h.lexical_rank]
@@ -426,13 +468,13 @@ def recall(
                         limit,
                         hit is best,
                         base_ranks[hit.memory.rowid],
-                        lifecycle_ranks[hit.memory.rowid],
+                        lifecycle_ranks.get(hit.memory.rowid, i),
                     )
                     for i, hit in enumerate(hits, 1)
                 ],
                 returned=[(h.memory.id, h.memory.version) for h in hits[:limit]],
             )
-        return Recall(tuple(hits[:limit]), fallback, at)
+        return Recall(tuple(hits[:limit]), fallback, at, lookup)
 
 
 def _rank_detail(
