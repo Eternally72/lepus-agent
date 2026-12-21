@@ -1,5 +1,6 @@
 """Tool learning from explicitly selected tasks through the public API."""
 
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +15,187 @@ FLOW = (LIST, READ)
 
 
 class WorkflowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_retry_invalidates_pass_when_combined_output_exceeds_limit(
+        self,
+    ):
+        item = await self.approved()
+        with self.assertRaisesRegex(ValueError, "权限"):
+            await api.evaluate_workflow(
+                item.number, policy=api.ToolPolicy(), **self.scope
+            )
+        ok = await self.evaluate(item)
+        (self.root / "manual.txt").write_text("x" * 15000)
+        with self.assertRaises(ValueError):
+            await self.evaluate(item)
+        latest = api.workflow_evaluation(item.number, **self.scope)
+        self.assertGreater(latest.number, ok.number)
+        self.assertFalse(latest.passed)
+        for report in (ok, latest):
+            with self.assertRaises(ValueError):
+                self.publish(report)
+        self.assertFalse(api.active_workflows(**self.scope))
+
+    async def test_rollback_cannot_reactivate_forgotten_source(self):
+        previous = self.publish(await self.evaluate(await self.approved()))
+        current = self.publish(await self.evaluate(await self.approved((SEARCH, READ))))
+        with self.assertRaises(ValueError):
+            api.rollback_workflow(
+                current.number,
+                approved=True,
+                home=self.scope["home"],
+                workspace=self.root / "elsewhere",
+            )
+        source = api.read_task(number=previous.workflow.tasks[0], **self.scope)
+        with api.open_state(self.scope["home"]) as db:
+            store = api.AtomicStore(db, self.root, source.turn_id)
+            memory = store.record("忘记来源")
+            store.forget(memory.id, memory.version)
+        with self.assertRaises(ValueError):
+            api.rollback_workflow(current.number, approved=True, **self.scope)
+        self.assertEqual(api.active_workflows(**self.scope), [current])
+
+    async def test_cancellation_and_revocation_while_evaluating_do_not_publish(self):
+        import asyncio
+
+        if not (await api.sandbox_status()).available:
+            self.skipTest("需要断网沙箱")
+        item = await self.approved()
+
+        def evaluate():
+            return asyncio.create_task(
+                api.evaluate_workflow(
+                    item.number, policy=api.ToolPolicy(self.grants), **self.scope
+                )
+            )
+
+        first = evaluate()
+        await asyncio.sleep(0)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        failed = api.workflow_evaluation(item.number, **self.scope)
+        self.assertFalse(failed.passed)
+        second = evaluate()
+        await asyncio.sleep(0)
+        api.revoke_workflow(item.number, **self.scope)
+        late = await second
+        self.assertFalse(late.passed)
+        self.assertEqual(late.outcome, "invalid")
+        with self.assertRaises(ValueError):
+            self.publish(late)
+
+    async def test_live_workflow_requires_approval_active_version_and_every_underlying_permission(
+        self,
+    ):
+        from unittest.mock import AsyncMock
+
+        release = self.publish(await self.evaluate(await self.approved()))
+        call = ("workflow_run", {"release": release.number})
+
+        async def invoke(changes, confirm):
+            grants = api.tool_grants("workspace,workflows", changes)
+            model = Scenario(call)
+            await api.run_agent(
+                "run", model, policy=api.ToolPolicy(grants, confirm), **self.scope
+            )
+            return model
+
+        allow = AsyncMock(return_value=True)
+        self.assertEqual(
+            (await invoke({"workflow_run": api.Permission.ALLOW}, allow))
+            .results[0]
+            .count("test private output"),
+            1,
+        )
+        allow.assert_awaited_once()
+        denied = await invoke({}, AsyncMock(return_value=False))
+        self.assertIn("拒绝", denied.results[0])
+        for changes in (
+            {"read_file": api.Permission.ASK},
+            {"list_files": api.Permission.DENY},
+            {"workflow_run": api.Permission.DENY},
+        ):
+            blocked = await invoke(changes, allow)
+            self.assertNotIn("workflow_run", blocked.names[0])
+            self.assertNotIn("test private output", blocked.results[0])
+        allow.assert_awaited_once()
+
+        async def revoke(_):
+            api.revoke_workflow(release.workflow.number, **self.scope)
+            return True
+
+        stale = await invoke({}, revoke)
+        self.assertIn("失效", stale.results[0])
+        self.assertFalse(api.active_workflows(**self.scope))
+
+    async def test_only_latest_evaluation_can_publish_and_explicit_rollback_restores_prior_version(
+        self,
+    ):
+        item = await self.approved()
+        self.assertEqual(api.active_workflows(**self.scope), [])
+        first = await self.evaluate(item)
+        passed = await self.evaluate(item)
+        for report, approval in ((first, True), (passed, False), (passed, 1)):
+            with self.assertRaises(ValueError):
+                api.publish_workflow(
+                    item.number,
+                    evaluation=report.number,
+                    approved=approval,
+                    **self.scope,
+                )
+        release = self.publish(passed)
+        self.assertEqual(api.active_workflows(**self.scope), [release])
+        newer = await self.approved((SEARCH, READ))
+        second = self.publish(await self.evaluate(newer))
+        self.assertEqual(second.workflow.version, 2)
+        self.assertEqual(api.active_workflows(**self.scope), [second])
+        self.assertEqual(
+            api.workflow_rollback_target(second.number, **self.scope), release
+        )
+        self.assertEqual(api.active_workflows(**self.scope), [second])
+        with self.assertRaises(ValueError):
+            api.rollback_workflow(second.number, approved=False, **self.scope)
+        restored = api.rollback_workflow(second.number, approved=True, **self.scope)
+        self.assertEqual(restored.workflow, item)
+        self.assertGreater(restored.number, second.number)
+        self.assertEqual(api.active_workflows(**self.scope), [restored])
+        with self.assertRaises(ValueError):
+            api.rollback_workflow(second.number, approved=True, **self.scope)
+        with self.assertRaises(ValueError):
+            self.publish(passed)
+        api.revoke_workflow(item.number, **self.scope)
+        self.assertEqual(api.active_workflows(**self.scope), [])
+
+    def publish(self, report):
+        return api.publish_workflow(
+            report.candidate, evaluation=report.number, approved=True, **self.scope
+        )
+
+    async def approved(self, flow=FLOW, name="inspect"):
+        item = await self.propose(flow, name)
+        return api.review_workflow(item.number, approve=True, **self.scope)
+
+    async def evaluate(self, item):
+        if not (status := await api.sandbox_status()).available:
+            if os.getenv("LEPUS_REQUIRE_SANDBOX") == "1":
+                self.fail(status.detail)
+            self.skipTest(status.detail)
+        return await api.evaluate_workflow(
+            item.number, policy=api.ToolPolicy(self.grants), **self.scope
+        )
+
+    async def test_sandbox_compares_standalone_tools_with_one_bounded_invocation(self):
+        item = await self.approved(
+            (LIST, ("search_files", {"pattern": "*.txt"}), SEARCH, READ)
+        )
+        (self.root / ".env").write_text("never copied")
+        report = await self.evaluate(item)
+        self.assertTrue(report.passed)
+        self.assertEqual((report.baseline_calls, report.candidate_calls), (4, 1))
+        self.assertEqual(report.digest, item.digest)
+        self.assertNotIn("private output", repr(report))
+        self.assertEqual(api.workflow_evaluation(item.number, **self.scope), report)
+
     async def test_equivalent_ranges_and_default_options_match(self):
         a = await self.example((READ, SEARCH))
         b = await self.example(

@@ -82,6 +82,7 @@ MIGRATIONS = (
     schedules.SCHEDULES,
     plugins.PLUGINS,
     workflows.CANDIDATES,
+    workflows.EVALUATIONS + workflows.RELEASES,
 )
 
 

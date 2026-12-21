@@ -212,6 +212,24 @@ item = api.review_workflow(item.number, approve=True, **scope)
 
 `api.list_workflows(**scope)` 返回本项目候选。`WorkflowStep.arguments` 为规范化 JSON 字符串。`api.revoke_workflow(item.number, **scope)` 撤销授权。宿主负责获取用户决定，模型工具不能创建或审核候选。详见[示例筛选与隐私边界](usage.md#工具学习)。
 
+### 工作流评测与发布
+
+```python
+policy = api.ToolPolicy(api.tool_grants("workspace,workflows"), confirm=confirm)
+report = await api.evaluate_workflow(item.number, policy=policy, **scope)
+print(report.outcome, report.baseline_calls, report.candidate_calls)
+# 下列操作仅由宿主在用户明确批准对应评测后调用。
+if report.passed and user_approved:
+    release = api.publish_workflow(
+        item.number, evaluation=report.number, approved=True, **scope
+    )
+    print(release.number, release.previous)
+```
+
+`api.workflow_evaluation(item.number, **scope)` 查询最新评测，`api.active_workflows(**scope)` 列出当前有效发布。发布冻结该候选的评测。要回退，先调用 `api.workflow_rollback_target(release.number, **scope)` 核对将恢复的版本和步骤，再调用 `api.rollback_workflow(release.number, approved=True, **scope)`。回退返回新发布，之前的调用编号失效。授权、发布和回退都是本地管理操作。若隔离组件不可用，评测会抛出 `api.SandboxUnavailable`，不在宿主替代执行。
+
+模型使用 `workflow_run` 和 `{"release":1}` 申请执行。宿主应在 `confirm` 中按发布编号向用户展示 `WorkflowRelease.workflow.steps`。组合结果为保持原顺序的 JSON 数组，每项含 `tool` 和 `output`。`workflows` 只打开组合入口，底层的可选能力仍需单独授权。省略审批回调时不执行。详见[终端操作和限制](usage.md#对照发布与回退)。
+
 ## 只读子代理
 
 ```python

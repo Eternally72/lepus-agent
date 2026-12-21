@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import ClassVar
 
 from textual.app import ComposeResult
@@ -413,16 +414,19 @@ class ToolDetails(ModalScreen):
 class Approval(ModalScreen[bool]):
     BINDINGS: ClassVar = [("escape,n", "reject", "拒绝"), ("y", "allow", "允许一次")]
 
-    def __init__(self, call: ToolCall):
+    def __init__(self, call: ToolCall, home: Path | None = None):
         super().__init__()
         self.call = call
+        self.home = home
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
             title = approval_question(self.call)
             yield Static(title, markup=False, classes="title")
             with VerticalScroll():
-                yield Static(tool_arguments(self.call), markup=False)
+                yield Static(
+                    tool_arguments(self.call, approval_home=self.home), markup=False
+                )
             with Horizontal(id="decisions"):
                 yield Button("拒绝 (N)", id="deny")
                 yield Button("允许一次 (Y)", id="allow", variant="primary")

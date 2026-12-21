@@ -29,6 +29,7 @@
 - `tools/sandbox/` 将执行、文件快照和变更审核分开。`backend.py` 启动独立进程组，`_launch.py` 核对实际资源上限，`_guest.py` 在副本内执行。`snapshot.py` 筛选输入，`patch.py` 校验并写回，`review.py` 管本地审批和撤回。变更表在迁移 31 创建。
 - `tools/browser.py` 在宿主核对 URL，`tools/sandbox/isolated.py` 为浏览器解析和 `tools/plugins/` 的 stdio 通信提供断网进程。插件快照表在迁移 35 创建。宿主只保存源码，所有插件执行都留在客体中。
 - `tools/delegate.py` 筛选父任务已允许的只读工具。`application/delegation.py` 复用父任务的 Provider 和计量器，直接等待 `run_turn()`。子任务返回一条 `model` 类型的工具结果。中断后先核对，防止重复计费。
+- 工具学习从 `learning/workflows.py` 核对已授权任务、执行凭据和来源失效状态。`tools/workflows/store.py` 将参数规范化并保存候选引用。`evaluation.py` 在独立进程内对照原始调用与 `runner.py` 的组合执行。`releases.py` 维护按项目和名称递增的发布记录。`tool.py` 只绑定当前仍获授权的只读步骤，模型不能指定代码或覆盖参数。
 - `src/lepus_agent/skills/` 负责文本解析、来源校验、安装、版本、检索和使用记录。终端命令和模型工具共用 `install_skill()`。主动学习由 `learning.py` 检查已有技能并管理草稿，`drafting.py` 负责本地整理和模型生成，`edits.py` 定位和修改规则，`patches.py` 保存并审核补丁，`releases.py` 核对发布授权并保留发布记录。
 - `src/lepus_agent/learning/` 负责轮次结束后的分流、原话校验、受限分析请求和审核时的复核。`memory/candidates.py` 管记忆候选，`skills/observations.py` 记录技能证据，`skills/classification.py` 分类工具事件，`skills/admission.py` 归并独立任务，`skills/proposals.py` 生成提案。
 - `skills/checks.py` 检查本地技能，`skills/maintenance.py` 处理合并预览和归档，`skills/audit.py` 记录依据，`skills/idle.py` 在用户开启后安排空闲检查。
