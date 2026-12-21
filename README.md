@@ -72,7 +72,7 @@ uv run lepus "用一句话介绍天兔座。"
 
 | 功能 | CLI 命令 | TUI 快捷键 |
 | --- | --- | --- |
-| [查看和切换会话](docs/memory.md#会话和长期记忆) | `/sessions`、`/resume 名称` | `Ctrl+S` |
+| [查看和切换会话](docs/memory.md#会话和长期记忆) | `/sessions [名称]` | `Ctrl+S` |
 | [查看工具参数和执行结果](docs/usage.md#工具权限和运行事件) | `/tools` | `Ctrl+T` |
 | [排查中断与待核对操作](docs/usage.md#任务状态与检查点) | `/tasks [编号]` | `/tasks [编号]` |
 | [开始和恢复长任务](docs/usage.md#暂停和恢复长任务) | `/task start 问题`、`/task resume 编号` | 同 CLI，`/task` 查看用法 |

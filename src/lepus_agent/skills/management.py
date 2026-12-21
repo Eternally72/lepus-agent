@@ -83,7 +83,7 @@ def show(registry: SkillRegistry, ref: str, version: int | None = None) -> str:
         (item.id, registry.workspace),
     ).fetchone()
     if pending and snap.version == item.version:
-        lines.append(f"待发布更新 #{pending[0]} · /skill pending {item.ref}")
+        lines.append(f"待发布更新 #{pending[0]} · /skills pending {item.ref}")
     if item.local_aliases:
         lines.append("本地别名   " + "、".join(item.local_aliases))
     return plain("\n".join(lines) + "\n\n" + snap.document.source.replace("\r\n", "\n"))

@@ -285,19 +285,15 @@ class LepusApp(App[None]):
     async def _local(self, request: Request) -> None:
         panel = {
             "/memory": self.action_memory,
-            "/review": self.action_memory,
             "/sessions": self.action_sessions,
             "/tools": self.action_tools,
         }.get(request.name)
-        if panel:
-            self.editor.load_text("")
-            panel()
-        elif request.name == "/resume" and not request.argument:
-            self.editor.load_text("")
-            self.action_sessions()
-        elif request.name in ("/new", "/resume"):
+        if request.name == "/new" or (request.name == "/sessions" and request.argument):
             switch_session(self.chat, request)
             await self._render_session()
+        elif panel:
+            self.editor.load_text("")
+            panel()
         elif request.name == "/exit":
             await self.action_quit()
         else:
@@ -346,7 +342,7 @@ class LepusApp(App[None]):
                 return
             if args.action == "list":
                 self.editor.load_text("")
-                self.action_skills(args.query, include_disabled=prompt != "/skills")
+                self.action_skills(args.query, include_disabled=not args.enabled_only)
                 return
             if args.action == "learn" and args.operation == "review":
                 self.editor.load_text("")

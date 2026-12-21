@@ -321,7 +321,7 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 #### S13 管理约定
 
-- `uv run lepus-skill`、CLI 的 `/skills` 和 `/skill` 共用子命令。裸 `/skills` 保持已启用项视图。独立命令的 `list`、`/skills list` 和 TUI 的 `Ctrl+K` 包含未启用项。搜索只读本地元数据。显式 `scan` 才登记托管目录中的新文件和变更。
+- `uv run lepus-skill` 和 CLI 的 `/skills` 共用子命令。直接输入 `/skills` 查看已启用项。独立命令的 `list`、`/skills list` 和 TUI 的 `Ctrl+K` 包含未启用项。搜索只读本地元数据。显式 `scan` 才登记托管目录中的新文件和变更。
 - `show`、`history`、`diff` 按当前工作区和全局范围读取已登记快照。包来源取首次安装记录，其他项目的本地来源路径不展示。终端以纯文本显示本地内容。模型没有管理工具，已有的 `skill_install` 仍只能按审批流程导入。
 - 启停、回滚绑定完整名称与已核对的版本。TUI 不跨确认等待持有数据库事务。回滚前检查快照、磁盘哈希、文件类型与来源。写入同目录临时文件并原子替换，事务失败时仅在替换内容仍匹配的情况下恢复旧文件。随附技能禁止回滚。
 - 回滚只改托管副本，沿用 SQLite v10，追加 `parent_version=当前版本`、`author=user`、`reason=rollback:v目标版本` 的停用快照，保留原始来源和本地别名。版本指针、启停事件与索引在同一事务中更新。文件系统和 SQLite 之间的进程异常中断恢复见 S14。

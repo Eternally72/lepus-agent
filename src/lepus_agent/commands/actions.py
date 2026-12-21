@@ -6,7 +6,7 @@ from lepus_agent.skills.maintenance import ACTIONS
 TUI_SKILLS = READ_ONLY | ACTIONS.keys() | {"install", "update", "apply", "discard"}
 
 _SKILLS = {
-    "list": "搜索技能 [关键词]",
+    "list": "查看全部技能 [关键词]",
     "show": "查看技能原文 名称 [--version 版本]",
     "history": "查看版本历史 名称",
     "diff": "对比版本 名称 旧版 [新版]",
@@ -24,7 +24,11 @@ _SKILLS = {
     "merge-preview": "对照规则 保留技能 参考技能",
     "archived": "查看归档技能",
     "audit": "查看维护记录 [编号]",
-    **{name: f"{description} 范围/名称 版本" for name, description in ACTIONS.items()},
+    **{
+        name: f"{description} 范围/名称 版本"
+        for name, description in ACTIONS.items()
+        if name != "importance"
+    },
     "importance": "标注重要性 范围/名称 版本 0～1|clear",
 }
 
@@ -77,10 +81,8 @@ _GROUPS = {
         "check": "核对中断的写入",
         "reconcile": "确认核对结果",
     },
-    "/skill": _SKILLS,
     "/skills": _SKILLS,
     "/learn": {
-        "help": "查看技能学习用法",
         "inbox": "查看待审记忆与技能提案",
         "turns": "查看最近会话轮次",
         "observations": "查看学习观察",
@@ -122,6 +124,6 @@ _GROUPS = {
 
 def actions(name: str, surface: str) -> dict[str, str]:
     group = _GROUPS.get(name, {})
-    if surface == "tui" and name in {"/skill", "/skills"}:
+    if surface == "tui" and name == "/skills":
         return {key: label for key, label in group.items() if key in TUI_SKILLS}
     return group

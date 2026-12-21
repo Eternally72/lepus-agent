@@ -199,7 +199,7 @@ def _reuse(registry: SkillRegistry, item: SkillInfo, query: str) -> str:
         if max(scores):
             i = scores.index(max(scores))
             lines.append(f"相关步骤 {i + 1} · {' '.join(steps[i].text.split())[:160]}")
-    lines.append(f"查看原文   /skill {item.ref}")
+    lines.append(f"查看原文   /skills show {item.ref}")
     return plain("\n".join(lines))
 
 

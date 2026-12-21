@@ -142,16 +142,16 @@ uv run lepus-skill discard project/project-guide 2
 ```
 
 - 发布会创建默认停用的新版本。通过 `show` 查看原文、来源和本地覆盖，确认后再 `enable`。取消只丢弃对应的待发布内容。一个技能同时只保留一份待处理更新。
-- CLI 和 TUI 都可以输入 `/skill update project/project-guide --version 1`、`/skill pending project/project-guide` 等同名命令。TUI 在发布或取消前还会显示差异并请求确认。模型无法调用更新或发布操作。
+- CLI 和 TUI 都可以输入 `/skills update project/project-guide --version 1`、`/skills pending project/project-guide` 等同名命令。TUI 在发布或取消前还会显示差异并请求确认。模型无法调用更新或发布操作。
 - 手动修改托管文件后先运行 `scan`。更新会比较上游原文、本地快照和上游新版。可明确定位且互不重叠的改动会合并。冲突时 `pending` 展示本地与上游的差异，禁止直接发布。先核对差异，取消本次更新，再手动整理托管副本并扫描。
 - 仅保存所选技能的上游 `SKILL.md`、文件清单和来源，ZIP 额外记录归档哈希。随附脚本不会被安装或执行。更新期间若修改了本地文件、基础版本或检查策略，请重新核对后再操作。
 - 发布期间进程被中断，下一次打开技能库时会按发布记录和文件哈希检查。若文件仍是未提交的写入，恢复上一版。若又被手动修改，保留现场并提示检查。已提交的更新仍用 `rollback` 恢复历史版本。
 
 ## 查看和停用技能
 
-在 CLI 或 TUI 输入 `/skills`，或运行 `./start_cli.sh '/skills'` 查看已启用的技能。文件已变化或所需工具不可用时会标出原因。用 `/skills list [关键词]` 查看全部登记项。用 `/skill project/project-guide` 查看快照，`/skill history project/project-guide` 查看历史，`/skill diff project/project-guide 1` 对比 v1 与当前版。
+在 CLI 或 TUI 输入 `/skills`，或运行 `./start_cli.sh '/skills'` 查看已启用的技能。文件已变化或所需工具不可用时会标出原因。用 `/skills list [关键词]` 查看全部登记项。用 `/skills show project/project-guide` 查看快照，也可简写为 `/skills project/project-guide`。用 `/skills history project/project-guide` 查看历史，`/skills diff project/project-guide 1` 对比 v1 与当前版。
 
-CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例如 `/skills enable project/project-guide 1`。管道输入只能执行只读操作。TUI 在输入框中支持预览包、安装、更新和只读查询，启停与回滚通过面板确认，扫描使用独立命令。
+CLI 可在 `/skills` 后使用上述独立命令的子命令，例如 `/skills enable project/project-guide 1`。管道输入只能执行只读操作。TUI 在输入框中支持预览包、安装、更新和只读查询，启停与回滚通过面板确认，扫描使用独立命令。
 
 | TUI 操作 | 快捷键 |
 | --- | --- |
@@ -234,7 +234,7 @@ CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例�
 ```text
 /learn publish patch/2
 /learn releases
-/skill project/project-guide
+/skills show project/project-guide
 /skills enable project/project-guide 1
 ```
 
@@ -244,7 +244,7 @@ CLI 可在 `/skills` 或 `/skill` 后使用上述独立命令的子命令，例�
 
 - 编辑已有技能会追加版本，保留原来的来源、维护权和本地别名。全局技能的新版本影响所有项目，发布前请仔细核对。
 - 外部技能只更新托管副本，保留上游原文。随附技能另存为当前项目的同名副本。有同名文件或冲突时停止发布。
-- 如果 v2 发布后需要恢复 v1，执行 `/skill rollback project/project-guide 1 --version 2`。恢复会生成停用的 v3，原历史保留。首次发布的 v1 没有更早的发布版本，可直接保持停用。
+- 如果 v2 发布后需要恢复 v1，执行 `/skills rollback project/project-guide 1 --version 2`。恢复会生成停用的 v3，原历史保留。首次发布的 v1 没有更早的发布版本，可直接保持停用。
 
 ## 在对话中点名使用技能
 

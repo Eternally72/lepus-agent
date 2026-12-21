@@ -9,10 +9,10 @@ from .registry import Request, Surface, help_text
 def switch_session(chat: Conversation, request: Request) -> None:
     name = request.argument
     exists = name and any(s.session_id == name for s in chat.sessions())
-    if request.name == "/resume" and not exists:
+    if request.name == "/sessions" and not exists:
         raise ValueError("请使用 /sessions 中的会话名称或 ID")
     if request.name == "/new" and exists:
-        raise ValueError("会话已存在，请使用 /resume 续聊")
+        raise ValueError("会话已存在，请使用 /sessions 名称 续聊")
     chat.select(name or None)
 
 

@@ -93,7 +93,7 @@ def arguments(
                 }:
                     continue
                 yield str(item.number), f"工作流 · {item.name} v{item.version}"
-        case ("/resume",) if surface == "cli":
+        case ("/sessions",) if surface == "cli":
             for session in list_sessions(home, workspace):
                 name = session.session_id
                 if re.fullmatch(r"[\w.-]{1,64}", name) and not re.fullmatch(
@@ -114,11 +114,11 @@ def arguments(
                     continue
                 kind = "周期计划" if plan.interval_seconds else "单次计划"
                 yield str(plan.number), f"{kind} · {labels.get(plan.status, '已结束')}"
-        case ("/skill",) | ("/learn", "edit" | "rules" | "generate" | "maintain"):
+        case ("/skills",) | ("/learn", "edit" | "rules" | "generate" | "maintain"):
             for ref, version, enabled in list_references(home, workspace):
                 if path[-1] != "maintain" or ref.startswith("project/"):
                     yield ref, f"技能 v{version} · {'已启用' if enabled else '未启用'}"
-        case ("/skill" | "/skills", action) if action in _REF_ACTIONS:
+        case ("/skills", action) if action in _REF_ACTIONS:
             for ref, version, enabled in list_references(home, workspace):
                 if (action == "enable" and enabled) or (
                     action == "disable" and not enabled
