@@ -49,6 +49,12 @@ class SearchPlan:
     def collect(self) -> bool:
         return self.compare or (self.historical and len(self.targets) == 1)
 
+    @property
+    def prefer_replies(self) -> bool:
+        # Elapsed time needs independent event anchors. A conversational
+        # reply or session opener may be a later reaction to either event.
+        return bool(self.topic and not self.slots.duration)
+
 
 def comparison(text: str) -> bool:
     return bool(_COMPARE.search(text) and not _CURRENT_OR_FUTURE.search(text))
@@ -210,7 +216,7 @@ def explore(
         pool.values[i] += strength * (before + max(before, after)) / 3
         if (
             plan.collect
-            and plan.topic
+            and plan.prefer_replies
             and before
             and index.speakers[i] in plan.targets
             and index.speakers[i - 1] != index.speakers[i]
@@ -238,7 +244,7 @@ def _select_sources(index, config, plan, pool: _Pool, weights, words):
             speaker *= plan.slots.weight(text, index.words[i])
             if _SELF_REPORT.search(text):
                 speaker *= 1.3
-                if (
+                if plan.prefer_replies and (
                     not i
                     or index.turns[i - 1].session != index.turns[i].session
                     or index.turns[i - 1].text.rstrip().endswith(("?", "？"))
@@ -271,13 +277,13 @@ def _select_sources(index, config, plan, pool: _Pool, weights, words):
     mentioned = defaultdict(list)
     details = (
         {i: index.details(i, words) for i in values}
-        if plan.collect and not personal
+        if plan.collect and plan.prefer_replies
         else {}
     )
     followups = defaultdict(set)
     # A / question / A can describe two parts of a single event. Only pair
     # independently available sources, never create a new retrieval path.
-    if not personal and not plan.many and plan.slots.detail:
+    if plan.prefer_replies and not plan.many and plan.slots.detail:
         for i in values:
             if (
                 i - 2 in values

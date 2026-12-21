@@ -9,6 +9,10 @@ _PERIOD = re.compile(
 )
 _PAST = re.compile(r"\b(?:have|has|did|ever|went|been|were)\b|曾经|过哪些|参加过")
 _DETAIL = re.compile(r"\b(?:what|why|where|how|which|who)\b|什么|哪|谁")
+_DURATION = re.compile(
+    r"\b(?:how long|how (?:much time|many (?:seconds?|minutes?|hours?|days?|weeks?|months?|years?))"
+    r"|time (?:between|since)|elapsed time)\b|相隔|间隔|多久|多少(?:天|周|个月|年|小时|分钟)"
+)
 _HAPPENED = re.compile(
     r"\b(?:i|we)(?:'ve| have)?(?: just| recently)? "
     r"(?:\w{3,}ed|went|took|saw|won|bought|got|made|had|did|read|ran|flew)\b"
@@ -56,6 +60,7 @@ class Slots:
     past: bool
     relatives: frozenset[str]
     detail: bool
+    duration: bool
 
     @classmethod
     def parse(cls, text: str) -> Slots:
@@ -65,6 +70,7 @@ class Slots:
             bool(_PAST.search(text)),
             _FAMILY if re.search(r"\bfamily\b|家人|家属", text) else frozenset(),
             bool(_DETAIL.search(text)),
+            bool(_DURATION.search(text)),
         )
 
     def weight(self, text: str, tokens: frozenset[str]) -> float:

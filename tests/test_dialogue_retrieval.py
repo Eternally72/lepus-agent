@@ -314,6 +314,23 @@ class DialogueTests(unittest.TestCase):
         self.assertEqual(trace["withheld"], [(episode.id, 1)])
         self.assertEqual(scores.call_count, 2)
 
+    def test_elapsed_time_needs_two_events_even_when_a_reaction_starts_a_session(self):
+        first = self.turn("I finished Maple last week.", "Ada")
+        self.turn("Good news!", "Ben", "b")
+        last = self.turn("I finished Cedar this week.", "Ada", "b")
+        self.turn("I still miss working on Maple.", "Ada", "c")
+        index = api.DialogueIndex(
+            self.entries, similarity=lambda _: {0: 0.97, 2: 0.68, 3: 0.92}
+        )
+        self.assertEqual(
+            self.prepare(
+                "How many weeks elapsed between Ada completing Maple and Cedar?",
+                index=index,
+                recall_limit=2,
+            ),
+            [first.id, last.id],
+        )
+
     def test_a_joint_event_does_not_ask_for_shared_interests(self):
         event = self.turn("I met Noah at the marimba recital.", "Ava")
         self.turn("I practise marimba every day.", "Noah", "d")
