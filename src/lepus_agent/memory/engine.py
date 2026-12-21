@@ -172,7 +172,7 @@ class MemoryEngine:
                     and not self.previous
                     and not (
                         isinstance(self._property, NamedLookup)
-                        and self._property.bridge
+                        and self._property.bridges
                     )
                 ):
                     self.group = self._group(query)
@@ -322,6 +322,7 @@ class MemoryEngine:
         graph_selected = 0
         excluded: dict[str, str] = {}
         candidates = [h.memory for h in self.snapshot.hits]
+        candidates.extend(self.snapshot.bridges)
         if self.group:
             candidates.extend(
                 m for m in self.group.members if m.id not in self._group_mismatches
@@ -423,27 +424,36 @@ class MemoryEngine:
             else:
                 drop("L0", "invalidated", (hit.memory,))
 
-        if isinstance(self._property, NamedLookup) and self._property.bridge:
+        if isinstance(self._property, NamedLookup) and self._property.bridges:
             # A value about an intermediate entity is not evidence on its own.
-            # Revalidate both records above, then budget their text as one unit.
-            pair = self._property.bridge, self._property.target
+            # Revalidate every link above, then budget their text as one unit.
+            chain = (*self._property.bridges, self._property.target)
+            evidence = hits[: len(chain)]
             if self.trace:
                 info.update(graph_selected=0, graph_max_sources=graph_limit)
-            if not pair[1] or tuple(h.memory for h in hits[:2]) != pair:
-                drop("L0", "invalid_path", (m for m in pair if m))
-            elif len(covered) + 2 > limit:
-                drop("L0", "max_sources", pair)
+            if not chain[-1] or tuple(h.memory for h in evidence) != chain:
+                drop("L0", "invalid_path", (m for m in chain if m))
+            elif len(covered) + len(chain) > limit:
+                drop("L0", "max_sources", chain)
             else:
                 add(
-                    "\n".join(h.reference() for h in hits[:2]),
+                    "\n".join(h.reference() for h in evidence),
                     "L0",
-                    pair,
+                    chain,
                     "property_link",
-                    compact="\n".join(h.reference(show_id=False) for h in hits[:2]),
+                    compact="\n".join(h.reference(show_id=False) for h in evidence),
                 )
             return result
 
         verified = covered | {hit.memory.id for hit in hits}
+        for bridge in self.snapshot.bridges:
+            if not eligible(bridge, "L0"):
+                continue
+            try:
+                if self.store.get(bridge.id) == bridge:
+                    verified.add(bridge.id)
+            except ValueError:
+                pass
         uncovered = self._query_terms.copy()
 
         def add_hit(hit: Hit) -> None:

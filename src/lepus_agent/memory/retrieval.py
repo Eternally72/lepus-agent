@@ -54,6 +54,8 @@ class Recall:
     fallback: str | None = None
     at: float | None = None
     lookup: NamedLookup | None = None
+    # Search-only predecessors must still be visible when context is assembled.
+    bridges: tuple[Memory, ...] = ()
 
 
 def focus_property(
@@ -65,29 +67,48 @@ def focus_property(
     lifecycle: bool,
     now: float,
     info: dict,
+    *,
+    adaptive: bool,
 ) -> tuple[list[Hit], NamedLookup | None]:
-    """Resolve at most one subject substitution, independent of graph traversal."""
+    """Resolve explicit possessives with bounded, same-scope phrase lookups."""
     if not hits or any(not h.direct for h in hits):
         return hits, None
     lookup = NamedLookup.resolve(normalize(query), (h.memory for h in hits))
-    if not lookup or not lookup.bridge:
+    if not lookup or not lookup.bridges:
         return hits, lookup
-    source = next(h for h in hits if h.memory == lookup.bridge)
+    if lookup.next_fields:
+        if (
+            not adaptive
+            or not config.graph_weight
+            or min(config.graph_hops, config.graph_max_sources) < 2
+        ):
+            return hits, lookup
+        middle = lookup.linked_fact(store, view, config.candidate_limit)
+        if not middle or not (advanced := lookup.advance(middle)):
+            return hits, lookup
+        lookup = advanced
     target = lookup.linked_fact(store, view, config.candidate_limit)
     if not target:
         return hits, lookup
-    paired = next((h for h in hits if h.memory == target), None)
-    if not paired:
-        paired = Hit(
-            target,
-            (target.id,),
+
+    def evidence(item):
+        if existing := next((h for h in hits if h.memory == item), None):
+            return existing
+        return Hit(
+            item,
+            (item.id,),
             1,
             None,
             1 / 21,
-            assess(target, now, config=config) if lifecycle else None,
+            assess(item, now, config=config) if lifecycle else None,
         )
-    info["property_link"] = [(m.id, m.version) for m in (lookup.bridge, target)]
-    ordered = [source, paired, *(h for h in hits if h not in (source, paired))]
+
+    chain = (*lookup.bridges, target)
+    info["property_link"] = [(m.id, m.version) for m in chain]
+    ordered = [
+        *(evidence(m) for m in chain),
+        *(h for h in hits if h.memory not in chain),
+    ]
     return ordered[: config.candidate_limit], replace(lookup, target=target)
 
 
@@ -438,7 +459,15 @@ def recall(
         lookup = None
         if automatic and not history and at is None:
             hits, lookup = focus_property(
-                store, view, query, hits, config, adjust, now, details
+                store,
+                view,
+                query,
+                hits,
+                config,
+                adjust,
+                now,
+                details,
+                adaptive=mode == "auto",
             )
         if trace:
             # Compare the same fused candidates without lifecycle adjustment.
