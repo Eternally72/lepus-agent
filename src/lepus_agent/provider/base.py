@@ -46,6 +46,9 @@ def replay_fields(message: Message) -> dict:
 class ProviderError(Exception):
     """A model request failed or returned an unusable response."""
 
+    # A rejected reply may still carry billable usage. Never attach its text.
+    usage: TokenUsage | None = None
+
 
 class TransientProviderError(ProviderError):
     """A temporary transport or service failure eligible for bounded retries."""

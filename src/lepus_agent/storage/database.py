@@ -3,9 +3,12 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 STATE_FILE = "state.db"
+# Interactive suggestions can opt out of waiting without changing normal reads.
+read_timeout = ContextVar("lepus_read_timeout", default=5.0)
 
 
 @contextmanager
@@ -29,6 +32,6 @@ def open_readonly(home: Path) -> Iterator[sqlite3.Connection | None]:
         yield None
         return
     uri = path.resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
+    with closing(sqlite3.connect(uri, uri=True, timeout=read_timeout.get())) as db:
         db.execute("PRAGMA foreign_keys=ON")
         yield db

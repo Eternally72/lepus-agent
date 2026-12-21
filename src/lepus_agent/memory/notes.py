@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import ClassVar
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 
 class MemoryStore:
@@ -44,7 +44,12 @@ class MemoryStore:
         filename, limit = self.targets[target]
         self.directory.mkdir(mode=0o700, exist_ok=True, parents=True)
         path = self.directory / filename
-        with FileLock(str(path) + ".lock", timeout=3):
+        try:
+            guard = FileLock(str(path) + ".lock").acquire(timeout=0)
+        except Timeout:
+            # The write never started. Other timeouts may still be ambiguous.
+            raise ValueError(f"{filename} 正在写入，请稍后重试") from None
+        with guard:
             text = self.read(target)
             entries = text.split(self.separator) if text else []
             if action == "add":

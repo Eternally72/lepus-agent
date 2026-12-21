@@ -85,9 +85,12 @@ def load_digest(
 def read_digest(home: Path, workspace: Path, session_id: str) -> SessionDigest:
     """Browse a saved summary without initializing a profile or upgrading old data."""
     with open_readonly(home) as db:
-        if db is None or not db.execute(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_summaries'"
-        ).fetchone():
+        if (
+            db is None
+            or not db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_summaries'"
+            ).fetchone()
+        ):
             return SessionDigest()
         return load_digest(db, str(workspace.resolve()), session_id)
 

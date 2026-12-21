@@ -10,6 +10,7 @@ from .base import (
     AssistantMessage,
     Message,
     ModelProvider,
+    ProviderError,
     ProviderTimeout,
     TokenUsage,
     economy_request,
@@ -54,22 +55,29 @@ class _ObservedProvider:
                 }
             try:
                 reply = await self.provider.complete(messages, tools=tools)
-            except ProviderTimeout, TimeoutError:
-                info["timeout"] = True
+            except (ProviderError, TimeoutError) as exc:
+                if isinstance(exc, (ProviderTimeout, TimeoutError)):
+                    info["timeout"] = True
+                if isinstance(exc, ProviderError):
+                    self._report(info, exc.usage)
                 raise
-            if (usage := reply.usage) is not None:
-                self.trace.reported += 1
-                info.update(
-                    usage_reported=True,
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                    total_tokens=usage.total_tokens
-                    if usage.total_tokens is not None
-                    else usage.input_tokens + usage.output_tokens,
-                    cached_tokens=usage.cached_tokens,
-                )
+            self._report(info, reply.usage)
             info["tool_calls"] = len(reply.tool_calls)
             return reply
+
+    def _report(self, info: dict, usage: TokenUsage | None) -> None:
+        if usage is None:
+            return
+        self.trace.reported += 1
+        info.update(
+            usage_reported=True,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            total_tokens=usage.total_tokens
+            if usage.total_tokens is not None
+            else usage.input_tokens + usage.output_tokens,
+            cached_tokens=usage.cached_tokens,
+        )
 
 
 type Reserve = Callable[
@@ -107,7 +115,12 @@ async def dispatch(
             if settle:
                 settle(TokenUsage(0, 0))  # Revoked before any request was sent.
             raise
-    reply = await provider.complete(messages, tools=tools)
+    try:
+        reply = await provider.complete(messages, tools=tools)
+    except ProviderError as exc:
+        if settle and exc.usage is not None:
+            settle(exc.usage)
+        raise
     if settle and reply.usage is not None:
         settle(reply.usage)
     return reply

@@ -1,0 +1,109 @@
+# 工程整理与复验记录
+
+[开发计划](development-plan.md) · [使用指南](usage.md) · [评测仓库](https://github.com/Eternally72/lepus-benchmark)
+
+## Q01 版本与评测基线
+
+本次整理从 [Agent 37ec4f5](https://github.com/Eternally72/lepus-agent/commit/37ec4f5993352271156dbc00d9eba58702bd5aab) 开始。该版本在 Linux、Python 3.14.6 和可用的断网沙箱上通过 926 项测试。比较改动前后的行为时分别检出基线和待验收提交，使用各自的锁文件与独立临时资料库。
+
+[Benchmark 评测总览](https://github.com/Eternally72/lepus-benchmark/blob/main/docs/benchmark-summary.md)汇集独立实验。[公开问答](https://github.com/Eternally72/lepus-benchmark/blob/main/docs/public-qa-results.md)两轮共同判分的 2,027 道题中，原策略答对 1,004 题，混合对话检索答对 1,239 题。两组均直接导入原文，回答和判分分别调用同款模型。混合组由宿主提供只读对话索引，普通 CLI/TUI 默认使用常规检索。该提升只描述当时的检索配置，尚未测量日常用户从记忆写入到回答的完整收益。
+
+本轮从两份历史账本只读重算配对 CSV，结果逐行一致。Benchmark 通过 124 项离线测试，`public-qa check` 校验 2,040 道计划题目的清单并演练每套数据的首题。未重新请求模型。评测仓库仅发布代码、配置、合成样例和汇总数据。原始语料、历史回答、账本、权重与个人配置均留在本地。
+
+## Q02 全库架构审查
+
+审查范围为初始提交 `7336900` 至 `37ec4f5`，共 19 个提交。基线含 216 个 Python 源文件和 70 个测试模块。通过 AST 检查普通、局部与相对导入，结合资源生命周期和任务恢复路径走查。命令 `uv run --locked python -m unittest discover -s tests/architecture -v` 可复查 11 项边界。新增检查防止业务层依赖终端、Provider 以外直接依赖 OpenAI SDK。原有 Memory 与 Skills 的导入和跨表检查继续保留。
+
+### Standards
+
+1. **P1 工作区隔离违反约定。** [项目范围](python-api.md#L343)要求资料库和工作区隔离。运行入口沿用相对路径。回调从 A 切到 B 后，任务在 A，诊断在 B，记忆文件也可能写入 B。
+2. **P2 补全阻塞。** `commands/completion.py` 在按键时读取动态参数。SQLite 独占锁下，`/sessions ` 等待约 5 秒。建议补全快速降级，保留静态候选。
+3. **P2 记忆写入阻塞。** `memory/notes.py` 同步等待文件锁。20 ms 心跳被推迟到约 3 秒，未获得锁也被归为结果未知。建议单独报告锁忙。
+
+### Spec
+
+1. **P1 项目范围。** 复现审批期间切换目录后，工作区 A 的任务将 `USER.md` 写到 B。涉及 [API 作用域](python-api.md#L343)。
+2. **P1 已上报用量未结算。** [配额约定](usage.md#L200)要求按实报结算。模拟模型因长度中断，返回 61 Token 时项目实扣为 0，预留 5,382。应保留失败状态并结算已知用量。
+3. **P2 恢复期间再次暂停。** [恢复约定](python-api.md#L122)要求暂停时不能提交。恢复已缓存的最终答复时，`task.resumed` 回调成功请求暂停，任务仍直接提交。
+
+规范轴与需求轴各 3 项，最高优先级分别为跨目录写入及跨目录写入、失败计量。工作区问题重叠，合计 5 个独立问题。
+
+### 维护边界
+
+- `core/agent.py` 的 `run_agent` 协调会话、计量、工具、恢复和学习。把路径固定放在入口，把用量解析与结算留在 Provider 和计量器，避免在工具内重复实现。
+- `core/loop.py` 的 `run_turn` 有实时请求和重放两条分支，暂停检查须覆盖两条分支。保留当前事务与回执顺序。
+- `memory/retrieval.py` 的 `recall` 有 257 行，`skills/learn_commands.py` 同时包含长解析和分发函数。两者列为维护风险。等检索或学习协议变化时按业务操作拆分，先用对照样例固定外部行为。
+
+## Q03 运行可靠性
+
+| 已复现问题 | 修复与回归断言 |
+|---|---|
+| 相对目录在审批中改变 | 在 `run_agent` 入口固定资料和工作区路径，保留符号链接校验。切换目录后原工作区可见任务与诊断，另一目录没有新资料 |
+| 截断回复丢失用量 | Provider 对可用和拒收回复使用同一用量解析。失败仍然抛错、无回答提交。实报 44 输入与 17 输出后结算 61，预留归零。无用量的超时继续保留预留 |
+| 恢复时再次暂停失效 | 在回答提交的同一写事务里复核暂停标记。连续暂停两次、恢复两次只调用一次模型，最终只交付一次 |
+| SQLite 独占锁阻塞输入 | 仅对补全的只读连接关闭锁等待。静态子命令可见，下次键入重试。独占锁回归从等待 5 秒变为 1 秒内返回 |
+| 记忆文件锁误报 | 尝试立即获取原文件锁，抢占失败明确告知未写入。只有拿锁失败才作此处理，执行中的未知超时仍要求核对 |
+
+专项回归使用临时工作区和模拟 provider，含 109 项测试。
+
+```sh
+uv run --locked python -m unittest tests.test_provider tests.test_commands tests.test_task_verification tests.test_task_resume tests.test_run_history tests.test_agent_tracing tests.test_memory -q
+```
+
+## Q04 本地性能基线
+
+在同一台 Linux 主机、Python 3.14.6、uv 0.11.28 及相同依赖下，以同一[场景脚本](../tests/scenarios/performance.py)先运行原版源码，再运行 Q03 源码。测试使用临时资料库，无真实模型请求。每格给出中位数和 P95，单位毫秒。
+
+| 场景 | 计时样本 | 整理前 `37ec4f5` | 修复后 `b4fac43` |
+|---|---:|---:|---:|
+| 新进程调用 CLI 帮助，含 Python 启动 | 7 | 566.41 / 666.99 | 566.93 / 617.82 |
+| 100 条 L0，词法精确工单号 | 40 | 0.127 / 0.301 | 0.106 / 0.186 |
+| 1,000 条 L0，同样的查询分布 | 40 | 0.130 / 0.293 | 0.115 / 0.247 |
+| 同会话调用 run_agent，固定模型回复 | 40 | 2.768 / 4.475 | 2.782 / 3.056 |
+
+检索与问答各先预热 1 次。检索在已打开的库上校验第一条命中，关闭图扩展。两版 41 轮各增加 40,960 B，输入估算从 3,342 B 增至 4,496 B，测试主进程峰值 RSS 为 70,344 和 69,604 KiB。另一轮修复版的问答中位数为 3.046 ms。启动仅 7 次，P95 是样本最大值。数据可用于定位数量级变化，不能外推复杂检索、线上延迟或显著加速。
+
+单独使用[运行诊断脚本](../tests/scenarios/runtime_observability.py)，每组预热后交替执行 1,001 轮。关闭和开启诊断时分别耗时 2.44 / 3.14 ms 和 3.65 / 4.53 ms，库大小为 2,019,328 和 4,247,552 B。脚本还校验 1,000 条记录上限及清理后任务可读。
+
+```sh
+uv run --locked python tests/scenarios/performance.py
+uv run --locked python tests/scenarios/runtime_observability.py
+```
+
+在当前检出中对照历史源码，可将 `git archive 37ec4f5 src` 解包至空临时目录，将 `PYTHONPATH` 指向其 `src` 后用当前虚拟环境直接执行同一脚本。复验时避免与全量测试或模型推理争用资源。
+
+## Q05 持续集成与版本管理
+
+从仓库根目录执行以下检查。准备环境时 uv 需要访问依赖源或已有缓存。普通检查先按锁安装运行依赖和独立的 `lint` 组，随后离线运行测试。测试不需要模型配置。
+
+```sh
+sh scripts/check.sh offline
+sh scripts/check.sh sandbox
+```
+
+- `offline` 检查 Ruff、版本、架构边界、数据库迁移、全量回归与全新安装。架构和迁移用例也包含在全量测试内，计数不重复相加。缺少隔离后端时部分测试会跳过。
+- `sandbox` 要求 [Linux 隔离组件](usage.md#断网沙箱)和 systemd 用户会话可用。条件不足时失败。发布前两项都要复查，普通离线通过不能代替隔离验收。
+- GitHub Actions 在 PR、主分支推送、版本标签和手动触发时运行离线检查。手动触发与版本标签额外运行严格沙箱检查。工作流只读仓库，不发布制品。
+
+日常变更记在 [更新记录](../CHANGELOG.md) 的“未发布”下。准备正式版本时，在 `pyproject.toml` 修改版本，执行 `uv lock`，为该版本建立 `## vX.Y.Z` 章节并保留空的未发布章节。使用 `RELEASE_TAG=vX.Y.Z sh scripts/check.sh offline` 检查标签与项目版本、锁文件和记录一致。再从干净环境执行严格沙箱验收。发布标签和上传制品是独立操作，本轮未发布 v0.2.0。
+
+## Q06 安装验收与排查
+
+从没有 `.env` 和 `.venv` 的源码副本运行 `uv sync --locked`。在另一个空目录以脚本完整路径运行 CLI 与 TUI，先检查 `/help` 可用，未配置时普通提问提示缺少模型配置。使用示例配置指向一次性回环模拟服务，CLI 单次问答保存到命名会话，CLI 的 `/history` 与伪终端中的 TUI 均能读回该回答。两个界面正常退出，合计仅一次本机请求。
+
+[安装检查脚本](../scripts/smoke_install.py)从源码分发包构建 wheel，在临时虚拟环境安装锁定的运行依赖和 wheel。启动四个入口前移除模型设置和导入路径，在空工作区浏览命令和会话。检查后临时目录自动清理。首次同步依赖后可独立复验。
+
+```sh
+uv sync --locked
+.venv/bin/python scripts/smoke_install.py
+```
+
+| 现象 | 先检查 |
+|---|---|
+| 找不到 uv 或 Python | 安装 uv，在仓库根目录运行 `uv python install` 和 `uv sync --locked`，确认 `uv run --locked python -V` |
+| 命令可用但无法提问 | 核对 Base URL、模型 ID 与密钥来自同一个服务。已有环境变量优先，排查时不要粘贴密钥 |
+| 没找到上次的会话 | 在原工作目录使用 `/sessions`。每次默认新开会话，传 `--session 名称` 可续聊。源码版从项目根目录读取配置，wheel 从启动目录读取配置 |
+| TUI 提示需要交互式终端 | 在有 TTY 的窗口运行 `./start_tui.sh`。管道与单次调用使用 CLI |
+| 沙箱不可用 | 先运行 `./start_cli.sh '/sandbox'`。普通对话可继续。需要隔离执行时检查 Linux 用户会话、Bubblewrap、libseccomp 与资源限制，不会自动在宿主运行命令 |
+
+本机 Linux 严格回归通过 932 项，未跳过。严格沙箱任务覆盖其中 39 项，包含浏览、插件和工作流。安装实测限于 Linux 和本机模拟服务，未验证其他平台和第三方模型行为。

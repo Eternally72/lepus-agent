@@ -35,6 +35,16 @@ def dependencies(source: str, target: str) -> set[tuple[str, str]]:
 
 
 class ImportBoundaries(unittest.TestCase):
+    def test_runtime_does_not_depend_on_terminals_or_concrete_model_sdk(self):
+        terminals = {"commands", "lepus_cli", "lepus_tui", "terminal", "cli"}
+        for path in PACKAGE.rglob("*.py"):
+            source = path.relative_to(PACKAGE).parts[0].removesuffix(".py")
+            for name in imports(path):
+                if source != "provider":
+                    self.assertNotEqual(name.split(".")[0], "openai", (path, name))
+                if source not in terminals and name.startswith("lepus_agent."):
+                    self.assertNotIn(name.split(".")[1], terminals, (path, name))
+
     def test_skills_to_memory(self):
         self.assertFalse(dependencies("skills", "memory"))
 

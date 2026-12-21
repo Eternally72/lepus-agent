@@ -17,6 +17,29 @@ def model(*replies):
 
 
 class VerificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_busy_note_fails_before_writing_and_does_not_need_reconciliation(
+        self,
+    ):
+        from filelock import FileLock
+
+        note = self.home / "memories" / "USER.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("existing")
+        write = request("memory", '{"target":"user","action":"add","content":"next"}')
+        provider = model(write, api.AssistantMessage("保存失败。"))
+        with FileLock(str(note) + ".lock"):
+            await api.run_agent(
+                "保存",
+                provider,
+                **self.scope,
+                resumable=True,
+                policy=api.ToolPolicy({"memory": api.Permission.ALLOW}),
+            )
+        (task,) = api.list_tasks(**self.scope)
+        self.assertEqual(task.verification, "failed")
+        self.assertIn("正在写入", provider.complete.await_args.args[0][-1].content)
+        self.assertEqual(note.read_text(), "existing")
+
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.home = root / "profile"

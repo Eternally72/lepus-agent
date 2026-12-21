@@ -431,7 +431,9 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(from_turns(self.registry, "demo", "1"))
         self.assertIn(PRIVATE, self.file.read_text())
 
-    async def test_bare_connection_withdraws_immediately_and_runtime_finishes_files(self):
+    async def test_bare_connection_withdraws_immediately_and_runtime_finishes_files(
+        self,
+    ):
         _, memory = await self.draft()
         self.publish()
         self.registry.set_enabled(REF, True, version=1)

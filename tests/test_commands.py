@@ -559,3 +559,23 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             json.loads(stats.read_text()), {"/skills": 7, "/sessions": 6, "/memory": 1}
         )
+
+    def test_contended_completion_keeps_local_actions_and_retries_after_unlock(self):
+        from time import monotonic
+
+        from lepus_agent import api
+        from lepus_agent.commands.completion import Menu
+
+        self.cli("--session", "notes", "private body")
+        menu = Menu("cli", self.home)
+        with api.open_state(self.home) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            start = monotonic()
+            menu.update("/sessions ", 10)
+            self.assertLess(monotonic() - start, 1)
+            self.assertFalse(menu.items)
+            tui = Menu("tui", self.home)
+            tui.update("/skills ", 8)
+            self.assertIn("show", [i.value for i in tui.items])
+        menu.update("/sessions n", 11)
+        self.assertEqual([i.value for i in menu.items], ["notes"])
