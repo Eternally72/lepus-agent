@@ -9,9 +9,40 @@ from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import TextMessage
 from lepus_agent.sessions.history import list_sessions, read_history
+from tests.legacy import schema_at
 
 
 class MigrationTests(unittest.TestCase):
+    def test_upgrade_bounds_record_work_and_keeps_versioned_duplicates(self):
+        home = Path(self.enterContext(TemporaryDirectory()))
+        with schema_at(37), open_session(home, "old") as session:
+            store = AtomicStore(session.db, home, "old")
+            item = store.record("原方案")
+            current = store.revise(item.id, 1, "新方案")
+            for i in range(1000):
+                store.record(f"项目进度 {i}")
+
+        with open_session(home, "next") as session:
+            store = AtomicStore(session.db, home, "next")
+            # Count SQLite work instead of depending on wall time or a query plan.
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 1000
+                return 0
+
+            session.db.set_progress_handler(progress, 1000)
+            try:
+                added = store.record("原方案")
+                merged = store.record("新方案")
+            finally:
+                session.db.set_progress_handler(None, 0)
+            self.assertNotEqual(added.id, item.id)
+            self.assertEqual(merged, current)
+            self.assertEqual(set(store.sources(merged)), {"old", "next"})
+            self.assertLess(steps, 10000)
+
     def test_existing_turns_survive_upgrade_and_new_sessions_are_scoped(self):
         home = Path(self.enterContext(TemporaryDirectory()))
         old = TextMessage("user", "old")

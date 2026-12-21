@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from lepus_agent.learning.lineage import Citation, Source, cited_versions
-from lepus_agent.shared.lexical import match_query, normalize, terms
+from lepus_agent.shared.lexical import normalize, query_terms, terms
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.tracing import Observer, Trace
 
@@ -55,6 +55,8 @@ class MemoryEngine:
         self._searched = False
         self._search_mismatch = False
         self.profile_ids: list[str] = []
+        self._background_profiles: set[str] = set()
+        self._query_terms: set[str] = set()
         self._retrieved: dict[tuple[str, int], tuple[Memory, bool]] = {}
 
     def track(self, items: Iterable[Memory], *, search: bool = False) -> None:
@@ -113,7 +115,9 @@ class MemoryEngine:
                     self.fixed[target] = text
         query = normalize(prompt[:4000])
         try:
-            searchable = len(prompt) <= 4000 and bool(match_query(prompt))
+            if len(prompt) <= 4000:
+                self._query_terms = set(query_terms(query))
+            searchable = bool(self._query_terms)
             if searchable:
                 transcript = (
                     dialogue.recall(self.store, prompt, self.policy)
@@ -157,6 +161,10 @@ class MemoryEngine:
                         )
                     )
                     self.profile_ids = [p.id for p in selected[:4]]
+                    if not self._recommend:
+                        self._background_profiles = {
+                            p.id for p in selected[:4] if p.key not in query
+                        }
                 if searchable and not self.previous:
                     self.group = self._group(query)
                     if (
@@ -242,6 +250,8 @@ class MemoryEngine:
         self._searched = False
         self._search_mismatch = False
         self.profile_ids = []
+        self._background_profiles.clear()
+        self._query_terms.clear()
         self.planned.clear()
 
     def references(self) -> list[str]:
@@ -336,11 +346,26 @@ class MemoryEngine:
                 )
 
         def add(
-            text: str, level: str, items: tuple[Memory, ...], key: str = ""
+            text: str,
+            level: str,
+            items: tuple[Memory, ...],
+            key: str = "",
+            *,
+            compact: str | None = None,
+            background: bool = False,
         ) -> None:
             self.track(items)
             covered.update(m.id for m in items)
-            result.append(MemoryReference(text, level, _ids(items), key))
+            result.append(
+                MemoryReference(
+                    text,
+                    level,
+                    _ids(items),
+                    key,
+                    compact=compact,
+                    background=background,
+                )
+            )
 
         for key in self.profile_ids:
             if not (p := active.get(key)):
@@ -349,7 +374,13 @@ class MemoryEngine:
                 # A confirmed claim cannot lose one of its two supporting versions.
                 drop("L3", "max_sources", p.sources, key)
             else:
-                add(p.reference(), "L3", p.sources, key)
+                add(
+                    p.reference(),
+                    "L3",
+                    p.sources,
+                    key,
+                    background=key in self._background_profiles,
+                )
 
         def eligible(m: Memory, level: str) -> bool:
             if m.id in covered:
@@ -384,6 +415,7 @@ class MemoryEngine:
                 drop("L0", "invalidated", (hit.memory,))
 
         verified = covered | {hit.memory.id for hit in hits}
+        uncovered = self._query_terms.copy()
 
         def add_hit(hit: Hit) -> None:
             nonlocal graph_selected
@@ -415,7 +447,15 @@ class MemoryEngine:
                     (prior,),
                 )
             else:
-                add(hit.reference(), "L0", (item,))
+                # More hits on the same subject need not answer a new part
+                # of the question. Only offer a shorter form for new evidence.
+                compact = None
+                if hit.direct and uncovered:
+                    matched = uncovered.intersection(terms(item.content))
+                    if matched:
+                        uncovered.difference_update(matched)
+                        compact = hit.reference(show_id=False)
+                add(hit.reference(), "L0", (item,), compact=compact)
 
         # Fixed retrieval keeps its original first-hit/summary order.
         route = adaptive and any(not h.direct for h in hits)

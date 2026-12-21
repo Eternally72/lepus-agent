@@ -227,6 +227,77 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
                 448,
             )
 
+    async def budgeted_request(self, prompt, allowance):
+        full = Scripted(ANSWER)
+        options = {
+            "home": self.home,
+            "workspace": self.workspace,
+            "on_trace": self.events.append,
+        }
+        await api.run_agent(prompt, full, **options)
+        costs = data(self.events, "context.prepare")["estimated_bytes"]
+        fixed = sum(costs.values()) - costs["memory"]
+        self.events.clear()
+        provider = Scripted(ANSWER)
+        await api.run_agent(
+            prompt,
+            provider,
+            budget=api.ContextBudget(fixed + allowance + 100, 100),
+            **options,
+        )
+        return (
+            full.calls[0][0].content,
+            provider.calls[0][0].content,
+            data(self.events, "context.prepare"),
+        )
+
+    async def test_tight_input_keeps_both_facts_and_exact_versions(self):
+        prompt = "清泉站的承运方的发车时间是什么？"
+        with api.open_local_memory(self.home, workspace=self.workspace) as store:
+            route = store.record("清泉站的承运方为月光客运。")
+            old = store.record("月光客运的发车时间为早八点。")
+            time = store.revise(old.id, 1, "月光客运的发车时间为早九点。")
+            profile = api.declare(store, "常用语言=中文")
+        full, visible, frame = await self.budgeted_request(prompt, 120)
+        for source in (profile, route, time):
+            self.assertIn(source.id, full)
+        self.assertIn(route.content, visible)
+        self.assertIn(time.content, visible)
+        self.assertNotIn(old.content, visible)
+        self.assertNotIn(profile.content, visible)
+        self.assertEqual(
+            {s for r in frame["injected"] for s in r["sources"]},
+            {(route.id, 1), (time.id, 2)},
+        )
+        self.assertEqual(frame["dropped"][0]["sources"], ((profile.id, 1),))
+        self.assertEqual(frame["compacted"], frame["injected"])
+        self.assertEqual(frame["estimated_bytes"]["memory"] + frame["remaining"], 120)
+
+    async def test_tight_input_does_not_trade_ids_for_repeated_subject_matches(self):
+        prompt = "红松站的站长叫什么？"
+        with api.open_local_memory(self.home, workspace=self.workspace) as store:
+            store.record("红松站的颜色为蓝色。")
+            store.record("红松站的楼层为二楼。")
+        _, visible, frame = await self.budgeted_request(prompt, 110)
+        self.assertEqual(len(frame["injected"]), 1)
+        self.assertFalse(frame["compacted"])
+        source, _ = frame["injected"][0]["sources"][0]
+        self.assertIn(source, visible)
+
+    async def test_compact_references_preserve_warnings_and_requested_profiles(self):
+        with api.open_local_memory(self.home, workspace=self.workspace) as store:
+            fact = store.record("北河营地设在水杉林。", confidence=0.2)
+            profile = api.declare(store, "常用语言=中文")
+        _, visible, frame = await self.budgeted_request("北河营地在哪里？", 90)
+        self.assertIn(fact.content, visible)
+        self.assertIn("可信度低", visible)
+        self.assertTrue(frame["compacted"])
+        self.events.clear()
+        _, visible, frame = await self.budgeted_request("北河营地的常用语言？", 100)
+        self.assertIn(profile.content, visible)
+        self.assertNotIn(fact.content, visible)
+        self.assertFalse(frame["compacted"])
+
     async def test_budget_can_exclude_a_real_hit_and_manual_read_respects_limits(self):
         with api.open_local_memory(self.home, workspace=self.workspace) as store:
             item = store.record("白鹭" + "图" * 1500)

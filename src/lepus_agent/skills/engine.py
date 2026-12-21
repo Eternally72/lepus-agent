@@ -139,6 +139,16 @@ _MENTION = re.compile(
     r"\b(?:skip|disable|enable|uninstall|explain|describe|translate|remove|update)"
     r"\s+(?:the\s+)?(?:(?:name|word|skill)\s+)?(?:of\s+)?$"
 )
+_COUNT = r"[几一二两三四五六七八九十百\d]+"
+_TEXT_NOUN = (
+    r"(?:这个|这一|的)?(?:名字|名称|单词)|(?:这|那)(?:个词|段文字|个短语|"
+    rf"{_COUNT}个(?:字|词|字符))"
+)
+_QUOTED = r"""["'「『“‘`][^"'「」『』“”‘’`\n]{1,200}["'」』”’`]"""
+_LITERAL_TEXT = re.compile(
+    rf"\b(?:word|phrase|string|text)\s+{_QUOTED}|"
+    rf"{_QUOTED}\s*(?:{_TEXT_NOUN}|字样|加粗|(?:排|分|拆)成{_COUNT}行)"
+)
 
 
 def _mention_only(query: str, item: SkillInfo) -> bool:
@@ -149,9 +159,7 @@ def _mention_only(query: str, item: SkillInfo) -> bool:
             continue
         if _MENTION.search(before.rstrip("\"'「『“‘`$")):
             return True
-        if re.match(
-            r"(?:这个|这一|的)?(?:名字|名称|单词|这个词)", after.lstrip(" \"'」』”’`")
-        ):
+        if re.match(_TEXT_NOUN, after.lstrip(" \"'」』”’`")):
             return True
     return False
 
@@ -173,7 +181,10 @@ def suggest(
     if len(prompt) > 4000 or _NO_AUTO.search(query):
         return skip("query_filtered")
     try:
-        matches = search_skills(registry, prompt)
+        # Remove only the text being typeset. It could match another skill's
+        # description too, or the same alias could be invoked later in the task.
+        query = _LITERAL_TEXT.sub(" ", query)
+        matches = search_skills(registry, query)
         eligible = []
         for hit in matches:
             if hit.reason != "lexical" and _mention_only(query, hit.item):
