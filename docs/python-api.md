@@ -434,3 +434,14 @@ experiment = api.MemoryPolicy(
 ## 更换模型
 
 实现 `ModelProvider.complete(messages, *, tools=())` 并返回 `AssistantMessage` 即可。可选的 `TokenUsage` 仅在有统计数据时填写。接入真实服务时，可显式构造 `Settings(base_url=..., model=..., api_key=..., home=home, budget=budget)`，用 `async with api.openai_provider(settings) as provider` 管理连接。将同一份 `budget` 和期望的策略传给 `run_agent`。`Settings.load()` 和未传 `home` 的 `Settings` 会读取环境配置，隔离实验请始终显式提供这些值。
+
+## 从已选轮次审核技能
+
+在 `with api.open_registry(home, workspace=workspace) as registry` 内，用
+`api.skill_material_from_turns(registry, session_id, "last")` 读取指定轮次的用户要求与最终回答。
+`await api.create_skill_draft(registry, material, name="ship")` 默认本地整理，返回草稿或复用说明。
+选定编号后，通过 `api.preview_skill_release(registry, "draft/编号")` 查看即将发布的内容。
+只有用户确认该预览后才调用 `api.publish_skill(registry, preview.request, preview.confirmation)`。
+发布后仍需单独核对并启用版本。创建、预览和发布都接受 `policy=`，调用者应传入同一份技能策略。
+
+配套的 [B01 至 B04 离线评测](https://github.com/Eternally72/lepus-benchmark) 使用临时资料库、模拟审核和模拟模型，不改变终端默认策略。
