@@ -11,10 +11,12 @@ from rich.console import Console
 
 from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import ask
+from lepus_agent.commands.completion import Menu
+from lepus_agent.commands.dispatch import describe, switch_session
+from lepus_agent.commands.registry import Request, Surface, parse
 from lepus_agent.config import Settings, profile_home
 from lepus_agent.events import RunEvent
 from lepus_agent.lepus_cli import skills
-from lepus_agent.memory.profiles import describe_profiles
 from lepus_agent.observability import report
 from lepus_agent.skills import learn_commands
 from lepus_agent.skills.commands import parse_slash
@@ -34,59 +36,6 @@ from lepus_agent.terminal import (
     tool_overrides,
 )
 from lepus_agent.tools import ToolCall, ToolPolicy
-
-HELP = """ /new [名称]      开始新会话
- /sessions       查看会话列表
- /resume 名称    切换到指定会话
- /history        查看当前对话
- /runs [编号]    查看当前项目最近运行或执行过程
- /tasks [编号]   查看当前项目的任务状态、检查点和待核对操作
- /task           暂存、暂停、恢复或放弃长任务
- /schedule       管理定时计划、执行到期任务或查看回答
- /plugin         查看、安装或启停本项目的隔离插件
- /workflow       从已明确授权的任务中学习和审核只读工具
- /usage [编号]   查看当前项目或单次运行的模型用量
- /budget         查看当前会话和项目的 Token 配额
- /context [编号] 查看最近一次或指定运行的上下文用量
- /summary        查看会话摘要
- /topics [名称]  查看 L1 主题
- /domains [名称] 查看 L2 领域
- /stale          查看待复核记忆
- /profile        查看 L3 画像和来源
- /declare 键=值  声明或修改项目偏好
- /confirm-profile ID  确认推断画像
- /reject-profile ID   拒绝或撤销推断画像
- /review         查看待审记忆及证据
- /approve ID     批准候选。改写请追加 update|correct 目标ID 版本
- /reject ID      拒绝候选
- /tools          查看工具调用和结果
- /sandbox        检查隔离环境，使用 diff、apply、discard、undo 管理变更
- /learn          创建技能草稿、编辑规则和审核补丁
- /learn inbox    查看本项目待审记忆和技能提案的来源
- /learn edit [--model] 目标 修改要求    仅生成指定规则的补丁
- /learn publish draft/编号 或 patch/编号    确认并发布停用版本
- /skills         查看已启用技能，输入 $名称 任务 点名使用
- /skills list [关键词]  搜索全部已登记技能，含未启用项
- /skill 名称 [--version 版本号]   查看快照和来源
- /skill history 名称    查看版本历史
- /skill diff 名称 旧版 [新版]    比较快照
- /skill rollback 范围/名称 旧版 --version 当前版本    恢复为停用的新版本
- /skill update 范围/名称 --version 当前版本 [--ref 上游版本]   检查并暂存更新
- /skill pending 范围/名称    查看待发布差异
- /skill apply 范围/名称 更新编号 --version 当前版本   发布为停用的新版本
- /skill discard 范围/名称 更新编号   取消更新
- /skills scan    登记托管目录的手动改动
- /skills check [--limit 数量] [--after 起点]   检查重复、引用和依赖
- /skills merge-preview 保留技能 参考技能    对照两项技能的规则
- /skills pin|unpin|archive|restore 范围/名称 版本号    固定、归档或恢复
- /skills importance 范围/名称 版本号 0～1|clear    标注重要性
- /skills archived    查看已归档技能
- /skills audit [编号]    维护历史、证据与撤销方式
- /skills preview 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
- /skills install 来源 [--ref 版本] [--subdir 子目录] [--scope project|global]
- /skills enable|disable 范围/名称 版本号   启停指定版本，全局技能影响所有项目
- /help           显示命令
- /exit           退出"""
 
 
 async def _confirm_local(question: str, details: str) -> bool:
@@ -178,12 +127,10 @@ def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None
     print("/skills list 查看全部 · /skill 名称 查看原文 · /help 查看管理命令")
 
 
-def _command(chat: Conversation, line: str) -> None:
-    command, *rest = line.split(maxsplit=1)
-    name = rest[0] if rest else ""
-    if command in report.COMMANDS:
-        print(report.render(chat.home, line, chat.session_id))
-    elif command == "/workflow":
+def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") -> None:
+    request = parse(line, surface) if isinstance(line, str) else line
+    command, line, name = request.name, request.text, request.argument
+    if request.route == "workflow":
         print(asyncio.run(chat.workflow_command(line)))
     elif command == "/plugin":
         print(asyncio.run(chat.plugin_command(line)))
@@ -205,34 +152,11 @@ def _command(chat: Conversation, line: str) -> None:
         if not sessions:
             print("暂无已完成的会话")
     elif command in ("/resume", "/new"):
-        exists = name and any(s.session_id == name for s in chat.sessions())
-        if command == "/resume" and not exists:
-            raise ValueError("请使用 /sessions 中的会话名称或 ID")
-        if command == "/new" and exists:
-            raise ValueError("会话已存在，请使用 /resume 续聊")
-        chat.select(name or None)
+        switch_session(chat, request)
         print(f"会话 ID：{chat.session_id}", file=sys.stderr)
-    elif command == "/history":
-        for role, content in chat.history:
-            print("你" if role == "user" else "Lepus", "›", content)
-        if not chat.history:
-            print("本会话暂无已完成的对话")
-    elif command == "/tools":
-        print(chat.tool_details())
-    elif command == "/learn":
-        _learn(chat, line, interactive=True)
-    elif command in {"/skill", "/skills"}:
-        _skills(chat, line, interactive=True)
-    elif command == "/summary":
-        print(chat.summary())
-    elif command == "/topics":
-        print(chat.topic_details(name or None))
-    elif command == "/domains":
-        print(chat.domain_details(name or None))
-    elif command == "/stale":
-        print(chat.stale_details())
-    elif command == "/profile":
-        print(describe_profiles(chat.profile_items()))
+    elif request.route == "skills":
+        run = _learn if command == "/learn" else _skills
+        run(chat, line, interactive=surface == "cli")
     elif command in ("/declare", "/confirm-profile", "/reject-profile"):
         if not name or not sys.stdin.isatty():
             raise ValueError("请在交互终端提供参数，或使用 lepus-memory 命令管理画像")
@@ -267,10 +191,8 @@ def _command(chat: Conversation, line: str) -> None:
             raise ValueError(
                 "使用 /approve 候选ID [update|correct 目标ID 版本] 或 /reject 候选ID"
             )
-    elif command == "/help":
-        print(HELP)
     else:
-        raise ValueError("未知命令，输入 /help 查看可用命令")
+        print(describe(chat, request, surface))
 
 
 class _Answer:
@@ -290,12 +212,16 @@ class _Answer:
 
 def _interactive(chat: Conversation, trace: bool) -> int:
     tty = sys.stdin.isatty()
-    if tty:
-        # Enable input editing and in-memory history on supported terminals.
-        with suppress(ImportError):
-            import readline
+    prompt = None
+    menu = None
+    if tty and sys.stdout.isatty():
+        with suppress(OSError, ValueError):
+            sys.stdin.fileno()
+            sys.stdout.fileno()
+            from .completion import command_prompt
 
-            readline.set_auto_history(True)
+            menu = Menu("cli", chat.home, chat.skill_activation)
+            prompt = command_prompt(menu)
     console = Console(highlight=False)
     prefix = "Lepus  ·  "
     if tty and console.is_terminal and sys.stderr.isatty():
@@ -314,26 +240,30 @@ def _interactive(chat: Conversation, trace: bool) -> int:
         if tty:
             chat.maintenance.schedule()
         try:
-            line = input("你 › " if tty else "").strip()
+            line = (prompt() if prompt else input("你 › " if tty else "")).strip()
         except EOFError, KeyboardInterrupt:
             return 0
         finally:
             chat.maintenance.cancel()
         if not line:
             continue
-        if line in {"/exit", "/quit"}:
-            return 0
         output = _Answer(console if tty and console.is_terminal else None)
         try:
             task = None
-            if line.split(maxsplit=1)[0] == "/task":
+            request = parse(line, "cli")
+            if menu and request.command:
+                menu.record(request.name)
+            line = request.text
+            if request.name == "/exit":
+                return 0
+            if request.route == "task":
                 task = asyncio.run(task_command(chat.home, line, _confirm_local))
                 if isinstance(task, str):
                     print(task)
                     continue
                 line = task.prompt
-            elif line.startswith("/"):
-                _command(chat, line)
+            elif request.command:
+                _command(chat, request)
                 continue
             asyncio.run(
                 chat.send(
@@ -367,24 +297,20 @@ def main() -> int:
     output = _Answer()
     task = None
     try:
-        if args.prompt and args.prompt.split(maxsplit=1)[0] == "/sandbox":
+        request = parse(args.prompt or "", "once")
+        if args.prompt is not None:
+            args.prompt = request.text
+        if request.route == "sandbox":
             print(
                 asyncio.run(
                     sandbox_command(profile_home(), args.prompt, _confirm_local)
                 )
             )
             return 0
-        if args.prompt and args.prompt.split(maxsplit=1)[0] in report.COMMANDS:
+        if request.route == "report":
             print(report.render(profile_home(), args.prompt, args.session))
             return 0
-        if args.prompt is None or args.prompt.split(maxsplit=1)[0] in {
-            "/workflow",
-            "/plugin",
-            "/schedule",
-            "/skill",
-            "/skills",
-            "/learn",
-        }:
+        if args.prompt is None or request.route not in ("task", "prompt"):
             chat = Conversation(
                 args.session,
                 lambda: tool_overrides(args),
@@ -394,19 +320,10 @@ def main() -> int:
             )
             if args.prompt is None:
                 return _interactive(chat, args.trace)
-            if args.prompt.split(maxsplit=1)[0] in {
-                "/schedule",
-                "/plugin",
-                "/workflow",
-            }:
-                _command(chat, args.prompt)
-            elif args.prompt.split(maxsplit=1)[0] == "/learn":
-                _learn(chat, args.prompt)
-            else:
-                _skills(chat, args.prompt)
+            _command(chat, request, "once")
             return 0
         overrides = tool_overrides(args)
-        if args.prompt.split(maxsplit=1)[0] == "/task":
+        if request.route == "task":
             task = asyncio.run(
                 task_command(profile_home(), args.prompt, _confirm_local)
             )

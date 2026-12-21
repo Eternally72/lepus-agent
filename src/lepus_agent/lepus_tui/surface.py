@@ -10,6 +10,9 @@ from textual.strip import Strip
 from textual.widgets import Static, TextArea
 
 from lepus_agent.branding import terminal_logo
+from lepus_agent.commands.completion import Menu
+
+from .completion import Suggestions
 
 
 class Welcome(Static):
@@ -72,6 +75,10 @@ class Welcome(Static):
 
 
 class Composer(TextArea):
+    def __init__(self, menu: Menu, **kwargs):
+        super().__init__(**kwargs)
+        self.suggestions = Suggestions(menu)
+
     class Submitted(Message):
         pass
 
@@ -93,6 +100,7 @@ class Composer(TextArea):
     @on(TextArea.Changed)
     @on(TextArea.SelectionChanged)
     def _sync_blink(self) -> None:
+        self.suggestions.sync(self)
         # TextArea keeps the character visible when editing inside a word.
         self.cursor_blink = self.app.animation_level == "full" and not self._in_gap
 
@@ -116,6 +124,18 @@ class Composer(TextArea):
         )
 
     def on_key(self, event: events.Key) -> None:
+        if event.key in {
+            "up",
+            "down",
+            "tab",
+            "shift+tab",
+            "enter",
+            "space",
+            "escape",
+        } and self.suggestions.handle(self, event.key):
+            event.stop()
+            event.prevent_default()
+            return
         if event.key in ("enter", "shift+enter"):
             event.stop()
             event.prevent_default()

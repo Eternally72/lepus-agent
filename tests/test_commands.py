@@ -1,0 +1,432 @@
+"""Offline tests at the two terminal entry points and the command API."""
+
+import io
+import os
+import unittest
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+
+from lepus_agent.cli import main
+from lepus_agent.lepus_tui.app import LepusApp
+from lepus_agent.provider.base import AssistantMessage
+from lepus_agent.terminal import Conversation
+
+
+class CommandTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(chdir(root))
+        self.home = root / "profile"
+        self.enterContext(patch("lepus_agent.config.PROJECT_ROOT", root))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "LEPUS_HOME": str(self.home),
+                    "LEPUS_API_KEY": "offline",
+                    "LEPUS_BASE_URL": "https://offline.invalid",
+                    "LEPUS_MODEL": "test-model",
+                },
+                clear=True,
+            )
+        )
+        provider = self.enterContext(patch("lepus_agent.cli.openai_provider"))
+        self.complete = AsyncMock(return_value=AssistantMessage("ok"))
+        provider.return_value.__aenter__.return_value.complete = self.complete
+
+    def cli(self, *args, stdin=""):
+        with (
+            patch("sys.argv", ["lepus", *args]),
+            patch("sys.stdin", io.StringIO(stdin)),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            status = main()
+        return status, out.getvalue(), err.getvalue()
+
+    def test_one_shot_unknown_commands_are_local_and_slash_text_can_be_escaped(self):
+        with self.assertLogs("lepus", level="ERROR") as logs:
+            status, _, _ = self.cli("/taskz private")
+        err = "\n".join(logs.output)
+        self.complete.assert_not_awaited()
+        self.assertEqual(status, 1)
+        self.assertIn("/help", err)
+        self.assertNotIn("private", err)
+        self.assertEqual(self.cli("//tmp/input.txt")[0], 0)
+        self.assertEqual(self.complete.await_args.args[0][-1].content, "/tmp/input.txt")
+
+    def test_help_and_memory_index_respect_the_terminal(self):
+        del os.environ["LEPUS_API_KEY"]
+        status, index, _ = self.cli("/memory")
+        self.assertEqual(status, 0)
+        self.assertIn("/topics", index)
+        self.assertIn("/review", index)
+        self.assertNotIn("/approve", self.cli("/help")[1])
+        _, out, err = self.cli(stdin="/help\n/typo\n/memory\n/quit\n")
+        self.assertIn("/memory", out)
+        self.assertIn("/approve", out)
+        self.assertIn("未知命令", err)
+        self.complete.assert_not_awaited()
+
+    async def test_tui_keeps_unknown_input_and_routes_panel_shortcuts_locally(self):
+        from lepus_agent.lepus_tui.dialogs import MemoryPanel, Sessions, ToolDetails
+
+        app = LepusApp(Conversation("private-session"))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/this-is-a-typo")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.complete.assert_not_awaited()
+            self.assertEqual(app.editor.text, "/this-is-a-typo")
+            self.assertIn("/help", str(app.status.content))
+            for command, panel in [
+                ("/memory", MemoryPanel),
+                ("/tools", ToolDetails),
+                ("/sessions", Sessions),
+            ]:
+                app.editor.load_text(command)
+                await pilot.press("enter")
+                self.assertIsInstance(app.screen, panel)
+                await pilot.press("escape")
+            app.editor.load_text("/help")
+            await pilot.press("enter")
+            self.assertIn("/topics", app.screen.text)
+            self.assertNotIn("/approve", app.screen.text)
+            self.complete.assert_not_awaited()
+
+    def test_tab_cycles_the_original_prefix_and_escape_restores_the_draft(self):
+        from lepus_agent.commands.completion import Menu
+
+        menu = Menu("cli")
+        menu.update("/t", 2)
+        expected = ["/tasks", "/task", "/tools", "/topics"]
+        self.assertEqual([item.value for item in menu.items], expected)
+        for value in [*expected, "/tasks"]:
+            draft = menu.key("tab")
+            self.assertEqual(draft, (value, len(value)))
+            menu.update(*draft)
+        self.assertEqual(menu.key("shift+tab"), ("/topics", 7))
+        self.assertEqual(menu.key("escape"), ("/t", 2))
+        menu.update("/t", 2)
+        self.assertFalse(menu.items)
+        menu.update("/tas 23", 4)
+        self.assertEqual(menu.key("enter"), ("/tasks 23", 6))
+        self.assertIsNone(menu.key("enter"))
+        for text in ["see /t", "//t", "a\n/t", "/t\ntext", "/missing"]:
+            menu.update(text, len(text))
+            self.assertFalse(menu.items)
+
+    async def test_tui_suggestions_are_live_and_never_steal_typing(self):
+        app = LepusApp(Conversation("test"))
+        async with app.run_test(size=(76, 23)) as pilot:
+            await pilot.press("slash")
+            panel = app.query_one("#completions")
+            self.assertTrue(panel.display)
+            self.assertIn("/memory", str(panel.content))
+            await pilot.press("t")
+            self.assertNotIn("/memory", str(panel.content))
+            await pilot.press("tab", "tab")
+            self.assertEqual(app.editor.text, "/task")
+            await pilot.press("shift+tab")
+            self.assertEqual(app.editor.text, "/tasks")
+            await pilot.press("escape")
+            self.assertEqual(app.editor.text, "/t")
+            self.assertFalse(panel.display)
+            await pilot.press("a", "s", "down", "enter")
+            self.assertEqual(app.editor.text, "/task")
+            self.assertIs(app.focused, app.editor)
+            await pilot.press("backspace", "up", "tab")
+            self.assertEqual(app.editor.text, "/task")
+            await pilot.press("backspace", "tab", "enter")
+            self.assertIn("暂无", app.screen.text)
+            self.complete.assert_not_awaited()
+
+    def test_interactive_cli_uses_the_same_keys_and_keeps_plain_prompts(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        from lepus_agent.lepus_cli.completion import command_prompt
+
+        with (
+            create_pipe_input() as source,
+            create_app_session(input=source, output=DummyOutput()),
+        ):
+            prompt = command_prompt()
+            source.send_text("/t\t\t\r")
+            self.assertEqual(prompt(), "/task")
+            source.send_text("/t\t\x1b[Z\r")
+            self.assertEqual(prompt(), "/topics")
+            source.send_text("/tas\x1b[B\r\r")
+            self.assertEqual(prompt(), "/task")
+            source.send_text("normal text /t\r")
+            self.assertEqual(prompt(), "normal text /t")
+
+    def test_subcommands_follow_the_selected_parent_and_ui_capabilities(self):
+        from lepus_agent.commands.completion import Menu
+
+        menu = Menu("tui")
+        menu.update("/task", 5)
+        self.assertEqual(menu.key("space"), ("/task ", 6))
+        self.assertEqual(
+            [item.value for item in menu.items],
+            ["start", "pause", "resume", "resolve", "discard"],
+        )
+        menu.update("/task res", 9)
+        self.assertEqual(menu.key("tab"), ("/task resume", 12))
+        self.assertEqual(menu.key("tab"), ("/task resolve", 13))
+        self.assertEqual(menu.key("escape"), ("/task res", 9))
+        menu.update("/skills ", 8)
+        self.assertNotIn("scan", [item.value for item in menu.items])
+        self.assertIn("install", [item.value for item in menu.items])
+        for text in (
+            "/task start private",
+            "/workflow publish 1 2 ",
+            "/learn edit x ",
+            "/skills install ",
+        ):
+            menu.update(text, len(text))
+            self.assertFalse(menu.items)
+        help_text = self.cli("/help task")[1]
+        self.assertIn("/task resume", help_text)
+        self.assertIn("编号", help_text)
+
+    def test_resume_only_offers_resumable_tasks_from_this_project(self):
+        from lepus_agent.commands.completion import Menu
+        from lepus_agent.provider.base import ProviderError
+
+        self.complete.side_effect = [ProviderError("stopped"), AssistantMessage("ok")]
+        with self.assertLogs("lepus"):
+            self.assertEqual(self.cli("/task start private input")[0], 1)
+        self.assertEqual(self.cli("another private input")[0], 0)
+        menu = Menu("cli", self.home)
+        line = "/task resume "
+        menu.update(line, len(line))
+        self.assertEqual([item.value for item in menu.items], ["1"])
+        self.assertNotIn("private", str(menu.items))
+        self.assertEqual(menu.key("tab"), (line + "1", len(line) + 1))
+        self.assertEqual(self.complete.await_count, 2)
+        Path("another").mkdir()
+        with chdir("another"):
+            other = Menu("tui", self.home)
+            other.update(line, len(line))
+            self.assertFalse(other.items)
+
+    async def test_tui_completes_scoped_skill_names_without_loading_the_body(self):
+        from lepus_agent.application.runtime import open_registry
+
+        fixture = Path(__file__).parent / "fixtures/skills/project-guide/SKILL.md"
+        with open_registry(self.home) as registry:
+            path = registry.project_dir / "project-guide" / "SKILL.md"
+            path.parent.mkdir(parents=True)
+            path.write_text(fixture.read_text())
+            registry.register("project/project-guide")
+        app = LepusApp(Conversation("private-session"))
+        async with app.run_test() as pilot:
+            await pilot.press("slash", *"skill", "space", *"hist", "tab", "space")
+            self.assertEqual(app.editor.text, "/skill history ")
+            await pilot.press("p", "r", "tab")
+            self.assertEqual(app.editor.text, "/skill history project/project-guide")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("v1 当前", app.screen.text)
+            self.complete.assert_not_awaited()
+
+    def test_project_suggestions_are_local_scoped_and_filter_by_status(self):
+        from lepus_agent.commands.completion import Menu
+
+        self.assertEqual(self.cli("/schedule in 10m private meeting")[0], 0)
+        self.assertEqual(self.cli("/schedule in 20m other agenda")[0], 0)
+        self.assertEqual(self.cli("/schedule pause 1")[0], 0)
+        menu = Menu("cli", self.home)
+        for text, expected in (
+            ("/schedule resume ", ["1"]),
+            ("/schedule pause ", ["2"]),
+            ("/schedule show #1", ["#1"]),
+            ("/schedule cancel 9", []),
+        ):
+            menu.update(text, len(text))
+            self.assertEqual([item.value for item in menu.items], expected)
+            self.assertNotIn("private", str(menu.items))
+        self.complete.assert_not_awaited()
+
+    def test_cli_session_names_and_run_numbers_hide_conversation_content(self):
+        from lepus_agent.commands.completion import Menu
+
+        os.environ["LEPUS_RECORD_RUNS"] = "true"
+        self.cli("--session", "notes", "private body")
+        self.cli("another private body")
+        menu = Menu("cli", self.home)
+        menu.update("/resume ", 8)
+        self.assertEqual([i.value for i in menu.items], ["notes"])
+        self.assertNotIn("private", str(menu.items))
+        for command in ("/usage ", "/context ", "/runs "):
+            menu.update(command, len(command))
+            self.assertEqual([i.value for i in menu.items], ["2", "1"])
+            self.assertNotIn("private", str(menu.items))
+        menu = Menu("tui", self.home)
+        menu.update("/resume ", 8)
+        self.assertFalse(menu.items)
+
+    async def test_workflow_ids_match_the_review_state_without_completing_consent(self):
+        from lepus_agent import api
+        from lepus_agent.commands.completion import Menu
+        from tests.test_general_tools import Scenario
+
+        Path("guide.txt").write_text("not a suggestion")
+        for _ in range(2):
+            await api.run_agent(
+                "read",
+                Scenario(("list_files", {}), ("read_file", {"path": "guide.txt"})),
+                home=self.home,
+                workspace=Path.cwd(),
+                policy=api.ToolPolicy(api.tool_grants("workspace")),
+            )
+        chat = Conversation("work")
+        await chat.workflow_command("/workflow propose guide 1 2 --authorize")
+        menu = Menu("tui", self.home)
+        line = "/workflow approve "
+        menu.update(line, len(line))
+        self.assertEqual([item.value for item in menu.items], ["1"])
+        self.assertNotIn("guide.txt", str(menu.items))
+        await chat.workflow_command(line + "1")
+        menu.update("/workflow ", 10)
+        menu.update(line, len(line))
+        self.assertFalse(menu.items)
+        for path in ("/workflow publish 1 1 ", "/workflow propose guide 1 2 "):
+            menu.update(path, len(path))
+            self.assertFalse(menu.items)
+
+    async def test_plugin_picker_reads_only_installed_entries_and_obeys_state(self):
+        from lepus_agent import api
+        from lepus_agent.commands.completion import Menu
+        from tests.test_plugins import SERVER
+
+        if not (await api.sandbox_status()).available:
+            self.skipTest("需要断网沙箱安装测试插件")
+        Path("sample.py").write_text(SERVER)
+        chat = Conversation("test")
+        await chat.plugin_command("/plugin add sample.py")
+        menu = Menu("tui", self.home)
+        menu.update("/plugin enable ", 15)
+        self.assertEqual([item.value for item in menu.items], ["1"])
+        await chat.plugin_command("/plugin enable 1")
+        menu.update("/plugin disable ", 16)
+        self.assertEqual([item.value for item in menu.items], ["1"])
+        menu.update("/plugin enable ", 15)
+        self.assertFalse(menu.items)
+
+    def test_skill_selectors_only_suggest_explicitly_enabled_references(self):
+        from lepus_agent.application.runtime import open_registry
+        from lepus_agent.commands.completion import Menu
+
+        menu = Menu("cli", self.home)
+        menu.update("$", 1)
+        self.assertFalse(menu.items)
+        self.assertFalse(self.home.exists())
+        fixture = Path(__file__).parent / "fixtures/skills/project-guide/SKILL.md"
+        with open_registry(self.home) as registry:
+            path = registry.project_dir / "project-guide" / "SKILL.md"
+            path.parent.mkdir(parents=True)
+            path.write_text(fixture.read_text())
+            item = registry.register("project/project-guide")
+            menu.update("", 0)
+            menu.update("$", 1)
+            self.assertFalse(menu.items)
+            registry.set_enabled(item.ref, True, version=item.version)
+        menu.update("", 0)
+        menu.update("$project-g", 10)
+        self.assertEqual(menu.key("tab")[0], "$project/project-guide")
+        menu.update("$100", 4)
+        self.assertFalse(menu.items)
+        with patch.dict(os.environ, {"LEPUS_SKILL_ACTIVATION": "off"}):
+            menu = Menu("tui", self.home)
+            menu.update("$", 1)
+            self.assertFalse(menu.items)
+
+    def test_chinese_keywords_complete_names_and_actions_but_never_dispatch(self):
+        from lepus_agent.commands.completion import Menu
+        from lepus_agent.commands.registry import parse
+
+        menu = Menu("tui", self.home)
+        for query, expected in (
+            ("/记忆", "/memory"),
+            ("/工具", "/tools"),
+            ("/任务", "/tasks"),
+            ("/新建", "/new"),
+            ("/task 恢复", "/task resume"),
+            ("/SKI", "/skills"),
+        ):
+            menu.update(query, len(query))
+            self.assertTrue(menu.items, query)
+            self.assertEqual(menu.key("tab")[0], expected)
+        with self.assertRaises(ValueError):
+            parse("/任务", "tui")
+        self.assertFalse(self.home.exists())
+
+    async def test_interactive_use_moves_only_matching_commands_and_remembers_no_arguments(
+        self,
+    ):
+        from lepus_agent.commands.completion import Menu
+
+        self.cli("/tasks")
+        self.cli(stdin="/tasks\n/tasks\n/exit\n")
+        app = LepusApp(Conversation("private-session"))
+        async with app.run_test() as pilot:
+            await pilot.press("slash", "t", "tab", "escape")
+            self.assertEqual(app.editor.text, "/t")
+            self.assertFalse(self.home.exists())
+            app.editor.load_text("/tools")
+            await pilot.press("enter", "escape")
+            app.editor.load_text("/help tasks")
+            await pilot.press("enter", "escape")
+        menu = Menu("cli", self.home)
+        menu.update("/t", 2)
+        self.assertEqual(menu.items[0].value, "/tools")
+        menu.update("/task", 5)
+        self.assertEqual(menu.items[0].value, "/task")
+        self.assertEqual(menu.key("tab")[0], "/task")
+        import json
+
+        stats = self.home / "command-usage.json"
+        self.assertEqual(json.loads(stats.read_text()), {"/tools": 1, "/help": 1})
+        stats.write_text("{broken")
+        fallback = Menu("tui", self.home)
+        fallback.update("/t", 2)
+        self.assertEqual(fallback.items[0].value, "/tasks")
+
+    async def test_resize_with_open_menu_keeps_the_composer_above_shortcuts(self):
+        from textual.widgets import Footer
+
+        app = LepusApp(Conversation("test"))
+        async with app.run_test(size=(90, 26)) as pilot:
+            await pilot.press("slash", "t")
+            for size in [(46, 16), (32, 12), (100, 28)]:
+                await pilot.resize_terminal(*size)
+                await pilot.pause()
+                panel = app.query_one("#completions")
+                self.assertLessEqual(panel.region.height, min(5, max(2, size[1] - 12)))
+                self.assertLess(
+                    app.editor.region.bottom, app.query_one(Footer).region.y
+                )
+                self.assertIs(app.focused, app.editor)
+            await pilot.press("tab")
+            self.assertEqual(app.editor.text, "/tasks")
+
+    async def test_tui_failed_literal_slash_retry_cannot_turn_into_a_command(self):
+        from lepus_agent.provider.base import ProviderError
+
+        self.complete.side_effect = [ProviderError("offline"), AssistantMessage("ok")]
+        app = LepusApp(Conversation("literal"))
+        async with app.run_test() as pilot:
+            app.editor.load_text("//tasks")
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(app.editor.text, "//tasks")
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            self.assertEqual(self.complete.await_count, 2)
+            self.assertEqual(self.complete.await_args.args[0][-1].content, "/tasks")

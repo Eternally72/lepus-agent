@@ -68,6 +68,8 @@ uv run lepus "用一句话介绍天兔座。"
 
 ## 常用操作
 
+在 CLI 或 TUI 输入 `/` 浏览[命令列表](docs/usage.md#命令补全)。输入 `/t` 或 `/任务` 缩小范围，连续按 `Tab` 切换候选，按空格继续选择子命令，按 `Enter` 执行完整命令。输入 `/help task` 查看任务用法。
+
 | 功能 | CLI 命令 | TUI 快捷键 |
 | --- | --- | --- |
 | [查看和切换会话](docs/memory.md#会话和长期记忆) | `/sessions`、`/resume 名称` | `Ctrl+S` |
@@ -76,7 +78,7 @@ uv run lepus "用一句话介绍天兔座。"
 | [开始和恢复长任务](docs/usage.md#暂停和恢复长任务) | `/task start 问题`、`/task resume 编号` | 同 CLI，`/task` 查看用法 |
 | [定时执行](docs/usage.md#定时执行) | `/schedule` 查看用法，`/schedule watch` 前台调度 | 同 CLI，`Esc` 停止调度 |
 | [查看重复调用和执行结果](docs/usage.md#循环检测与结果核对) | `/tasks 编号` 查看当前状态 | 同 CLI，已开启诊断时可用 `/runs 编号` 回看当时的判断 |
-| [复核记忆和用户画像](docs/memory.md) | `/stale`、`/profile` | `Ctrl+R` |
+| [复核记忆和用户画像](docs/memory.md) | `/memory`、`/stale`、`/profile` | `/memory` 或 `Ctrl+R` |
 | [浏览技能库](docs/skills.md#查看和停用技能) | `/skills list` | `Ctrl+K` |
 | [审核技能提案](docs/skill-learning.md#集中审核技能提案) | `/learn review` | `Ctrl+P` |
 

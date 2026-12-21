@@ -96,7 +96,26 @@ LEPUS_REQUIRE_SANDBOX=1 uv run --locked python -m unittest tests.test_workflows 
 
 用 `7e1cb96` 的临时资料库验证迁移 35 → 37。只读浏览不升级，首次授权后保留旧任务与运行诊断，旧任务可用于抽取、评测和发布。运行 SQLite 完整性与外键检查。独立 benchmark 的 `scripts.evaluate_workflows` 通过公开 API 复查授权、输出、权限与回退。
 
-**下一批 L03**　受限桌面操作。先确定可见窗口、授权范围、中断与敏感操作二次确认，再开放交互。继续隔离工作流学习与桌面执行权限。
+**L03 暂缓**　受限桌面操作。先确定可见窗口、授权范围、中断与敏感操作二次确认，再开放交互。继续隔离工作流学习与桌面执行权限。
+
+### 终端命令系统
+
+按 U01～U04 顺序推进。沿用现有业务命令的参数校验和确认流程，补全只编辑输入。本阶段不改沙箱后端。
+
+| 编号 | 工作与验收条件 | 状态 |
+|---|---|---|
+| U01 | 统一命令注册、按界面分发与帮助。未知命令在本地报错，TUI 保留草稿 | 已完成 |
+| U02 | CLI 与 TUI 实时展示候选，支持方向键、循环补全和取消 | 已完成 |
+| U03 | 根据子命令和当前项目补全动态参数 | 已完成 |
+| U04 | 中文关键词检索与本地使用频率排序，执行时只认完整命令 | 已完成 |
+
+命令目录与界面范围见 `commands/registry.py`，子命令提示见 `commands/actions.py`。两端共用 `commands/completion.py` 的编辑状态和 `commands/providers.py` 的本地候选来源。业务模块继续执行最终校验。使用方式见[命令补全](usage.md#命令补全)。
+
+```sh
+uv run --locked python -m unittest tests.test_commands tests.test_cli tests.test_terminals tests.test_skill_terminals -q
+```
+
+离线检查单次和管道模式、交互按键、主题与窗口缩放、项目范围及审批。独立 benchmark 的 Agent 调用与观测字段维持不变。
 
 ## 验收与变更记录
 

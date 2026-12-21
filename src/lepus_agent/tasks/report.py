@@ -54,7 +54,7 @@ _CHANGE = {
 }
 
 
-def _summary(task: Task) -> str:
+def task_summary(task: Task) -> str:
     date = datetime.fromtimestamp(task.checkpoints[0].timestamp).strftime("%m-%d %H:%M")
     status = _STATUS[task.status]
     verification = (
@@ -86,12 +86,12 @@ def render_tasks(home: Path, workspace: Path, number: int | None) -> str:
         if not tasks:
             return "当前项目暂无任务。"
         return "\n".join(
-            [*map(_summary, tasks), "", "/tasks 编号 查看检查点和工具结果"]
+            [*map(task_summary, tasks), "", "/tasks 编号 查看检查点和工具结果"]
         )
     task = read_task(home=home, workspace=workspace, number=number)
     if task is None:
         return "当前项目没有这条任务记录。"
-    lines = [_summary(task)]
+    lines = [task_summary(task)]
     if task.run_number is not None:
         lines.append(f"运行诊断 · /runs {task.run_number}")
     lines.append("\n检查点")
