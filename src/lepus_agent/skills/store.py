@@ -9,6 +9,7 @@ from time import time
 from typing import TYPE_CHECKING, Literal
 
 from lepus_agent.shared.lexical import normalize, terms
+from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import write_transaction
 
@@ -85,6 +86,29 @@ def _qualified(ref: str) -> tuple[str, str]:
         raise ValueError("请使用 project/名称 或 global/名称")
     validate_name(name)
     return scope, name
+
+
+def list_references(home: Path, workspace: Path) -> list[tuple[str, int, bool]]:
+    """Read only names and state for the picker, without recovery or file access."""
+    with open_readonly(home) as db:
+        if (
+            db is None
+            or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills'"
+            ).fetchone()
+        ):
+            return []
+        rows = db.execute(
+            """SELECT workspace, name, version, enabled FROM skills
+               WHERE workspace IN ('', ?) ORDER BY name, workspace DESC""",
+            (str(workspace.resolve()),),
+        )
+        refs = []
+        for project, name, version, enabled in rows:
+            validate_name(name)
+            scope = "project" if project else "global"
+            refs.append((f"{scope}/{name}", version, bool(enabled)))
+        return refs
 
 
 class SkillRegistry:

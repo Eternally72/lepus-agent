@@ -1,0 +1,127 @@
+"""The command catalog drives routing, help and completion in both terminals."""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from .actions import actions
+
+type Surface = Literal["cli", "tui", "once"]
+ALL = ("cli", "tui", "once")
+INTERACTIVE = ("cli", "tui")
+CLI = ("cli",)
+
+
+@dataclass(frozen=True, slots=True)
+class Command:
+    name: str
+    description: str
+    usage: str = ""
+    route: str = "local"
+    surfaces: tuple[str, ...] = ALL
+    aliases: tuple[str, ...] = ()
+
+
+COMMANDS = (
+    Command("/tasks", "查看任务进度、检查点和待核对操作", "[编号]", "report"),
+    Command("/task", "开始、暂停或恢复长任务", "操作 …", "task"),
+    Command("/memory", "查看记忆与审核入口"),
+    Command("/skills", "查看已启用技能，管理技能库", "[操作 …]", "skills"),
+    Command("/tools", "查看工具调用记录", surfaces=INTERACTIVE),
+    Command("/sessions", "查看历史会话"),
+    Command("/new", "新建会话", "[名称]", surfaces=INTERACTIVE),
+    Command("/resume", "切换会话", "名称", surfaces=INTERACTIVE),
+    Command("/history", "查看当前对话"),
+    Command("/summary", "查看会话摘要"),
+    Command("/runs", "查看运行记录和执行过程", "[编号]", "report"),
+    Command("/usage", "查看模型用量", "[编号]", "report"),
+    Command("/budget", "查看会话和项目的 Token 配额", route="report"),
+    Command("/context", "查看上下文占用", "[编号]", "report"),
+    Command("/topics", "查看 L1 主题记忆", "[名称]"),
+    Command("/domains", "查看 L2 领域记忆", "[名称]"),
+    Command("/profile", "查看 L3 长期画像和来源"),
+    Command("/stale", "查看待复核记忆"),
+    Command("/review", "审核记忆候选和证据"),
+    Command("/declare", "声明或修改项目偏好", "键=值", surfaces=CLI),
+    Command("/confirm-profile", "确认推断画像", "ID", surfaces=CLI),
+    Command("/reject-profile", "拒绝或撤销推断画像", "ID", surfaces=CLI),
+    Command(
+        "/approve", "批准记忆候选", "ID [update|correct 目标ID 版本]", surfaces=CLI
+    ),
+    Command("/reject", "拒绝记忆候选", "ID", surfaces=CLI),
+    Command("/schedule", "管理定时计划与执行结果", "[操作 …]", "schedule"),
+    Command("/plugin", "管理隔离插件", "[操作 …]", "plugin"),
+    Command("/workflow", "学习和审核只读工作流", "[操作 …]", "workflow"),
+    Command("/sandbox", "检查沙箱与管理工作区变更", "[操作]", "sandbox"),
+    Command("/skill", "查看技能原文、版本与来源", "[名称或操作 …]", "skills"),
+    Command("/learn", "学习技能、编辑规则和审核提案", "[操作或描述 …]", "skills"),
+    Command("/help", "查看命令或子命令用法", "[命令]"),
+    Command("/exit", "退出", surfaces=INTERACTIVE, aliases=("/quit",)),
+)
+_BY_NAME = {key: cmd for cmd in COMMANDS for key in (cmd.name, *cmd.aliases)}
+
+
+@dataclass(frozen=True, slots=True)
+class Request:
+    text: str
+    command: Command | None = None
+    argument: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.command.name if self.command else ""
+
+    @property
+    def route(self) -> str:
+        return self.command.route if self.command else "prompt"
+
+
+def parse(text: str, surface: Surface) -> Request:
+    """Resolve exact names only. Unknown slash input stays on this device."""
+    stripped = text.strip()
+    if not stripped.startswith("/"):
+        return Request(text)
+    if stripped.startswith("//"):
+        return Request(stripped[1:])
+    name, *rest = stripped.split(maxsplit=1)
+    command = _BY_NAME.get(name)
+    if command is None:
+        raise ValueError("未知命令，输入 /help 查看命令，发送以 / 开头的正文请用 //")
+    if surface not in command.surfaces:
+        raise ValueError("请在交互式 CLI 使用此命令，输入 /help 查看本界面命令")
+    if rest and not command.usage:
+        raise ValueError(f"用法 {command.name}")
+    return Request(stripped, command, rest[0] if rest else "")
+
+
+_MEMORY = {
+    "/topics",
+    "/domains",
+    "/profile",
+    "/review",
+    "/stale",
+    "/declare",
+    "/approve",
+    "/reject",
+    "/confirm-profile",
+    "/reject-profile",
+}
+
+
+def help_text(surface: Surface, *, memory: bool = False, topic: str = "") -> str:
+    if topic:
+        command = parse("/" + topic.removeprefix("/"), surface)
+        if not command.command or command.argument:
+            raise ValueError("用法 /help [命令]")
+        rows = [
+            f"{command.name} {command.command.usage}  {command.command.description}"
+        ]
+        for key, label in actions(command.name, surface).items():
+            rows.append(f"{command.name} {key}    {label}")
+        return "\n".join(rows)
+    rows = []
+    for cmd in COMMANDS:
+        if surface not in cmd.surfaces or (memory and cmd.name not in _MEMORY):
+            continue
+        usage = f"{cmd.name} {cmd.usage}".rstrip()
+        rows.append(f" {usage:<18}  {cmd.description}")
+    return "\n".join(rows)

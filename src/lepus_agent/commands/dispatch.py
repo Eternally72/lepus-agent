@@ -1,0 +1,57 @@
+"""Local terminal actions shared by the CLI and TUI."""
+
+from lepus_agent.observability import report
+from lepus_agent.terminal import Conversation
+
+from .registry import Request, Surface, help_text
+
+
+def switch_session(chat: Conversation, request: Request) -> None:
+    name = request.argument
+    exists = name and any(s.session_id == name for s in chat.sessions())
+    if request.name == "/resume" and not exists:
+        raise ValueError("请使用 /sessions 中的会话名称或 ID")
+    if request.name == "/new" and exists:
+        raise ValueError("会话已存在，请使用 /resume 续聊")
+    chat.select(name or None)
+
+
+def describe(chat: Conversation, request: Request, surface: Surface) -> str:
+    if request.route == "report":
+        return report.render(chat.home, request.text, chat.session_id)
+    show_ids = surface != "tui"
+    name = request.argument or None
+    match request.name:
+        case "/help" | "/memory":
+            return help_text(
+                surface, memory=request.name == "/memory", topic=request.argument
+            )
+        case "/tools":
+            return chat.tool_details(show_ids=show_ids)
+        case "/history":
+            return (
+                "\n".join(
+                    f"{'你' if role == 'user' else 'Lepus'} › {content}"
+                    for role, content in chat.history
+                )
+                or "本会话暂无已完成的对话"
+            )
+        case "/summary":
+            return chat.summary()
+        case "/topics":
+            return chat.topic_details(name, show_ids=show_ids)
+        case "/domains":
+            return chat.domain_details(name, show_ids=show_ids)
+        case "/stale":
+            return chat.stale_details(show_ids=show_ids)
+        case "/profile":
+            return (
+                "\n\n".join(
+                    item.describe(show_ids=show_ids)
+                    for item in chat.profile_items()
+                    if item.status != "rejected"
+                )
+                or "暂无结构化画像"
+            )
+        case _:
+            raise ValueError("此命令不可用，请输入 /help 查看可用命令")

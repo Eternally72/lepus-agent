@@ -95,6 +95,15 @@ VerticalScroll, OptionList, TextArea {
 .error { color: $error; margin-top: 1; }
 .notice { color: $muted; margin-top: 1; }
 
+#completions {
+    height: auto;
+    margin: 0 2;
+    padding: 0 1;
+    background: $surface;
+    border-left: tall $accent;
+    color: $foreground;
+    text-wrap: nowrap;
+}
 #compose {
     margin: 1 2 0 2;
     padding: 0 1;
@@ -200,6 +209,7 @@ Screen.narrow #theme { padding: 0; margin-left: 1; }
 Screen.narrow #separator { padding: 0 1; }
 Screen.narrow #messages { padding: 0 1; }
 Screen.narrow #compose { margin: 1 1 0 1; }
+Screen.narrow #completions { margin: 0 1; padding: 0; }
 Screen.narrow #status { padding: 0 1; }
 Screen.narrow .assistant { padding: 0; }
 Screen.compact #top { height: 1; padding: 0 1; border: none; }

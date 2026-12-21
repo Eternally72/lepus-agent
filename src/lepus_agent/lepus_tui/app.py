@@ -17,14 +17,16 @@ from textual.widgets import Button, Footer, Static
 from textual.worker import Worker, WorkerState
 
 from lepus_agent.application.runtime import open_registry
+from lepus_agent.commands.actions import TUI_SKILLS
+from lepus_agent.commands.completion import Menu
+from lepus_agent.commands.dispatch import describe, switch_session
+from lepus_agent.commands.registry import Request, parse
 from lepus_agent.events import RunEvent
-from lepus_agent.observability import report
 from lepus_agent.skills import InstallDeclined, SkillPreview
-from lepus_agent.skills.commands import READ_ONLY, execute, parse_slash
+from lepus_agent.skills.commands import execute, parse_slash
 from lepus_agent.skills.engine import split_selector
 from lepus_agent.skills.learn_commands import parse_learn
 from lepus_agent.skills.learning import show_draft
-from lepus_agent.skills.maintenance import ACTIONS
 from lepus_agent.skills.patches import show_patch
 from lepus_agent.skills.proposals import proposals
 from lepus_agent.skills.releases import ReleasePreview
@@ -101,7 +103,10 @@ class LepusApp(App[None]):
         self._answered = False
         self.transcript = VerticalScroll(id="messages")
         self.editor = Composer(
-            placeholder=" 输入消息…", id="prompt", highlight_cursor_line=False
+            Menu("tui", chat.home, chat.skill_activation),
+            placeholder=" 输入消息…",
+            id="prompt",
+            highlight_cursor_line=False,
         )
         self.status = Static(markup=False, id="status")
         self.session_label = Static(markup=False, id="session")
@@ -120,6 +125,7 @@ class LepusApp(App[None]):
             yield self.theme_button
         with Center(id="reader"), Vertical(id="conversation"):
             yield self.transcript
+            yield self.editor.suggestions
             with Horizontal(id="compose") as box:
                 box.border_subtitle = "· ˚ ✧"
                 yield Static("›", id="chevron")
@@ -136,6 +142,7 @@ class LepusApp(App[None]):
         return super().get_key_display(binding)
 
     def on_resize(self, event: events.Resize) -> None:
+        self.editor.suggestions.paint_menu(event.size)
         self.header.set_class(event.size.width < 40, "minimal")
         self.refresh_bindings()
 
@@ -166,6 +173,7 @@ class LepusApp(App[None]):
                 welcome.advance()
 
     def _restyle(self, theme: Theme) -> None:
+        self.editor.suggestions.paint_menu()
         self.theme_button.label = f"F2 {LABELS[theme.name]} ▾"
         self.console.pop_theme()
         self.console.push_theme(markdown_theme(theme))
@@ -261,10 +269,10 @@ class LepusApp(App[None]):
         else:
             await self.transcript.mount(Static(text, markup=False, classes=role))
 
-    def on_composer_submitted(self) -> None:
-        self._send()
+    async def on_composer_submitted(self) -> None:
+        await self._send()
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button is self.theme_button:
             if self.turn is None:
                 self.action_appearance()
@@ -272,43 +280,66 @@ class LepusApp(App[None]):
             if self.turn is not None:
                 self.action_cancel()
             else:
-                self._send()
+                await self._send()
 
-    def _send(self) -> None:
+    async def _local(self, request: Request) -> None:
+        panel = {
+            "/memory": self.action_memory,
+            "/review": self.action_memory,
+            "/sessions": self.action_sessions,
+            "/tools": self.action_tools,
+        }.get(request.name)
+        if panel:
+            self.editor.load_text("")
+            panel()
+        elif request.name == "/resume" and not request.argument:
+            self.editor.load_text("")
+            self.action_sessions()
+        elif request.name in ("/new", "/resume"):
+            switch_session(self.chat, request)
+            await self._render_session()
+        elif request.name == "/exit":
+            await self.action_quit()
+        else:
+            text = describe(self.chat, request, "tui")
+            self.editor.load_text("")
+            title = "任务检查点" if request.name == "/tasks" else request.name
+            if request.route == "report" and request.name != "/tasks":
+                title = "运行诊断"
+            self.push_screen(SkillDetails(f"{title} · 当前项目", text))
+
+    async def _send(self) -> None:
         prompt = self.editor.text.strip()
         if not prompt or self.turn is not None:
             return
-        command = prompt.split(maxsplit=1)[0]
-        if command in report.COMMANDS:
-            try:
-                text = report.render(self.chat.home, prompt, self.chat.session_id)
-            except TURN_ERRORS as exc:
-                self.status.update(str(exc))
+        try:
+            request = parse(prompt, "tui")
+            if request.command:
+                self.editor.suggestions.menu.record(request.name)
+            if request.route in {"local", "report"}:
+                await self._local(request)
                 return
-            self.editor.load_text("")
-            title = "任务检查点" if command == "/tasks" else "运行诊断"
-            self.push_screen(SkillDetails(f"{title} · 当前项目", text))
+        except TURN_ERRORS as exc:
+            self.status.update(str(exc))
             return
-        inspecting = command in {"/skill", "/skills", "/learn"}
-        if command == "/workflow":
-            self.status.update("正在处理本地工作流…")
-            task = self._workflow(prompt)
-        elif command == "/plugin":
-            self.status.update("正在处理本地插件…")
-            task = self._plugin(prompt)
-        elif command == "/schedule":
-            self.status.update("正在检查定时计划…")
-            task = self._schedule(prompt)
-        elif command == "/task":
-            self.status.update("正在检查任务…")
-            task = self._task_command(prompt)
-        elif command == "/sandbox":
-            self.status.update("正在检查沙箱…")
-            task = self._sandbox(prompt)
-        elif inspecting:
+        prompt = request.text
+        jobs = {
+            "workflow": ("正在处理本地工作流…", self._workflow),
+            "plugin": ("正在处理本地插件…", self._plugin),
+            "schedule": ("正在检查定时计划…", self._schedule),
+            "task": ("正在检查任务…", self._task_command),
+            "sandbox": ("正在检查沙箱…", self._sandbox),
+        }
+        if request.route in jobs:
+            status, run = jobs[request.route]
+            self.status.update(status)
+            task = run(prompt)
+        elif request.route == "skills":
             try:
                 args = (
-                    parse_learn(prompt) if command == "/learn" else parse_slash(prompt)
+                    parse_learn(prompt)
+                    if request.name == "/learn"
+                    else parse_slash(prompt)
                 )
             except ValueError as exc:
                 self.status.update(str(exc))
@@ -321,14 +352,7 @@ class LepusApp(App[None]):
                 self.editor.load_text("")
                 self.action_proposals()
                 return
-            if args.action not in READ_ONLY | {
-                *ACTIONS,
-                "install",
-                "update",
-                "apply",
-                "discard",
-                "learn",
-            }:
+            if args.action not in TUI_SKILLS and args.action != "learn":
                 self.status.update(
                     "按 Ctrl+K 管理技能，扫描托管目录请运行 lepus-skill scan"
                 )
@@ -337,24 +361,18 @@ class LepusApp(App[None]):
                 "正在处理技能学习请求…" if args.action == "learn" else "正在查看技能…"
             )
             task = self._inspect_skill(prompt, args)
-        else:
+        elif request.route == "prompt":
             self.status.update("正在准备对话…")
             task = self._respond(prompt)
+        else:
+            self.status.update("当前界面暂不支持此命令")
+            return
         self.chat.maintenance.cancel()
         self.editor.load_text("")
         self.theme_button.disabled = True
         self.send_button.label = "中断"
         self._answered = False
-        name = (
-            "skills"
-            if inspecting
-            else {
-                "/sandbox": "sandbox",
-                "/schedule": "schedule",
-                "/plugin": "plugin",
-                "/workflow": "workflow",
-            }.get(command, "agent")
-        )
+        name = "agent" if request.route in {"task", "prompt"} else request.route
         self.turn = self.run_worker(task, name=name)
         self.refresh_bindings()
 
@@ -545,7 +563,10 @@ class LepusApp(App[None]):
             hint = " · /tasks 查看进度" if task else ""
             await self._append("error", str(exc) + hint)
             if not task and not self.editor.text:
-                self.editor.load_text(prompt)
+                # A retry must still send literal slash text to the model.
+                self.editor.load_text(
+                    "/" + prompt if prompt.startswith("/") else prompt
+                )
             return
 
     async def on_worker_state_changed(self, event: Worker.StateChanged) -> None:

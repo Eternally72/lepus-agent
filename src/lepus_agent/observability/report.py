@@ -12,7 +12,6 @@ from lepus_agent.tracing import TraceEvent
 from .history import RunSummary, UsageSummary, list_runs, read_run, usage_summary
 from .limits import TokenLimits, token_balance
 
-COMMANDS = {"/runs", "/usage", "/budget", "/context", "/tasks"}
 EMPTY = "当前项目暂无运行记录。可在 .env 中设置 LEPUS_RECORD_RUNS=true 后再提问。"
 _STATUS = {"ok": "完成", "cancelled": "已取消", "error": "失败"}
 _PURPOSE = {
