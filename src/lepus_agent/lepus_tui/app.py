@@ -290,7 +290,10 @@ class LepusApp(App[None]):
             self.push_screen(SkillDetails(f"{title} · 当前项目", text))
             return
         inspecting = command in {"/skill", "/skills", "/learn"}
-        if command == "/plugin":
+        if command == "/workflow":
+            self.status.update("正在处理本地工作流…")
+            task = self._workflow(prompt)
+        elif command == "/plugin":
             self.status.update("正在处理本地插件…")
             task = self._plugin(prompt)
         elif command == "/schedule":
@@ -349,10 +352,18 @@ class LepusApp(App[None]):
                 "/sandbox": "sandbox",
                 "/schedule": "schedule",
                 "/plugin": "plugin",
+                "/workflow": "workflow",
             }.get(command, "agent")
         )
         self.turn = self.run_worker(task, name=name)
         self.refresh_bindings()
+
+    async def _workflow(self, line: str) -> None:
+        try:
+            text = await self.chat.workflow_command(line)
+        except TURN_ERRORS as exc:
+            text = str(exc)
+        await self.push_screen_wait(SkillDetails("工作流 · 当前项目", text))
 
     async def _plugin(self, line: str) -> None:
         try:

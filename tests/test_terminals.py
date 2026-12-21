@@ -28,6 +28,58 @@ from lepus_agent.tools import ToolCall
 
 
 class TerminalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tui_workflow_inventory_is_offline(self):
+        del os.environ["LEPUS_API_KEY"]
+        app = LepusApp(Conversation("local"))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/workflow list")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("暂无工具候选", app.screen.text)
+            await pilot.press("escape")
+            self.complete.assert_not_awaited()
+
+    def test_workflow_local_consent_review_and_revoke_without_credentials(self):
+        from lepus_agent import api
+        from tests.test_general_tools import Scenario
+
+        del os.environ["LEPUS_API_KEY"]
+        Path("file.txt").write_text("source secret")
+        for _ in range(2):
+            model = Scenario(("list_files", {}), ("read_file", {"path": "file.txt"}))
+            asyncio.run(
+                api.run_agent(
+                    "test task",
+                    model,
+                    home=self.home,
+                    workspace=Path.cwd(),
+                    policy=api.ToolPolicy(api.tool_grants("workspace")),
+                )
+            )
+
+        def cli(params, code=0):
+            with (
+                patch("sys.argv", ["lepus", "/workflow " + params]),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(main(), code, err.getvalue())
+                return out.getvalue() + err.getvalue()
+
+        with self.assertLogs("lepus", level="ERROR") as captured:
+            cli("propose docs 1 2", 1)
+        self.assertIn("授权", captured.output[0])
+        self.assertIn("暂无", cli("list"))
+        self.assertIn("待审", cli("propose docs 1 2 --authorize"))
+        show = cli("show 1")
+        self.assertIn("file.txt", show)
+        self.assertIn("#2", show)
+        self.assertNotIn("source secret", show)
+        self.assertIn("已通过", cli("approve 1"))
+        self.assertIn("已撤销", cli("revoke 1"))
+        self.assertNotIn("file.txt", cli("show 1"))
+        self.complete.assert_not_awaited()
+
     def test_cli_delegation_displays_cost_and_only_approved_task(self):
         from tests.test_subagents import call
 

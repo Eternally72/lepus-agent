@@ -199,6 +199,19 @@ asyncio.run(example())
 
 计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
 
+## 工具学习
+
+```python
+scope = dict(home=home, workspace=workspace)
+# 只在用户明确选择任务并授权后调用。任务编号取自 api.list_tasks(**scope)。
+item = api.propose_workflow("startup", [12, 17], authorized=True, **scope)
+print(item.tasks, item.steps)
+# 收到用户审核决定后再执行。
+item = api.review_workflow(item.number, approve=True, **scope)
+```
+
+`api.list_workflows(**scope)` 返回本项目候选。`WorkflowStep.arguments` 为规范化 JSON 字符串。`api.revoke_workflow(item.number, **scope)` 撤销授权。宿主负责获取用户决定，模型工具不能创建或审核候选。详见[示例筛选与隐私边界](usage.md#工具学习)。
+
 ## 只读子代理
 
 ```python

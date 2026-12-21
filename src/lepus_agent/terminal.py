@@ -57,6 +57,7 @@ from lepus_agent.tools.permissions import tool_grants
 from lepus_agent.tools.plugins.commands import plugin_command
 from lepus_agent.tools.sandbox.backend import sandbox_status
 from lepus_agent.tools.sandbox.review import review_sandbox
+from lepus_agent.tools.workflows.commands import workflow_command
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
 
@@ -298,6 +299,9 @@ class Conversation:
         if self.settings is None:
             raise ValueError(self.configuration_error)
         return self.settings
+
+    async def workflow_command(self, line: str) -> str:
+        return await workflow_command(self.home, line)
 
     async def plugin_command(self, line: str) -> str:
         return await plugin_command(
