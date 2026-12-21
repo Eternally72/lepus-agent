@@ -307,6 +307,29 @@ class DialogueTests(unittest.TestCase):
             [first.id, other.id],
         )
 
+    def test_a_different_session_alone_cannot_displace_the_only_answer(self):
+        answer = self.turn("I practise violin.", "Lee")
+        noise = self.turn("I bought milk yesterday.", "Lee", "b")
+        index = api.DialogueIndex(self.entries, similarity=lambda _: {0: 0.9, 1: 0.8})
+        result = self.prepare(
+            "List all instruments Lee has used.",
+            candidate_limit=1,
+            recall_limit=1,
+            index=index,
+        )
+        trace = next(e.data for e in self.events if e.kind == "memory.dialogue")
+        self.assertEqual(trace["supplemental"], [(noise.id, 1)])
+        self.assertEqual(trace["withheld"], [(noise.id, 1)])
+        self.assertEqual(result, [answer.id])
+
+    def test_an_indirect_mention_cannot_displace_its_only_anchor(self):
+        answer = self.turn("I packed a cobalt lantern.", "Lee")
+        self.turn("I repaired the cobalt lantern yesterday.", "Lee", "b")
+        self.assertEqual(
+            self.prepare("List all items Lee packed.", recall_limit=1, graph_weight=1),
+            [answer.id],
+        )
+
     def test_a_missing_topic_can_be_found_later_in_the_same_session(self):
         first = self.turn("I won a music award.", "Nora")
         self.turn("Congratulations!", "Bo")

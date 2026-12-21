@@ -116,9 +116,28 @@ def _supplement(index, config, plan, pool: _Pool, words, residual, stages):
                 partners[j].add(i)
 
     chosen = sorted(extra, key=lambda n: (-extra[n], n))[: config.candidate_limit]
+    # A new session or an indirect mention is useful for discovery, but is
+    # insufficient on its own to evict an answer from a full shortlist.
+    slots = min(config.recall_limit, config.max_sources)
+    withheld = set()
+    if len(values) + len(chosen) > slots:
+        covered = {index.speakers[i] for i in values}
+        for j in chosen:
+            if index.speakers[j] not in covered or not words.isdisjoint(index.words[j]):
+                continue
+            if j in origins and origins[j][1] == "adjacent":
+                continue
+            if slots > 1 and any(
+                not words.isdisjoint(index.words[i]) for i in partners.get(j, ())
+            ):
+                continue
+            withheld.add(j)
     if stages is not None:
         stages["supplemental"] = set(chosen)
+        stages["withheld"] = withheld
     for j in chosen:
+        if j in withheld:
+            continue
         values[j] = extra[j]
         if j in origins:
             pool.paths[j] = origins[j]
