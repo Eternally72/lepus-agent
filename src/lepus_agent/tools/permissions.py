@@ -19,6 +19,7 @@ _GROUPS = {
     "web": ("web_fetch", "web_search"),
     "browser": ("browser_open", "browser_back"),
     "plugins": ("plugin_call",),
+    "agents": ("delegate_task",),
     "sandbox": ("sandbox_run",),
 }
 _OPTIONAL = frozenset(name for names in _GROUPS.values() for name in names)
@@ -35,9 +36,9 @@ def tool_grants(
     groups = "auto" if groups is None else groups.strip()
     if groups == "auto":
         groups = (
-            "workspace,git,web"
+            "workspace,git,web,agents"
             if git_available(workspace or Path.cwd())
-            else "workspace,web"
+            else "workspace,web,agents"
         )
         if sandbox_installed():
             groups += ",sandbox,browser,plugins"
@@ -49,7 +50,7 @@ def tool_grants(
                 raise ValueError("请用 auto、none 或逗号分隔的 " + "、".join(_GROUPS))
             mode = (
                 Permission.ASK
-                if group in {"web", "sandbox", "plugins"}
+                if group in {"web", "sandbox", "plugins", "agents"}
                 else Permission.ALLOW
             )
             grants.update(dict.fromkeys(_GROUPS[group], mode))
@@ -94,7 +95,14 @@ class ToolPolicy:
             if read != Permission.ALLOW:
                 return read
         if (
-            name in {"skill_install", "sandbox_run", "browser_open", "plugin_call"}
+            name
+            in {
+                "skill_install",
+                "sandbox_run",
+                "browser_open",
+                "plugin_call",
+                "delegate_task",
+            }
             and permission == Permission.ALLOW
         ):
             return Permission.ASK
@@ -133,5 +141,6 @@ class ToolPolicy:
                 "skill_view",
                 "skill_install",
                 "plugin_call",
+                "delegate_task",
             }:
                 raise ValueError(f"权限配置指定了未注册工具：{name}")

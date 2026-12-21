@@ -17,6 +17,7 @@ EMPTY = "当前项目暂无运行记录。可在 .env 中设置 LEPUS_RECORD_RUN
 _STATUS = {"ok": "完成", "cancelled": "已取消", "error": "失败"}
 _PURPOSE = {
     "main": "主回答",
+    "subagent": "子代理",
     "memory_extraction": "记忆提取",
     "skill_observation": "技能观察",
 }

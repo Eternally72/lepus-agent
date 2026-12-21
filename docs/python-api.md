@@ -199,6 +199,19 @@ asyncio.run(example())
 
 计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
 
+## 只读子代理
+
+```python
+policy = api.ToolPolicy(api.tool_grants("workspace,agents"), confirm=confirm)
+answer = await api.run_agent(
+    "委派子代理核对两个脚本的用法，再汇总差异", provider,
+    home=home, workspace=workspace, policy=policy,
+    limits=api.TokenLimits(run=60000), record_runs=True,
+)
+```
+
+Python API 默认不启用委派。仅在批准 `delegate_task` 的 `{"task":"独立核查事项"}` 后启动。任务最长 4000 字符，返回结论最多保留 6000 字符。子代理复用同一 Provider、Token 计量与取消路径。`api.usage_summary` 单列 `subagent`。详见[权限和上下文边界](usage.md#只读子代理)。
+
 ## 本地隔离插件
 
 ```python

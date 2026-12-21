@@ -2,7 +2,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from lepus_agent.core.context import (
     DEFAULT_BUDGET,
@@ -74,10 +74,11 @@ async def run_turn(
     skill: ActiveSkill | SkillChoices | None = None,
     journal: Journal | None = None,
     verification: Callable[[], Verification] | None = None,
+    purpose: Literal["main", "subagent"] = "main",
 ) -> TurnResult:
     """Run one turn without changing the supplied history."""
     trace = trace_for(on_trace, events.turn_id)
-    provider = observed(provider, trace, "main")
+    provider = observed(provider, trace, purpose)
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("max_steps 必须大于零")
 
