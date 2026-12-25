@@ -409,6 +409,19 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
         for city in ["温州", "青岩城"]:
             self.assertNotIn(city, str(self.model.complete.call_args.args[0]))
 
+    async def test_path_selection_does_not_survive_a_new_question(self):
+        question = await self.chain()
+        with api.open_state(self.home) as db:
+            engine = api.MemoryEngine(
+                db, self.home, self.workspace, "q", self.policy, now=lambda: self.now
+            )
+            engine.prepare(question)
+            [first] = engine.paths
+            engine.prepare("下个项目什么时候开工？")
+            with self.assertRaisesRegex(ValueError, "本轮"):
+                engine.select_path(first)
+            self.assertNotIn("温州", str(engine.references()))
+
     async def test_chain_rechecked_before_injection_and_after_archive(self):
         q = await self.chain()
         cards = [c for s in (await self.view()).sessions for c in s.cards]

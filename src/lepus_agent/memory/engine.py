@@ -1,16 +1,14 @@
 """Per-turn memory snapshot. No model calls or database transactions across awaits."""
 
 import logging
-import re
 import sqlite3
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from time import monotonic
 
 from lepus_agent.learning.lineage import Citation, Source, cited_versions
-from lepus_agent.shared.lexical import normalize, query_terms, terms
+from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.tracing import Observer, Trace
 
@@ -18,30 +16,25 @@ from . import raw, rerank
 from .behavior import suggestion
 from .choices import inference_signal
 from .contextual import adjacent, plan_context
-from .dialogue import asks_for_suggestions
 from .dialogue_index import DialogueIndex
 from .domains import Domain, domains
 from .evidence_order import field_chain, note_references
 from .grounding import (
     NamedLookup,
-    PropertyLookup,
     detail_warning,
     requested_details,
 )
-from .identifiers import IDENTIFIER, record_text, single_identifier
+from .identifiers import IDENTIFIER
 from .notes import MemoryStore
 from .policy import MemoryPolicy
-from .probes import probe
 from .profiles import profiles
 from .provenance import approved_spans, statement_times
-from .retention import historical
-from .retrieval import Hit, Recall, recall
-from .routes import Connection, routes
-from .routing import ReadFocus
-from .selection import disputed_versions, previous_states
+from .read_plan import ReadPlan, plan_read, versions
+from .retrieval import Hit, Recall
+from .routes import Connection
+from .selection import disputed_versions
 from .semantic import build, candidates
 from .store import AtomicStore, Clock, Memory, system_time
-from .taxonomy import suggested_domain
 from .topics import Topic, topics
 
 logger = logging.getLogger(__name__)
@@ -68,27 +61,10 @@ class MemoryEngine:
         self.planned: list[dict] = []
         self.notes = MemoryStore(home / "memories")
         self.fixed: dict[str, str] = {}
-        self.snapshot = Recall(())
-        self._focus = ReadFocus()
-        self._dialogue = False
-        self._recommend = False
-        self.previous: dict[str, Memory] = {}
-        self.group: Topic | None = None
-        self._route: Connection | None = None
-        self.paths: tuple[Connection, ...] = ()
-        self._path: Connection | None = None
-        self._cold = ()
-        self._route_query = ""
-        self._group_mismatches: set[str] = set()
-        self._property: PropertyLookup | NamedLookup | None = None
+        self._plan = ReadPlan(policy)
         self._details: frozenset[str] = frozenset()
         self._searched = False
         self._search_mismatch = False
-        self.profile_ids: list[str] = []
-        self._background_profiles: set[str] = set()
-        self._query_terms: set[str] = set()
-        self._raw_scores: dict[str, float] = {}
-        self._reranked: dict[int | str, float] = {}
         self._retrieved: dict[tuple[str, int], tuple[Memory, bool]] = {}
 
     def track(self, items: Iterable[Memory], *, search: bool = False) -> None:
@@ -103,7 +79,7 @@ class MemoryEngine:
                 # Keep the tool output intact. Check it against the user's
                 # original question, not a possibly much broader tool query.
                 self._searched = True
-                if self._property and self._property.exclusion(item):
+                if self._plan.lookup and self._plan.lookup.exclusion(item):
                     self._search_mismatch = True
                 if self._details:
                     self._details = self._details.difference(terms(item.content))
@@ -184,311 +160,66 @@ class MemoryEngine:
                 text = self.notes.read(target, bounded=True)
                 if text:
                     self.fixed[target] = text
-        query = normalize(prompt[:4000])
-        self._route_query = query
-        if reranked:
-            self._reranked.update(reranked)
-        if dense:
-            self._raw_scores = {k: v for k, v in dense.items() if isinstance(k, str)}
-            dense = {k: v for k, v in dense.items() if isinstance(k, int)}
         try:
-            if len(prompt) <= 4000:
-                self._query_terms = set(query_terms(query))
-            searchable = bool(self._query_terms)
-            if searchable:
-                transcript = (
-                    dialogue.recall(self.store, prompt, self.policy)
-                    if dialogue
-                    else None
-                )
-                self._dialogue = transcript is not None
-                self._recommend = (
-                    self._dialogue
-                    or (self.policy.architecture == "session" and self.policy.profiles)
-                ) and asks_for_suggestions(prompt)
-                if not self._dialogue:
-                    self._focus = ReadFocus.parse(query, self.store.now())
-                    if self._focus.events and self.policy.architecture == "session":
-                        self._focus = replace(
-                            self._focus,
-                            events=self._focus.events.include_ranges(self.store),
-                        )
-                    if self._focus.state:
-                        query = self._focus.state.question
-                search = query if self._focus.state else prompt
-                if self._focus.choice and self.policy.architecture == "session":
-                    # Search for the named project and value, not the alternatives in the question.
-                    search = " ".join(self._focus.choice)
-                self.snapshot = transcript or recall(
-                    self.store,
-                    search,
-                    at=self._focus.state.as_of if self._focus.state else None,
-                    graph=self.policy.retrieval_graph,
-                    lifecycle=self.policy.lifecycle,
-                    automatic=True,
-                    architecture=self.policy.architecture,
-                    dense=dense,
-                    reranked=reranked,
-                    events=self._focus.events,
-                    config=self.policy.retrieval,
-                    source_sessions=source_sessions,
-                )
-                self.previous = previous_states(
-                    self.store,
-                    query,
-                    (h.memory for h in self.snapshot.hits if h.direct),
-                )
-                if not self.previous and all(h.direct for h in self.snapshot.hits):
-                    self._property = (
-                        PropertyLookup.from_query(query) or self.snapshot.lookup
-                    )
-                if self._focus.detail and (
-                    self.previous
-                    or (
-                        isinstance(self._property, NamedLookup)
-                        and self._property.bridges
-                    )
-                ):
-                    self._focus = ReadFocus()
+            self._plan = plan_read(
+                self.store,
+                self.policy,
+                prompt,
+                user=self.fixed.get("user", ""),
+                source_sessions=source_sessions,
+                dense=dense,
+                reranked=reranked,
+                dialogue=dialogue,
+                planned=self.planned,
+            )
+            if self._plan.words:
                 self._details = requested_details(prompt)
-                if (
-                    self.policy.architecture == "session"
-                    and self.policy.lifecycle
-                    and not self._dialogue
-                    and not self._focus.state
-                ):
-                    self._cold = historical(
-                        self.store,
-                        query,
-                        self._focus.events,
-                        (h.memory for h in self.snapshot.hits if h.direct),
-                    )
-            with self.trace.span("memory.upper") as info:
-                selected = []
-                if self.policy.profiles:
-                    claims = profiles(
-                        self.store, self.fixed.get("user", ""), discover=False
-                    )
-                    narrow = (
-                        self._focus.focused
-                        or self.snapshot.personal_intent
-                        or (self._property and not self._dialogue)
-                    )
-                    personal = asks_for_suggestions(query) or bool(
-                        re.search(
-                            r"偏好|习惯|喜欢|兴趣|爱好|怎么[做选]|首选|选什么|\b(?:prefer\w*|favou?rite|choose|my (?:interests?|hobbies|passions?))\b",
-                            query,
-                        )
-                    )
-                    selected = [
-                        p
-                        for p in claims
-                        if p.active
-                        and (
-                            p.response_style
-                            or (not narrow and p.applies(query, personal=personal))
-                        )
-                    ]
-                    if self.trace:
-                        info.update(
-                            conflicts=sum(bool(p.conflict) for p in claims),
-                            rejected=sum(p.status == "rejected" for p in claims),
-                        )
-                    selected.sort(
-                        key=lambda p: (
-                            p.key not in query,
-                            p.status != "declared",
-                            -p.sources[0].rowid,
-                        )
-                    )
-                    self.profile_ids = [p.id for p in selected[:4]]
-                    if not self._recommend:
-                        self._background_profiles = {
-                            p.id for p in selected[:4] if p.key not in query
-                        }
-                if (
-                    searchable
-                    and not self._focus.focused
-                    and not self.snapshot.personal_intent
-                    and not self.previous
-                    and not (
-                        isinstance(self._property, NamedLookup)
-                        and self._property.bridges
-                    )
-                ):
-                    if self.policy.architecture == "session":
-                        if (
-                            self.policy.graph
-                            and self.policy.retrieval.graph_weight
-                            and not self._dialogue
-                        ):
-                            self._route = self._route_for_query()
-                    else:
-                        self.group = self._group(query)
-                    if (
-                        self.group
-                        and self.policy.graph_mode == "auto"
-                        and self.policy.retrieval.graph_weight
-                        and (identifier := single_identifier(query))
-                    ):
-                        # Summaries are direct evidence. Explicit paths are
-                        # verified independently and can cross record IDs.
-                        self._group_mismatches = {
-                            m.id
-                            for m in self.group.members
-                            if identifier not in IDENTIFIER.findall(record_text(m))
-                        }
-                if (
-                    self.policy.architecture == "session"
-                    and self.policy.graph
-                    and self.policy.retrieval.graph_weight
-                    and not (
-                        self._dialogue
-                        or self._focus.state
-                        or self._focus.events
-                        or self._focus.choice
-                        or self.snapshot.personal_intent
-                        or self.previous
-                        or self._property
-                    )
-                ):
-                    self.paths = self.current_paths()
-                    if self.paths:
-                        self._route = None
-                        if len(self.paths) == 1:
-                            self.select_path(self.paths[0])
-                        info.update(
-                            probe_paths=len(self.paths),
-                            probe_depth=len(self.paths[0].members) - 1,
-                        )
-                if self.trace:
-                    self.planned = [
-                        MemoryReference(
-                            "", self.policy.profile_level, _ids(p.sources), p.id
-                        ).metadata()
-                        for p in selected[:4]
-                    ]
-                    self.planned.extend(
-                        MemoryReference(
-                            "", "L0", _ids((self.previous.get(h.memory.id, h.memory),))
-                        ).metadata()
-                        for h in self.snapshot.hits
-                    )
-                    if self._path:
-                        self.select_path(self._path)
-                    if self._route:
-                        self.planned.append(
-                            MemoryReference(
-                                "",
-                                "L1",
-                                _ids(self._route.members),
-                                self._route.revision,
-                            ).metadata()
-                        )
-                    if self.group:
-                        self.planned.append(
-                            MemoryReference(
-                                "",
-                                self._level,
-                                _ids(self.group.members),
-                                self.group.revision,
-                            ).metadata()
-                        )
-                    info.update(
-                        planned=tuple(p.copy() for p in self.planned),
-                        searchable=searchable,
-                        previous_versions=len(self.previous),
-                        profile_overflow=len(selected[4:]),
-                        topics=self.policy.topics
-                        and self.policy.architecture == "legacy",
-                        domains=self.policy.domains
-                        and self.policy.architecture == "legacy",
-                        profiles=self.policy.profiles,
-                    )
         except sqlite3.OperationalError:
             logger.warning("记忆检索暂不可用，跳过本轮自动召回")
             self.invalidate()
 
     @property
-    def _level(self) -> str:
-        return "L2" if isinstance(self.group, Domain) else "L1"
+    def snapshot(self) -> Recall:
+        return self._plan.snapshot
 
-    def current_paths(self):
-        return probe(
-            self.store, self._route_query, self.snapshot.hits, self.policy.retrieval
-        )
+    @property
+    def previous(self) -> dict[str, Memory]:
+        return self._plan.previous
 
-    def select_path(self, path: Connection):
-        self._path = path
+    @property
+    def group(self) -> Topic | None:
+        return self._plan.group
+
+    @property
+    def paths(self) -> tuple[Connection, ...]:
+        return self._plan.paths
+
+    @property
+    def profile_ids(self) -> list[str]:
+        return self._plan.profile_ids
+
+    def current_paths(self) -> tuple[Connection, ...]:
+        return self._plan.current_paths(self.store)
+
+    def select_path(self, path: Connection) -> None:
+        if path not in self.paths:
+            raise ValueError("只能选择本轮的跨会话线索")
+        if self._plan.path == path:
+            return
+        self._plan.path = path
         if self.trace:
             self.planned.append(
-                MemoryReference("", "L1", _ids(path.members), path.revision).metadata()
+                MemoryReference(
+                    "", "L1", versions(path.members), path.revision
+                ).metadata()
             )
 
-    def _route_for_query(self) -> Connection | None:
-        config = self.policy.retrieval
-        return next(
-            iter(
-                routes(
-                    self.store,
-                    self._route_query,
-                    limit=min(config.max_sources, config.graph_max_sources),
-                )
-            ),
-            None,
-        )
-
-    def _group(self, query: str) -> Topic | None:
-        # An explicit domain can match even if its name is absent from L0 text.
-        if self.policy.domains:
-            # Apply the same unambiguous taxonomy used at admission before
-            # falling back to a broader substring such as "software".
-            label = suggested_domain("", query)
-            if (
-                label
-                and label not in query
-                and (matches := domains(self.store, label, limit=1))
-            ):
-                return matches[0]
-            if matches := domains(self.store, query=query, limit=1):
-                return matches[0]
-        if not self.policy.topics:
-            return None
-        labels = {
-            label
-            for hit in self.snapshot.hits
-            if hit.direct
-            for label in hit.memory.aliases
-            if len(label) >= 2 and label in query
-        }
-        if labels:
-            name = min(labels, key=lambda label: (-len(label), label))
-            if matches := topics(self.store, name, limit=1):
-                return matches[0]
-        return None
-
     def invalidate(self) -> None:
-        self.snapshot = Recall(())
-        self._dialogue = False
-        self._recommend = False
-        self.previous.clear()
-        self._focus = ReadFocus()
-        self.group = None
-        self._route = None
-        self._path = None
-        self._cold = ()
-        self.paths = ()
-        self._route_query = ""
-        self._group_mismatches.clear()
-        self._property = None
+        """Discard the current question, preserving earlier tool citations and notes."""
+        self._plan = ReadPlan(self.policy)
         self._details = frozenset()
         self._searched = False
         self._search_mismatch = False
-        self.profile_ids = []
-        self._background_profiles.clear()
-        self._query_terms.clear()
-        self._raw_scores.clear()
-        self._reranked.clear()
         self.planned.clear()
 
     def references(self) -> list[str]:
@@ -511,11 +242,11 @@ class MemoryEngine:
                 self.profile_ids
                 or self.snapshot.hits
                 or self.group
-                or self._route
-                or self._cold
-                or self._recommend
+                or self._plan.route
+                or self._plan.cold
+                or self._plan.recommend
                 or (
-                    self._query_terms
+                    self._plan.words
                     and self.policy.architecture == "session"
                     and self.policy.retrieval.raw_recall
                 )
@@ -534,7 +265,7 @@ class MemoryEngine:
                         key="search_mismatch",
                     )
                 )
-            if self._recommend and any(ref.sources for ref in result):
+            if self._plan.recommend and any(ref.sources for ref in result):
                 result.append(
                     MemoryReference(
                         "推荐时优先依据用户本人的偏好、限制和经历，勿把助手以前的建议当作用户偏好。"
@@ -549,7 +280,7 @@ class MemoryEngine:
                 result.append(warning)
             if self.trace:
                 if self.policy.architecture == "session" and "raw" not in info:
-                    reason = "protected_context" if self._query_terms else "no_terms"
+                    reason = "protected_context" if self._plan.words else "no_terms"
                     if not self.policy.retrieval.raw_recall:
                         reason = "disabled"
                     info["raw"] = {
@@ -571,14 +302,14 @@ class MemoryEngine:
         excluded: dict[str, str] = {}
         candidates = [h.memory for h in self.snapshot.hits]
         candidates.extend(self.snapshot.bridges)
-        candidates.extend(self._cold)
-        if self._path:
-            candidates.extend(self._path.members)
-        if self._route:
-            candidates.extend(self._route.members)
+        candidates.extend(self._plan.cold)
+        if self._plan.path:
+            candidates.extend(self._plan.path.members)
+        if self._plan.route:
+            candidates.extend(self._plan.route.members)
         if self.group:
             candidates.extend(
-                m for m in self.group.members if m.id not in self._group_mismatches
+                m for m in self.group.members if m.id not in self._plan.group_mismatches
             )
         disputed = disputed_versions(self.store, candidates)
         if disputed:
@@ -603,7 +334,7 @@ class MemoryEngine:
                     {
                         "level": level,
                         "reason": reason,
-                        "sources": _ids(items),
+                        "sources": versions(items),
                         "key": key,
                     }
                 )
@@ -625,7 +356,7 @@ class MemoryEngine:
                 MemoryReference(
                     text,
                     level,
-                    _ids(items),
+                    versions(items),
                     key,
                     compact=compact,
                     background=background,
@@ -646,12 +377,12 @@ class MemoryEngine:
                     self.policy.profile_level,
                     p.sources,
                     key,
-                    background=key in self._background_profiles,
+                    background=key in self._plan.background_profiles,
                 )
 
         if self.paths:
             # Never let an unselected terminal leak back in as a standalone lexical match.
-            selected = self._path
+            selected = self._plan.path
             if (
                 selected
                 and self.current_paths() == self.paths
@@ -678,7 +409,7 @@ class MemoryEngine:
             return result
 
         quotes = set()
-        if self._focus.choice and self.policy.architecture == "session":
+        if self._plan.focus.choice and self.policy.architecture == "session":
             quotes = {
                 (s.memory_id, s.version, s.quote)
                 for s in approved_spans(self.store, candidates)
@@ -689,11 +420,11 @@ class MemoryEngine:
                 drop(level, "duplicate", (m,))
             elif m.id in excluded:
                 drop(level, excluded[m.id], (m,))
-            elif level in ("L1", "L2") and m.id in self._group_mismatches:
+            elif level in ("L1", "L2") and m.id in self._plan.group_mismatches:
                 drop(level, "identifier_mismatch", (m,))
             elif (m.id, m.version) in disputed:
                 drop(level, "pending_conflict", (m,))
-            elif reason := self._focus.exclusion(
+            elif reason := self._plan.focus.exclusion(
                 m,
                 linked=adjacent_field or m.rowid in self.snapshot.relation_rows,
                 verbatim=(m.id, m.version, m.content) in quotes,
@@ -703,7 +434,7 @@ class MemoryEngine:
                 drop(level, "declaration", (m,))
             elif m.signal and (m.workspace, normalize(inference_signal(m))) in blocked:
                 drop(level, "conflict_or_rejected", (m,))
-            elif self._property and (reason := self._property.exclusion(m)):
+            elif self._plan.lookup and (reason := self._plan.lookup.exclusion(m)):
                 drop(level, reason, (m,))
             else:
                 return True
@@ -714,17 +445,20 @@ class MemoryEngine:
         if (
             self.policy.architecture == "session"
             and adaptive
-            and self._focus.detail
+            and self._plan.focus.detail
             and not (
-                self._focus.choice or self._focus.asset or self._property or disputed
+                self._plan.focus.choice
+                or self._plan.focus.asset
+                or self._plan.lookup
+                or disputed
             )
             and len(covered) + 3 <= limit
             and (
                 chain := field_chain(
                     self.store,
                     self.snapshot.hits,
-                    self._route_query,
-                    self._focus.detail,
+                    self._plan.query,
+                    self._plan.focus.detail,
                     config,
                 )
             )
@@ -744,7 +478,7 @@ class MemoryEngine:
         # Use only the original speaker's time for the exact version. Approval
         # may have taken place on a different day. No transcript is injected.
         statements = {}
-        if not self._focus.state and not self.previous:
+        if not self._plan.focus.state and not self.previous:
             statements = statement_times(self.store, candidates)
         hits = []
         for hit in self.snapshot.hits:
@@ -759,7 +493,7 @@ class MemoryEngine:
             else:
                 drop("L0", "invalidated", (hit.memory,))
 
-        for m in self._cold:
+        for m in self._plan.cold:
             if len(covered) >= limit or not eligible(m, "L0"):
                 continue
             if (
@@ -774,10 +508,10 @@ class MemoryEngine:
                     "L0",
                     (m,),
                 )
-        if isinstance(self._property, NamedLookup) and self._property.bridges:
+        if isinstance(self._plan.lookup, NamedLookup) and self._plan.lookup.bridges:
             # A value about an intermediate entity is not evidence on its own.
             # Revalidate every link above, then budget their text as one unit.
-            chain = (*self._property.bridges, self._property.target)
+            chain = (*self._plan.lookup.bridges, self._plan.lookup.target)
             evidence = hits[: len(chain)]
             if self.trace:
                 info.update(graph_selected=0, graph_max_sources=graph_limit)
@@ -805,10 +539,10 @@ class MemoryEngine:
             except ValueError:
                 pass
         quotes = (
-            self._focus.detail.supplement(
+            self._plan.focus.detail.supplement(
                 self.store, [h.memory for h in hits if h.direct]
             )
-            if self._focus.detail
+            if self._plan.focus.detail
             else {}
         )
         if quotes:
@@ -817,11 +551,11 @@ class MemoryEngine:
             info["approved_quotes"] = len(quotes)
         contextual = (
             self.policy.architecture == "session"
-            and not self._dialogue
-            and not self._focus.focused
-            and not self._focus.asset
+            and not self._plan.dialogue
+            and not self._plan.focus.focused
+            and not self._plan.focus.asset
             and not self.previous
-            and not self._property
+            and not self._plan.lookup
             and not self.snapshot.personal_intent
             and not config.diversity_enabled
             and all(h.direct for h in hits)
@@ -832,10 +566,10 @@ class MemoryEngine:
         joint = None
         compare = False
         need = None
-        if contextual and self.policy.profiles and self._recommend:
+        if contextual and self.policy.profiles and self._plan.recommend:
             need = suggestion(
                 self.store,
-                self._route_query,
+                self._plan.query,
                 user,
                 (p.signal for p in current),
                 candidates,
@@ -851,46 +585,46 @@ class MemoryEngine:
                 self.policy.graph
                 and config.graph_weight
                 and config.graph_max_sources
-                and not self._route
+                and not self._plan.route
             )
             hits, deferred, supplement = plan_context(
                 self.store,
                 hits,
-                self._route_query,
-                self._query_terms,
+                self._plan.query,
+                self._plan.words,
                 limit - len(covered),
                 config.candidate_limit if compare else 0,
                 info,
             )
             if config.raw_recall and not (
                 disputed
-                or self._route
-                or self._path
-                or self._cold
+                or self._plan.route
+                or self._plan.path
+                or self._plan.cold
                 or supplement
-                or IDENTIFIER.search(self._route_query)
+                or IDENTIFIER.search(self._plan.query)
             ):
-                scored = any(isinstance(k, str) for k in self._reranked)
+                scored = any(isinstance(k, str) for k in self._plan.reranked)
                 questions = raw.shortlist(
                     self.store,
-                    self._route_query,
+                    self._plan.query,
                     self.session_id,
                     config,
-                    self._raw_scores,
-                    self._query_terms,
+                    self._plan.raw_scores,
+                    self._plan.words,
                     joint=scored,
                     audit=info.setdefault("raw", {}) if self.trace else None,
                 )
                 if scored:
                     joint = rerank.merge(
-                        hits, questions, self._reranked, self._route_query
+                        hits, questions, self._plan.reranked, self._plan.query
                     )
                 else:
                     raw_refs = [q.reference() for q in questions]
                 if displaced := raw.displace(
                     () if covered else hits,
-                    self._route_query,
-                    self._query_terms,
+                    self._plan.query,
+                    self._plan.words,
                     limit,
                     len(raw_refs),
                 ):
@@ -900,7 +634,7 @@ class MemoryEngine:
                         elif hit.memory.id in displaced:
                             drop("L0", "raw_context", (hit.memory,))
                     hits = [h for h in hits[:limit] if h.memory.id not in displaced]
-        uncovered = self._query_terms.copy()
+        uncovered = self._plan.words.copy()
 
         def add_hit(hit: Hit) -> None:
             nonlocal graph_selected
@@ -914,7 +648,7 @@ class MemoryEngine:
             if not hit.direct:
                 # Paths alternate memory IDs and relations. A bridge may have
                 # been corrected or forgotten since the snapshot was taken.
-                if (adaptive or self._dialogue) and not verified.issuperset(
+                if (adaptive or self._plan.dialogue) and not verified.issuperset(
                     hit.path[:-1:2]
                 ):
                     excluded[item.id] = "invalid_path"
@@ -925,9 +659,9 @@ class MemoryEngine:
                     return
                 graph_selected += 1
             prior = self.previous.get(item.id)
-            if self._focus.state:
+            if self._plan.focus.state:
                 add(
-                    f"[{item.id} v{item.version} {date.fromtimestamp(self._focus.state.as_of)} 有效] {item.content}",
+                    f"[{item.id} v{item.version} {date.fromtimestamp(self._plan.focus.state.as_of)} 有效] {item.content}",
                     "L0",
                     (item,),
                 )
@@ -1005,7 +739,7 @@ class MemoryEngine:
                 and before < len(covered) < limit
             ):
                 linked = note_references(
-                    self.store, hit.memory, self._route_query, config, deadline
+                    self.store, hit.memory, self._plan.query, config, deadline
                 )
                 disputed.update(disputed_versions(self.store, (p[-1] for p in linked)))
                 for path in linked:
@@ -1018,12 +752,12 @@ class MemoryEngine:
                             "L0",
                             (note,),
                             "note_reference",
-                            requires_all=_ids(path[:-1]),
+                            requires_all=versions(path[:-1]),
                         )
                         graph_selected += 1
-        if self._route:
-            group_route = self._route
-            if self._route_for_query() != group_route:
+        if self._plan.route:
+            group_route = self._plan.route
+            if self._plan.current_route(self.store) != group_route:
                 drop("L1", "invalidated", group_route.members)
             else:
                 extra = tuple(m for m in group_route.members if eligible(m, "L1"))[
@@ -1039,7 +773,7 @@ class MemoryEngine:
                     graph_selected += len(extra)
         if self.group:
             group = self.group
-            level = self._level
+            level = group.level
             lookup = domains if isinstance(group, Domain) else topics
             if len(covered) >= limit:
                 drop(level, "max_sources", group.members)
@@ -1078,20 +812,20 @@ class MemoryEngine:
             add_hit(hit)
         if (
             self.policy.architecture == "session"
-            and not self._dialogue
-            and not self._property
+            and not self._plan.dialogue
+            and not self._plan.lookup
             and not self.previous
-            and self._focus.detail
+            and self._plan.focus.detail
             and not quotes
             and len(covered) < limit
         ):
             anchors = [
                 m
-                for m in (*self._cold, *(h.memory for h in hits if h.direct))
+                for m in (*self._plan.cold, *(h.memory for h in hits if h.direct))
                 if m.id in covered
             ]
             supplement = adjacent(
-                self.store, anchors, self._focus.detail, self._query_terms
+                self.store, anchors, self._plan.focus.detail, self._plan.words
             )
         if supplement and supplement.anchor.id in covered and len(covered) < limit:
             anchor, item = supplement.anchor, supplement.item
@@ -1116,14 +850,17 @@ class MemoryEngine:
                 and all(eligible(m, "L0") for m in missing)
             ):
                 if self.trace:
-                    info["prediction"] = {"basis": need.basis, "sources": _ids(pair)}
+                    info["prediction"] = {
+                        "basis": need.basis,
+                        "sources": versions(pair),
+                    }
                 add(
                     need.render(missing),
                     "L0",
                     missing,
                     "behavior_pair",
                     background=True,
-                    requires_all=_ids(m for m in pair if m.id in covered),
+                    requires_all=versions(m for m in pair if m.id in covered),
                 )
         if self.trace:
             info.update(graph_selected=graph_selected, graph_max_sources=graph_limit)
@@ -1137,7 +874,3 @@ class MemoryEngine:
                         ref.metadata() | {"reason": reason}
                     )
         return result
-
-
-def _ids(items: Iterable[Memory]) -> tuple[tuple[str, int], ...]:
-    return tuple((m.id, m.version) for m in items)
