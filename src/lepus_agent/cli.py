@@ -4,10 +4,10 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+from lepus_agent.application.agent import run_agent
 from lepus_agent.application.schedule_history import ScheduleRun
 from lepus_agent.application.scheduling import run_due_schedules
 from lepus_agent.config import Settings
-from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvent
 from lepus_agent.provider.openai import openai_provider
 from lepus_agent.skills import assessments

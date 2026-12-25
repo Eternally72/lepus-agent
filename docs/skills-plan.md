@@ -114,7 +114,7 @@ flowchart TD
 | --- | --- |
 | [skills/](../src/lepus_agent/skills/) | `loader.py` 解析文档，`store.py` 管注册和快照，`retrieval.py` 负责检索，`engine.py` 维护本轮选择，`policy.py` 处理技能策略。技能库管理、审核、验证与发布保留各自的入口 |
 | [learning/](../src/lepus_agent/learning/) | 在主轮次结束后分流用户陈述，核验原话、来源和待审标识。记忆与技能分别决定权限和落库方式 |
-| [core/agent.py](../src/lepus_agent/core/agent.py) | 在工作区和会话确定后准备 Memory 与 Skills，把本轮快照、事件和可用工具交给运行循环 |
+| [application/agent.py](../src/lepus_agent/application/agent.py) | 在工作区和会话确定后，由 [skill_binding.py](../src/lepus_agent/application/skill_binding.py) 决定本轮技能和有效工具权限，再将快照、事件和可用工具交给运行循环 |
 | [core/context.py](../src/lepus_agent/core/context.py) 与 [core/prompt.py](../src/lepus_agent/core/prompt.py) | 为已激活的必要步骤保留预算，候选简介按剩余预算分配。技能指令、用户请求、记忆资料分区组装 |
 | [core/loop.py](../src/lepus_agent/core/loop.py) | 保留模型与工具调度及步数限制。技能发现、排序、文件解析和学习逻辑放在循环外 |
 | [tools/](../src/lepus_agent/tools/) | `build_tools()` 提供本轮常规工具。技能工具集中在 `tools/skills.py`，根据候选、预算和剩余步数临时加入首步工具表，统一经过现有审批与执行器 |
@@ -227,7 +227,7 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 - [x] **S02 注册与隔离**　已在 `feat/skills@2195949` 实现[本地发现](../src/lepus_agent/skills/discovery.py)、[注册与启停](../src/lepus_agent/skills/store.py)、[版本与规则身份](../src/lepus_agent/skills/versions.py)及[索引迁移](../src/lepus_agent/skills/schema.py)。
   - [15 个专项测试](../tests/test_skill_registry.py)覆盖 v6 升 v7 后读取旧会话和记忆、四种来源、权限与范围、版本变更、同名冲突、链接与越界、索引重建、事务回滚和并发扫描。全量 168 个测试通过。已核对源码包和 wheel，使用解包后的 wheel 验证了跨会话读取与模拟随附资源的登记。
   - 在临时库中登记同一批 Hermes 文本技能。全部 44 份登记成功，重复扫描零写入。仅在 A 中启用后，B 看不到 A 的私有技能，重建 B 的索引仍保留 A 的结果。未执行技能指令或脚本。
-- [x] **S03 显式执行**　已在 `feat/skills@8d7ef4e` 从 [run_agent()](../src/lepus_agent/core/agent.py) 接入[点名与本轮快照](../src/lepus_agent/skills/engine.py)、[工具可用性检查](../src/lepus_agent/skills/policy.py)与[必要上下文预算](../src/lepus_agent/core/context.py)。
+- [x] **S03 显式执行**　已在 `feat/skills@8d7ef4e` 从 [run_agent()](../src/lepus_agent/application/agent.py) 接入[点名与本轮快照](../src/lepus_agent/skills/engine.py)、[工具可用性检查](../src/lepus_agent/skills/policy.py)与[必要上下文预算](../src/lepus_agent/core/context.py)。
   - [15 个执行测试](../tests/test_skill_execution.py)和 [CLI 配置测试](../tests/test_cli.py)已通过。全量 184 个测试通过。另用解包后的 wheel、OpenAI SDK 和本地模拟 HTTP 验证点名读取、普通续聊及缺失命令三个场景，分别发出 2、1、2 次请求。工具真实读取临时文件，模型回答由测试提供。
 - [x] **S04 本地检索**　已在 `feat/skills@0ccc440` 实现[FTS5 检索和分类加分](../src/lepus_agent/skills/retrieval.py)、双语别名、无匹配退出和[按需选择](../src/lepus_agent/tools/skills.py)。
   - [20 个检索与执行测试](../tests/test_skill_retrieval.py)覆盖跨类召回、别名、简单问答、候选冲突、版本变化、审批、预算和 v7 升 v8。全量 204 个测试通过。另用 wheel、OpenAI SDK 与模拟 HTTP 验证歧义选择、普通问答、中文别名直达，三轮分别请求 3、1、1 次。歧义场景实际读取临时 README 并返回第 4 行。
@@ -375,7 +375,7 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 - [x] **S31 观察。** 已在 `feat/skills@ad1372e` 实现[轮次关联、证据去重与纠正分析](../src/lepus_agent/skills/observations.py)、[工具失败类型](../src/lepus_agent/tools/executor.py)和[终端查询与评价](skill-learning.md#技能观察)。
   - [16 个专项测试](../tests/test_skill_observations.py)覆盖 v14 升 v15、范围与版本、重试、反馈撤回、预算、遗忘、取消、异常隔离和事件重放。全量 368 个测试通过，解包后的 wheel 重跑 [35 个终端测试](../tests/test_skill_terminals.py)。临时库实测中，四轮虚构清单对话使用模拟主回答，重复纠正只发出一次真实分析请求，核对到原文且未生成草稿。用 `start_cli.sh` 重开后可查到同一任务的纠正和验证报告。
-- [x] **S32 分类。** 已在 `feat/skills@03b29ce` 实现[本地分类与候选记录](../src/lepus_agent/skills/classification.py)、[记忆策略衔接](../src/lepus_agent/core/agent.py)和[终端分类查询](skill-learning.md#经验分类)。
+- [x] **S32 分类。** 已在 `feat/skills@03b29ce` 实现[本地分类与候选记录](../src/lepus_agent/skills/classification.py)、[记忆策略衔接](../src/lepus_agent/application/agent.py)和[终端分类查询](skill-learning.md#经验分类)。
   - [13 个专项测试](../tests/test_skill_classification.py)覆盖 v15 升 v16、分类边界、技能版本、项目隔离、反馈去重、记忆权限、分析中遗忘和分类写入失败。全量 382 个测试通过，解包后的 wheel 重跑 [36 个终端测试](../tests/test_skill_terminals.py)。临时库中以七轮虚构对话实测，模拟主回答，调用一次兼容模型定位纠正。用 `start_cli.sh` 重开后查到四类记录，技能草稿和正式库均为空。
 - [x] **S33 准入。** 已在 `feat/skills@179d932` 实现[证据归并与人工标记](../src/lepus_agent/skills/admission.py)、[复用检查与提案](../src/lepus_agent/skills/proposals.py)及[终端查询](skill-learning.md#经验准入)。用户显式教学仍走 V2.2。
   - [17 个专项测试](../tests/test_skill_admission.py)覆盖 v16 升 v17、独立任务与验证顺序、纠正、人工标记、规则定位、歧义、遗忘和范围隔离。全量 401 个测试通过，解包后的 wheel 重跑 [38 个终端测试](../tests/test_skill_terminals.py)。在临时库用模拟模型完成 10 轮对话，用 `start_cli.sh` 验证 3 个任务共 6 次纠正只产生 3 份依据，定位到第 2 步。另验证高价值标记撤销后提案退出默认列表，草稿和补丁均为空。
@@ -491,7 +491,7 @@ src/lepus_agent/skills/bundled/          随发行包提供的只读文本技能
 
 #### S61 共用学习约定
 
-- `core/agent.py` 在主轮次提交或失败后交给 [after_turn](../src/lepus_agent/learning/pipeline.py)。开启技能观察时，[Observation](../src/lepus_agent/learning/observation.py) 先提取用户纠正、重试或验证信号，并对用户原话分流。记录失败不会把已识别流程送入自动记忆提取。关闭技能观察时继续按原记忆策略运行。失败或取消的任务只保留允许的本地运行信号。
+- `application/agent.py` 在主轮次提交或失败后交给 [after_turn](../src/lepus_agent/learning/pipeline.py)。开启技能观察时，[Observation](../src/lepus_agent/learning/observation.py) 先提取用户纠正、重试或验证信号，并对用户原话分流。记录失败不会把已识别流程送入自动记忆提取。关闭技能观察时继续按原记忆策略运行。失败或取消的任务只保留允许的本地运行信号。
 - 自动分析用 [UserSource](../src/lepus_agent/learning/sources.py) 绑定项目、会话、轮次和用户原话。疑似凭据、已遗忘、来源不符或模型请求期间变化的材料不能成为新的模型证据。[受限分析请求](../src/lepus_agent/learning/analysis.py) 不带历史、助手回答、工具或检索结果。保留记忆提取与纠正定位各自的预算、超时、格式和次数限制，未分类的纠正可能分别满足两类请求条件。用户主动指定轮次的 S21 材料选择仍可包含最终回答。
 - [待审列表](../src/lepus_agent/learning/inbox.py) 只读，按同一工作区、会话和轮次定位来源。两类决定共用 [review_one](../src/lepus_agent/learning/review.py) 在写事务内重读有效对象，只匹配唯一标识，重复、过期或不明确的决定不能落库。记忆保留 L0 写入、时效、纠正与遗忘逻辑。技能保留证据准入、审核码、评估、发布、撤回与文件清理逻辑。
 - SQLite v25 为新记忆候选增加审核摘要。审批前复核用户原话和所有候选字段，已变化的候选只能拒绝。处理后随候选正文清除摘要。历史候选没有当时的校验摘要，继续按旧规则审核。升级不会重新学习历史对话、增加授权或启用任何技能。

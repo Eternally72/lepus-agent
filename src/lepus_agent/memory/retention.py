@@ -5,7 +5,7 @@ import re
 from lepus_agent.shared.lexical import match_query, normalize, query_terms, terms
 from lepus_agent.storage.transaction import write_transaction
 
-from .store import COLUMNS, TABLES
+from .store import COLUMNS, TABLES, AtomicStore, Memory
 
 IDLE = 180 * 86400
 _HISTORY = re.compile(
@@ -136,6 +136,20 @@ def historical(store, query, window, active=()):
         (store.workspace, now, *args),
     )
     return tuple(store.memory(row) for row in rows)
+
+
+def still_shelved(store: AtomicStore, item: Memory) -> bool:
+    """Human archives and subsequently changed versions are never eligible here."""
+    row = store.db.execute(
+        "SELECT 1 FROM memory_cards WHERE version_id=? AND shelved_at IS NOT NULL",
+        (item.rowid,),
+    ).fetchone()
+    if not row:
+        return False
+    try:
+        return store.get(item.id, history=True) == item
+    except ValueError:
+        return False
 
 
 def cited(db, workspace, versions, now):

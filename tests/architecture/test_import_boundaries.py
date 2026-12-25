@@ -35,6 +35,58 @@ def dependencies(source: str, target: str) -> set[tuple[str, str]]:
 
 
 class ImportBoundaries(unittest.TestCase):
+    def check_in_fresh_process(self, script: str) -> None:
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_model_protocol_and_context_work_without_optional_tools_or_storage(self):
+        # A provider adapter can describe a call without a workspace or a sandbox.
+        script = """
+import sys
+from lepus_agent.provider.base import AssistantMessage
+from lepus_agent.core.context import ContextBudget
+from lepus_agent.tools import ToolCall
+message = AssistantMessage(None, (ToolCall("id", "echo", "{}"),))
+if ContextBudget().message_cost(message) <= 0:
+    raise AssertionError("tool calls must contribute to the context budget")
+blocked = ("lepus_agent.storage", "lepus_agent.tools.sandbox",
+           "lepus_agent.tools.git", "lepus_agent.tools.web",
+           "lepus_agent.tools.browser", "lepus_agent.application")
+unexpected = [name for name in sys.modules if name.startswith(blocked)]
+if unexpected:
+    raise AssertionError(unexpected)
+"""
+        self.check_in_fresh_process(script)
+
+    def test_standalone_loop_needs_no_profile_or_skill_registry(self):
+        script = """
+import asyncio, sys
+from lepus_agent.core.loop import run_turn
+from lepus_agent.provider.base import AssistantMessage
+from lepus_agent.tools import ECHO
+
+class Offline:
+    async def complete(self, messages, *, tools):
+        if [t.name for t in tools] != ["echo"]:
+            raise AssertionError("the caller's tools must remain usable")
+        return AssistantMessage("ok")
+
+result = asyncio.run(run_turn("hello", Offline(), tools=(ECHO,)))
+if result.answer != "ok":
+    raise AssertionError(result)
+blocked = ("application", "storage", "skills", "sessions", "memory", "learning")
+for domain in blocked:
+    if "lepus_agent." + domain in sys.modules:
+        raise AssertionError(domain)
+"""
+        self.check_in_fresh_process(script)
+
     def test_runtime_does_not_depend_on_terminals_or_concrete_model_sdk(self):
         terminals = {"commands", "lepus_cli", "lepus_tui", "terminal", "cli"}
         for path in PACKAGE.rglob("*.py"):
@@ -45,11 +97,66 @@ class ImportBoundaries(unittest.TestCase):
                 if source not in terminals and name.startswith("lepus_agent."):
                     self.assertNotIn(name.split(".")[1], terminals, (path, name))
 
+    def test_core_does_not_assemble_application_services(self):
+        # Old imports of the two Python entry points remain valid.
+        from lepus_agent import api
+        from lepus_agent.core import agent
+
+        self.assertIs(agent.run_agent, api.run_agent)
+        self.assertIs(agent.resume_task, api.resume_task)
+        for path in (PACKAGE / "core").rglob("*.py"):
+            for name in imports(path):
+                if path.name == "agent.py" and name in {
+                    "lepus_agent.application.agent.run_agent",
+                    "lepus_agent.application.agent.resume_task",
+                }:
+                    continue
+                self.assertFalse(
+                    name.startswith(
+                        (
+                            "lepus_agent.application.",
+                            "lepus_agent.memory.",
+                            "lepus_agent.learning.",
+                            "lepus_agent.skills.store.",
+                        )
+                    ),
+                    (path, name),
+                )
+        for path in PACKAGE.rglob("*.py"):
+            for name in imports(path):
+                self.assertFalse(name.startswith("lepus_agent.core.agent."), path)
+
     def test_skills_to_memory(self):
         self.assertFalse(dependencies("skills", "memory"))
 
     def test_memory_to_skills(self):
         self.assertFalse(dependencies("memory", "skills"))
+
+    def test_memory_reading_uses_one_way_dependencies(self):
+        # SQL belongs to the stores and individual queries, not the turn facade.
+        for module, forbidden in (
+            ("engine", {"retrieval.recall", "profiles.profiles", "raw.shortlist"}),
+            ("assembly", {"engine", "retrieval.recall"}),
+            ("admission", {"engine", "assembly"}),
+            ("read_plan", {"engine", "assembly", "admission"}),
+            ("retrieval", {"engine", "assembly", "admission", "read_plan"}),
+        ):
+            path = PACKAGE / "memory" / f"{module}.py"
+            if module != "retrieval":
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and isinstance(
+                        node.func, ast.Attribute
+                    ):
+                        self.assertNotIn(
+                            node.func.attr,
+                            {"execute", "executemany", "executescript"},
+                            path,
+                        )
+            for name in imports(path):
+                target = name.removeprefix("lepus_agent.memory.")
+                self.assertNotIn(target.split(".")[0], forbidden, (path, name))
+                self.assertNotIn(target, forbidden, (path, name))
 
     def test_core_stores_and_checks_do_not_load_the_other_domain(self):
         for module, forbidden in (
@@ -63,13 +170,7 @@ for name in sys.modules:
     if name.startswith(('lepus_agent.{forbidden}', 'lepus_agent.application')):
         raise AssertionError(name)
 """
-            result = subprocess.run(
-                [sys.executable, "-c", script],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.check_in_fresh_process(script)
 
     def test_sessions_are_independent(self):
         for target in ("memory", "skills", "application"):
@@ -97,11 +198,22 @@ for name in sys.modules:
 
     def test_local_commands_do_not_open_conversations(self):
         paths = [PACKAGE / "terminal.py"]
-        for package in ("skills", "lepus_cli", "lepus_tui"):
+        for package in ("commands", "skills", "lepus_cli", "lepus_tui"):
             paths.extend((PACKAGE / package).rglob("*.py"))
         for path in paths:
             self.assertNotIn(
                 "lepus_agent.application.runtime.open_session", imports(path), path
+            )
+
+    def test_terminals_do_not_query_memory_tables(self):
+        paths = [PACKAGE / "terminal.py", PACKAGE / "cli.py"]
+        for package in ("commands", "lepus_cli", "lepus_tui"):
+            paths.extend((PACKAGE / package).rglob("*.py"))
+        for path in paths:
+            self.assertNotRegex(
+                path.read_text(encoding="utf-8"),
+                r"(?i)\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:memories|memory_\w+|profile_reviews)\b",
+                path,
             )
 
     def test_legacy_session_imports_are_only_for_external_callers(self):

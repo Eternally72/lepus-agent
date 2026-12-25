@@ -6,14 +6,22 @@
 
 ## 启动 Lepus
 
-项目使用 uv 和 Python 3.14.6。在项目根目录运行 `uv sync --locked` 安装依赖，然后选择一个入口。
+可按[安装指南](install.md)从 GitHub 或本地 wheel 安装，之后在目标工作区运行 `lepus` 或 `lepus-tui`。从源码启动时，在仓库根目录运行 `uv sync --locked` 安装依赖，然后选择一个入口。
 
 | 界面 | 启动脚本 | 通过 uv 启动 |
 | --- | --- | --- |
 | CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
 | TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
 
-两个界面均可在未配置模型时浏览本地会话、[预览技能包](skills.md#预览技能包)、[导入文本技能](skills.md#导入文本技能)、[管理技能版本](skills.md#管理技能版本)和[创建技能草稿](skills.md#创建技能草稿)。发送问题前，参照 [`.env.example`](../.env.example) 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
+### 配置模型
+
+首次交互启动时，向导会询问服务地址、模型 ID 和 API Key。服务需兼容 Chat Completions，工具调用还需模型支持。粘贴完整的 `/chat/completions` 地址时向导会去掉结尾的接口路径。请优先使用可信的 HTTPS 服务。保存不会试发请求。单次提问会在配置完成后继续发送原问题。
+
+- CLI 按 Ctrl+C、TUI 按 Esc 可跳过。随时输入 `/setup` 重新打开，或在系统终端运行 `lepus setup`。修改同一服务的模型时，密钥留空即可保留。切换服务地址需要填写对应密钥。
+- 安装版默认使用 `~/.lepus/.env`，源码版使用项目根目录的 `.env`。配置为本地明文，向导隐藏密钥输入，POSIX 下保存的文件权限为 `0600`。个人资料不会随 wheel 分发。
+- 进程环境变量优先，向导不会把受环境变量控制的字段写入文件。自动化运行时可提前设置 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`。通过环境变量改用其他服务地址时，需同时指定 `LEPUS_API_KEY`，以免将本地密钥发给其他服务。管道输入不会被当成密钥。其余选项见 [`.env.example`](../.env.example)。
+
+两个界面均可在未配置模型时浏览本地会话、[预览技能包](skills.md#预览技能包)、[导入文本技能](skills.md#导入文本技能)、[管理技能版本](skills.md#管理技能版本)和[创建技能草稿](skills.md#创建技能草稿)。
 
 CLI 和 TUI 默认续接本工作区上次选中的会话。用 `--new` 新建，`--session 名称` 指定会话。一次性脚本需要独立上下文时，请显式传入 `--new`。新会话仍能读取获准的项目记忆。
 
@@ -31,7 +39,8 @@ CLI 和 TUI 默认续接本工作区上次选中的会话。用 `--new` 新建�
 
 例如，键入 `/task `，再输入 `res`，可以用 `Tab` 在 `resume` 与 `resolve` 之间切换。选中 `resume` 后按空格，终端会从当前项目最近 40 条任务中提示可恢复的编号。按 `Tab` 填入编号，核对后再按回车。恢复任务可能调用模型。
 
-- `/help` 显示本界面的命令。`/help task`、`/help skills` 等列出子命令。单次 CLI 和管道输入保留纯文本模式。
+- `/help` 显示本界面的命令。`/help task`、`/help skills` 等列出子命令。标准输出重定向到管道或文件时保留纯文本。
+- `/search 关键词` 搜索并列出链接。`/open ` 后可按 Tab 选择 Windows 应用。两个命令都可以在没有模型密钥时使用，详见[搜索与桌面启动](#搜索与桌面启动)。
 - `/sessions` 查看会话，`/sessions 名称` 切换到已有会话。CLI 在空格后提示命名会话，TUI 可直接从会话面板中选择。
 - `/memory` 在 CLI 列出记忆管理入口，在 TUI 打开记忆面板。`/memory changes` 查看最近一批自动保存，`/memory undo` 撤销整批。`/review` 查看仍需核对的变更。
 - 上一轮把两次选择误当成本轮需求时，输入 `/memory dismiss` 停用这组证据的推断。要恢复，在原会话输入 `/memory restore`。两条命令保留原始记忆，见[纠正需求推断](session-memory.md#纠正需求推断)。
@@ -230,7 +239,8 @@ CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工�
 | --- | --- | --- |
 | `workspace` | `list_files`、`search_files`、`search_text`、`current_time` | 允许。列出目录、按文件名通配符或正文查找、获取带时区的时间 |
 | `git` | `git_status`、`git_diff` | 仅在普通仓库根目录自动提供。允许查看状态和单个文件的差异，`staged=true` 查看暂存区 |
-| `web` | `web_fetch`、已配置的 `web_search` | 每次询问。读取指定网页，或向配置的服务提交搜索词。无交互时拒绝 |
+| `web` | `web_fetch`、`web_search` | 默认逐次询问。读取指定网页，或搜索公开资料并列出原始链接 |
+| `desktop` | `open_app`、`open_url` | Windows 或启用互操作的 WSL 自动提供。逐次确认后启动指定应用或用默认浏览器打开 HTTPS 地址 |
 | `sandbox` | `sandbox_run` | 检测到 Linux 沙箱组件时自动提供。每次单独审批，在断网副本运行命令。禁止 `read_file` 会同时禁止该工具 |
 | `browser` | `browser_open`、`browser_back` | 检测到隔离组件时自动提供。每个地址单独审批，返回上一页只读本轮缓存。禁止 `web_fetch` 会同时禁止浏览器 |
 | `plugins` | `plugin_call` | 有隔离组件且项目有启用的插件时自动提供。每次调用都要审批 |
@@ -245,9 +255,30 @@ CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工�
 
 **Git。** 需要本机安装 Git，当前目录下有普通的 `.git` 目录。不会向上找仓库。链接工作树暂不支持。执行前再次核对仓库，拒绝附加配置文件和外部过滤器。每次查询限制 5 秒，原始输出超过 512 KiB 时停止。差异只接受具体的相对文件名，不能传目录、通配范围或 Git 选项。只读 Git 工具在宿主执行，沙箱仅隔离 `sandbox_run`。需要收窄范围时用 `--tools workspace` 排除 Git、网页和沙箱工具。
 
-**网页与搜索。** 给出网址即可请求读取公开的 UTF-8 HTML、纯文本或 Markdown。要使用关键词搜索，还需将 `LEPUS_SEARCH_URL` 设为你信任且启用了 JSON 输出的 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，例如 `https://search.example.org/search`。示例地址需要替换。查询使用 `q` 和 `format=json`，结果包含标题、链接和摘要。不会自动跟进链接。
+### 搜索与桌面启动
 
-每次请求仅访问公网 HTTPS 的 443 端口，检查所有解析地址并固定连接地址，不跟随重定向，不使用环境代理、模型密钥或已有 Cookie。只接收未压缩响应，下载上限 512 KiB，总请求超时 10 秒，正文最多 8,000 字符。审批前核对网址和搜索词，避免发送隐私信息。网页及搜索结果都作为外部资料处理。工具参数和结果会随成功轮次进入会话，`/runs` 只展示脱敏诊断。
+CLI 和 TUI 里都可以直接说「帮我查一下 Python 的异步编程教程，附上链接」或「打开计算器」。模型调用工具时，参数和结果会随成功轮次进入会话。模型漏掉全部搜索链接时，Lepus 会从本轮结果中补上最多三条，标为「搜索链接」。看到搜索摘要不代表已经读过原文。
+
+想直接操作时用下面的命令。它们本身不请求模型，也不写入会话历史。单次命令也可在命令行运行，例如 `./start_cli.sh "/search Python asyncio 中文文档"`。
+
+```text
+/search Python asyncio 中文文档
+/open https://docs.python.org/zh-cn/3/library/asyncio.html
+/open 计算器
+/open vscode
+/open
+```
+
+**搜索。** 默认使用 [DuckDuckGo Lite](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，无需搜索密钥。先核对搜索词，确认后才发送，默认显示最多五条结果。遇到验证或限流时会提示，搜索词不会自动转交其他服务。只提交可公开的内容。
+
+- 设置 `LEPUS_SEARCH_URL=off` 关闭关键词搜索，保留按网址读取。也可设置为受信任的公网 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，如 `https://search.example.org/search`。请替换示例域名并启用 JSON 输出，查询参数为 `q` 和 `format=json`。
+- 搜索与 `web_fetch` 只使用 HTTPS 443，不带模型密钥或浏览器 Cookie，不跟随重定向。仅内置搜索可使用进程环境中的 `https_proxy` 或 `HTTPS_PROXY`。直连时检查所有解析地址并固定公网 IP。只接收未压缩的 UTF-8 数据，下载上限 512 KiB，总超时 10 秒。网页支持 HTML、纯文本和 Markdown，正文最多 8,000 字符。
+
+**链接。** CLI 和 TUI 都会显示 Markdown 链接的目标地址，方便复制。在 Windows 或启用互操作的 WSL 中点击 TUI 链接，确认后交给 Windows 默认浏览器打开。在支持 OSC 8 的终端里，CLI 通常可用 Ctrl 加单击跳转。终端自行处理的点击不经过 Lepus 审批。也可使用 `/open https://…`。只接受无凭据的 HTTPS 443 地址，拒绝显式的内网 IP。实际解析、重定向和登录状态由浏览器处理。需要隔离阅读时可用[文本浏览器](#隔离文本浏览器)。
+
+**应用。** 输入 `/open` 查看名单，支持中文名和英文标识。默认浏览器（`browser`，打开 DuckDuckGo 首页）、文件资源管理器（`explorer`）、记事本（`notepad`）、计算器（`calculator`）、设置（`settings`）和 VS Code（`vscode`，新窗口）。WSL 需启用 [Windows 互操作](https://learn.microsoft.com/windows/wsl/filesystems#run-windows-tools-from-linux)，Windows 目录应可从 `/mnt/c/Windows` 访问。VS Code 支持系统标准安装目录或 Windows 用户安装目录，后者在 WSL 中需要标准的 `bin` 目录已加入 PATH。
+
+Lepus 仅提交启动请求，无法确认窗口是否出现，不读取屏幕或操控键鼠。不能指定可执行路径、额外参数或脚本。桌面启动和内置搜索即使设为 `allow` 也要逐次确认，无交互确认时拒绝。用 `--tools workspace,git,web` 可只保留这三组附加工具，也可单独传 `--tool-permission open_url=deny` 禁止 Lepus 打开网址。
 
 ## 工具学习
 

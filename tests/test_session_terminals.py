@@ -8,6 +8,7 @@ import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 from unittest.mock import AsyncMock, patch
 
 from lepus_agent import api
@@ -418,6 +419,44 @@ class TerminalMemoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("已撤销", app.screen.text)
         self.assertFalse(chat.candidates())
         self.assertEqual(self.complete.await_count, 2)
+
+    async def test_idle_check_requires_the_whole_session_to_be_ready(self):
+        chat = Conversation("waiting", {})
+        at = time()
+        for offset in (-600, 0):
+            await api.run_agent(
+                "周末去机场。",
+                AsyncMock(complete=self.complete),
+                home=self.home,
+                workspace=self.work,
+                session_id="waiting",
+                memory_policy=api.MemoryPolicy(architecture="session", write="auto"),
+                now=lambda offset=offset: at + offset,
+            )
+        with patch("lepus_agent.cli.openai_provider", side_effect=AssertionError):
+            self.assertEqual(
+                await chat.memory_jobs.run(min_age=300), "暂无可整理的对话"
+            )
+        self.assertIn("待整理 2", chat.session_details("episodes"))
+
+    async def test_backoff_blocks_only_the_failed_session_even_after_new_input(self):
+        chat = Conversation("waiting", {})
+        await chat.send("我家在南城。", AsyncMock(), lambda _: None)
+        self.complete.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            await chat.memory_jobs.run()
+        self.complete.side_effect = None
+        await chat.send("下周打算搬家。", AsyncMock(), lambda _: None)
+        with patch("lepus_agent.cli.openai_provider", side_effect=AssertionError):
+            self.assertEqual(await chat.memory_jobs.run(), "暂无可整理的对话")
+
+        await Conversation("ready", {}).send(
+            "周末去机场。", AsyncMock(), lambda _: None
+        )
+        self.complete.return_value = DRAFT
+        self.assertIn("自动保存 1 条", await chat.memory_jobs.run())
+        self.assertIn("待整理 2", chat.session_details("episodes"))
+        self.assertIn("周末去机场", chat.session_details("episodes"))
 
     async def test_background_catch_up_is_bounded_and_manual_remains_single_batch(self):
         os.environ["LEPUS_MEMORY_WRITE"] = "auto"

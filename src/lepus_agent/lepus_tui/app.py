@@ -21,8 +21,11 @@ from lepus_agent.application.runtime import open_registry
 from lepus_agent.commands.actions import TUI_SKILLS
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, switch_session
+from lepus_agent.commands.everyday import everyday
+from lepus_agent.commands.links import Answer, search_output
 from lepus_agent.commands.maintenance import INTERVAL
 from lepus_agent.commands.registry import Request, parse
+from lepus_agent.commands.setup import ModelSetup
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import execute, parse_slash
@@ -55,6 +58,7 @@ from .dialogs import (
     SkillReview,
     ToolDetails,
 )
+from .setup import SetupDialog
 from .surface import Composer, Welcome
 from .themes import LABELS, THEMES, ThemePicker, load_theme, markdown_theme, save_theme
 
@@ -155,8 +159,29 @@ class LepusApp(App[None]):
         if self.animation_level == "full":
             self.set_interval(0.125, self._advance_frame)
         await self._render_session()
-        self._check_memory()
+        if self.chat.settings is None:
+            self._setup(first_run=True)
+        else:
+            self._check_memory()
         self.set_interval(INTERVAL, self._check_memory)
+
+    def _setup(self, *, first_run: bool = False) -> None:
+        form = ModelSetup()
+        if form.home != self.chat.home:
+            raise ValueError("资料目录已变更，请重新打开终端")
+        if form.error:
+            self.status.update(form.error)
+            return
+        if first_run and not form.needed:
+            return
+
+        def finish(saved: bool) -> None:
+            self.chat.reload_settings()
+            self._idle()
+            if saved:
+                self.notify("模型配置已保存", markup=False)
+
+        self.push_screen(SetupDialog(form), finish)
 
     def _check_memory(self) -> None:
         self.run_worker(
@@ -189,7 +214,8 @@ class LepusApp(App[None]):
         self.console.pop_theme()
         self.console.push_theme(markdown_theme(theme))
         for reply in self.transcript.query(Static).filter(".assistant"):
-            reply.content.code_theme = "monokai" if theme.dark else "friendly"
+            if isinstance(reply.content, Answer):
+                reply.content.code_theme = "monokai" if theme.dark else "friendly"
             reply.refresh()
 
     def action_newline(self) -> None:
@@ -219,7 +245,7 @@ class LepusApp(App[None]):
         self._session_title()
         self._review_count()
         if self.chat.settings is None:
-            self.status.update(f"{self.chat.configuration_error} · 保存后重新发送")
+            self.status.update(f"{self.chat.configuration_error} · /setup 配置")
         else:
             self.status.update("")
         self.theme_button.disabled = False
@@ -263,7 +289,7 @@ class LepusApp(App[None]):
 
     async def _append(self, role: str, text: str) -> None:
         if role == "assistant":
-            answer = render_answer(text)
+            answer = render_answer(text, tui=True)
             if not self.current_theme.dark:
                 answer.code_theme = "friendly"
             await self.transcript.mount(
@@ -280,6 +306,21 @@ class LepusApp(App[None]):
             )
         else:
             await self.transcript.mount(Static(text, markup=False, classes=role))
+
+    def on_click(self, event: events.Click) -> None:
+        url = event.style.meta.get("lepus_url")
+        if not url or self.turn is not None or len(self.screen_stack) > 1:
+            return
+        event.stop()
+        self.chat.maintenance.cancel()
+        self.turn = self.run_worker(self._open_link(url), name="open-link")
+
+    async def _open_link(self, url: str) -> None:
+        try:
+            result = await everyday(f"/open {url}", self.chat.overrides, self._confirm)
+        except TURN_ERRORS as exc:
+            result = str(exc)
+        self.notify(result, markup=False)
 
     async def on_composer_submitted(self) -> None:
         await self._send()
@@ -300,7 +341,12 @@ class LepusApp(App[None]):
             "/sessions": self.action_sessions,
             "/tools": self.action_tools,
         }.get(request.name)
-        if request.name == "/new" or (request.name == "/sessions" and request.argument):
+        if request.name == "/setup":
+            self.editor.load_text("")
+            self._setup()
+        elif request.name == "/new" or (
+            request.name == "/sessions" and request.argument
+        ):
             switch_session(self.chat, request)
             await self._render_session()
         elif panel and not request.argument:
@@ -342,6 +388,7 @@ class LepusApp(App[None]):
             return
         prompt = request.text
         jobs = {
+            "everyday": ("正在准备工具…", self._everyday),
             "consolidate": ("正在整理记忆…", self._consolidate),
             "workflow": ("正在处理本地工作流…", self._workflow),
             "plugin": ("正在处理本地插件…", self._plugin),
@@ -394,6 +441,19 @@ class LepusApp(App[None]):
         name = "agent" if request.route in {"task", "prompt"} else request.route
         self.turn = self.run_worker(task, name=name)
         self.refresh_bindings()
+
+    async def _everyday(self, line: str) -> None:
+        try:
+            result = await everyday(line, self.chat.overrides, self._confirm)
+        except TURN_ERRORS as exc:
+            result = str(exc)
+        await self.transcript.query("#welcome").remove()
+        if line.split(maxsplit=1)[0] == "/search":
+            await self.transcript.mount(
+                Static(search_output(result, tui=True), classes="assistant")
+            )
+        else:
+            await self._append("notice", result)
 
     async def _consolidate(self, _line: str) -> None:
         try:

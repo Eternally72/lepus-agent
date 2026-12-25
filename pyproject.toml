@@ -1,6 +1,8 @@
 [project]
 name = "lepus-agent"
 version = "0.1.0"
+description = "A local-first personal AI agent with a CLI, a full-screen terminal UI and persistent memory"
+readme = "docs/install.md"
 requires-python = ">=3.14.6"
 dependencies = [
     "filelock>=4.2.4",
@@ -13,6 +15,12 @@ dependencies = [
     "rich>=15,<16",
     "textual>=8.2.8,<9",
 ]
+
+[project.urls]
+Repository = "https://github.com/Eternally72/lepus-agent"
+Documentation = "https://github.com/Eternally72/lepus-agent/blob/main/docs/usage.md"
+Changelog = "https://github.com/Eternally72/lepus-agent/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Eternally72/lepus-agent/issues"
 
 [project.optional-dependencies]
 semantic = ["numpy>=2.3,<3", "onnxruntime>=1.24,<2", "tokenizers>=0.22,<1"]
@@ -35,3 +43,4 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 source-include = ["start_cli.sh", "start_tui.sh"]
+source-exclude = [".env*", ".lepus", "AGENTS.md", "*.db", "*.db-*", "*.sqlite*", "*.pem", "*.key"]

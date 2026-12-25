@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import time
 
+from lepus_agent.application.agent import run_agent
 from lepus_agent.application.migrations import open_state
-from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent

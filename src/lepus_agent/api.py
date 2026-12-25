@@ -1,5 +1,6 @@
 """Public in-process entry points. No configuration or profile is loaded on import."""
 
+from .application.agent import resume_task, run_agent
 from .application.consolidation import consolidate_memory
 from .application.memory_layers import MemoryLayers, memory_layers
 from .application.migrations import open_state
@@ -13,7 +14,6 @@ from .application.scheduling import run_due_schedules
 from .application.session_memory import session_memory
 from .application.task_lifecycle import discard_task
 from .config import Settings
-from .core.agent import resume_task, run_agent
 from .core.context import ContextBudget, ContextBudgetExceeded
 from .core.loop import StepLimitExceeded, ToolLoopDetected, TurnResult, run_turn
 from .events import RunEvent

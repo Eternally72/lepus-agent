@@ -95,7 +95,16 @@ answer = await api.run_agent(
 )
 ```
 
-也可使用 `api.ToolPolicy(api.tool_grants("workspace,git"))` 按组启用。需要网页搜索时，为 `web_search` 指定权限，并给 `ToolPolicy` 传入 `search_url`。按组启用搜索时，`api.tool_grants("web", search_url=url)` 与 `ToolPolicy` 使用同一个地址。未配置服务时仅提供网页读取。请参考[工具配置与限制](usage.md#可选工具组)。完整的离线示例见 [general_tools.py](../tests/scenarios/general_tools.py)。
+也可使用 `api.ToolPolicy(api.tool_grants("workspace,git"))` 按组启用。Python API 默认不选搜索服务，单独启用 `web` 只提供网页读取。要与终端使用相同的内置搜索，可显式传入以下地址，也可以换成启用了 JSON 的公网 SearXNG 接口。
+
+```python
+url = "https://lite.duckduckgo.com/lite/"
+policy = api.ToolPolicy(
+    api.tool_grants("web,desktop", search_url=url), confirm=confirm, search_url=url
+)
+```
+
+`desktop` 在 Windows 或支持互操作的 WSL 提供 `open_app` 和 `open_url`。内置搜索和桌面操作都需要逐次确认。请在可信界面中展示请求的搜索词、应用或目标地址，再由用户决定。详见[搜索与桌面启动](usage.md#搜索与桌面启动)。完整的离线示例见 [general_tools.py](../tests/scenarios/general_tools.py)。
 
 ## 查看任务检查点
 
@@ -598,4 +607,4 @@ experiment = api.MemoryPolicy(
 只有用户确认该预览后才调用 `api.publish_skill(registry, preview.request, preview.confirmation)`。
 发布后仍需单独核对并启用版本。创建、预览和发布都接受 `policy=`，调用者应传入同一份技能策略。
 
-配套的 [B01 至 B04 离线评测](https://github.com/Eternally72/lepus-benchmark) 使用临时资料库、模拟审核和模拟模型，不改变终端默认策略。
+配套的 B01 至 B04 离线评测（[实验范围与回放记录](engineering.md#q01-版本与评测基线)） 使用临时资料库、模拟审核和模拟模型，不改变终端默认策略。

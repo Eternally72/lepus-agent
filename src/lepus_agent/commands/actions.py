@@ -129,6 +129,10 @@ _GROUPS = {
 
 
 def actions(name: str, surface: str) -> dict[str, str]:
+    if name == "/open":
+        from lepus_agent.tools.desktop import APPS
+
+        return APPS.copy()
     group = _GROUPS.get(name, {})
     if surface == "tui" and name == "/skills":
         return {key: label for key, label in group.items() if key in TUI_SKILLS}

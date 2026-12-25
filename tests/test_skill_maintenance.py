@@ -168,7 +168,7 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("必需工具不可用 · current_time", report)
             self.assertNotIn("必需工具不可用 · web_fetch", report)
             self.assertIn("必需工具不可用 · git_status", report)
-            self.assertIn("必需工具不可用 · web_search", report)
+            self.assertNotIn("必需工具不可用 · web_search", report)
 
     async def test_standalone_check_resolves_groups_but_respects_explicit_empty_selection(
         self,

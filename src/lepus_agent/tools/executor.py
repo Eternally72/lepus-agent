@@ -60,7 +60,9 @@ async def execute_tool(
         emit("tool.approval_requested")
         started = perf_counter_ns()
         try:
-            allowed = policy.confirm is not None and await policy.confirm(call)
+            allowed = policy.confirm is not None and await policy.confirm(
+                tool.for_approval(call)
+            )
         except asyncio.CancelledError:
             emit("tool.cancelled")
             raise

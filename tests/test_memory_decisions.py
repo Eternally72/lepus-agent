@@ -6,7 +6,7 @@ import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from lepus_agent import api
 
@@ -626,6 +626,40 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         item = await self.extract("行程写错了。" + quote, content=quote, evidence=quote)
         self.assertEqual(item.action, "conflict")
         self.assertEqual(item.targets, (old,))
+
+    def test_failed_read_does_not_publish_a_partial_source_list(self):
+        style = "回答语言=简体中文"
+        profile = self.store.record(
+            style, kind="preference", signal=style, declared=True
+        )
+        branch = self.store.record(OLD)
+        engine = api.MemoryEngine(
+            self.db,
+            self.home,
+            self.workspace,
+            "q",
+            api.MemoryPolicy(architecture="session"),
+            now=self.now,
+        )
+        engine.prepare("银杏流水线的主分支是什么？")
+        get = engine.store.get
+
+        def busy(key, *args, **kwargs):
+            if key == branch.id:
+                raise sqlite3.OperationalError("busy")
+            return get(key, *args, **kwargs)
+
+        with (
+            patch.object(engine.store, "get", side_effect=busy),
+            self.assertLogs(level="WARNING"),
+        ):
+            self.assertFalse(engine.context_references())
+        self.assertFalse(engine.source_versions())
+
+        expected = {profile.id, branch.id}
+        refs = engine.context_references()
+        self.assertEqual({key for ref in refs for key, _ in ref.sources}, expected)
+        self.assertEqual({row[0] for row in engine.source_versions()}, expected)
 
     async def test_pending_conflict_cannot_turn_into_a_confident_answer(self):
         old = self.decide(await self.extract(OLD, topics=["银杏流水线"]))

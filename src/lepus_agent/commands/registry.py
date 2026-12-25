@@ -46,6 +46,14 @@ COMMANDS = (
         "skills",
         aliases=("/skill",),
     ),
+    Command("/setup", "配置模型地址、模型 ID 和 API Key"),
+    Command("/search", "搜索公开资料并列出链接，不调用模型", "关键词", "everyday"),
+    Command(
+        "/open",
+        "在 Windows 打开应用或链接，逐次确认",
+        "[应用名或 HTTPS 地址]",
+        "everyday",
+    ),
     Command("/tools", "查看工具调用记录", surfaces=INTERACTIVE),
     Command(
         "/sessions",

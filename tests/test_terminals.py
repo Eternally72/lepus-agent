@@ -137,6 +137,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         app = LepusApp(Conversation("local"))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/workflow list")
             await pilot.press("enter")
             await pilot.pause()
@@ -239,6 +240,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         app = LepusApp(Conversation("plugin"))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/plugin list")
             await pilot.press("enter")
             await pilot.pause()
@@ -415,11 +417,21 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         from lepus_agent.api import tool_grants
 
         local = extra | {"delegate_task"} | (set(tool_grants("auto")) & {"sandbox_run"})
-        online = {"web_fetch"} | (
+        online = {"web_fetch", "web_search"} | (
             set(tool_grants("auto")) & {"browser_open", "browser_back"}
         )
         self.assertEqual(tools() - baseline, local | online)
-        self.assertEqual(tools("--tool-permission", "web_fetch=deny") - baseline, local)
+        self.assertEqual(
+            tools("--tool-permission", "web_fetch=deny") - baseline,
+            local | {"web_search"},
+        )
+        self.assertEqual(
+            tools("--tool-permission", "web_search=deny") - baseline,
+            local | (online - {"web_search"}),
+        )
+        os.environ["LEPUS_SEARCH_URL"] = "off"
+        self.assertNotIn("web_search", tools())
+        del os.environ["LEPUS_SEARCH_URL"]
         self.assertEqual(
             tools("--tool-permission", "read_file=deny") - baseline,
             (extra - {"search_text"}) | online | {"delegate_task"},
@@ -455,7 +467,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             run() & {"git_diff", "git_status", "web_fetch", "web_search"},
-            {"git_diff", "git_status", "web_fetch"},
+            {"git_diff", "git_status", "web_fetch", "web_search"},
         )
         os.environ["LEPUS_SEARCH_URL"] = "https://example.org/search"
         with patch("socket.getaddrinfo") as dns:
@@ -624,6 +636,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         app = LepusApp(Conversation("local", {}))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/sandbox diff")
             await pilot.press("enter")
             await pilot.pause()
@@ -681,6 +694,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         async def review():
             app = LepusApp(Conversation("new-session", {}))
             async with app.run_test() as pilot:
+                await pilot.press("escape")  # 跳过首次模型配置
                 for key in ("n", "y"):
                     app.editor.load_text("/sandbox apply")
                     await pilot.press("enter")

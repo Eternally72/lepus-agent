@@ -49,6 +49,15 @@ class ActiveSkill:
         if not self.registry.still_authorized(self.snapshot, self.revocations):
             raise SkillRevoked(f"技能 {self.ref} 已停用或不可用，本轮已停止")
 
+    def load(self, events: RunEvents, step: int) -> None:
+        """Recheck the grant after selection and before the first model request."""
+        try:
+            self.check_active()
+        except SkillRevoked:
+            self.emit(events, "skill.skipped", step, detail="revoked")
+            raise
+        self.emit(events, "skill.loaded", step)
+
 
 def split_selector(prompt: str) -> tuple[str | None, str]:
     """Recognize a selector even when the user is still composing the task."""

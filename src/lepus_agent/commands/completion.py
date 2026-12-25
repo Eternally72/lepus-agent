@@ -177,7 +177,7 @@ class Menu:
                 return None
             if self._path and (
                 cursor == self._start
-                or self._path in {("/learn",), ("/skills",)}
+                or self._path in {("/learn",), ("/skills",), ("/open",)}
                 or self.items[self.index].dynamic
             ):
                 return None
