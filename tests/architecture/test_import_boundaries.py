@@ -174,11 +174,22 @@ for name in sys.modules:
 
     def test_local_commands_do_not_open_conversations(self):
         paths = [PACKAGE / "terminal.py"]
-        for package in ("skills", "lepus_cli", "lepus_tui"):
+        for package in ("commands", "skills", "lepus_cli", "lepus_tui"):
             paths.extend((PACKAGE / package).rglob("*.py"))
         for path in paths:
             self.assertNotIn(
                 "lepus_agent.application.runtime.open_session", imports(path), path
+            )
+
+    def test_terminals_do_not_query_memory_tables(self):
+        paths = [PACKAGE / "terminal.py", PACKAGE / "cli.py"]
+        for package in ("commands", "lepus_cli", "lepus_tui"):
+            paths.extend((PACKAGE / package).rglob("*.py"))
+        for path in paths:
+            self.assertNotRegex(
+                path.read_text(encoding="utf-8"),
+                r"(?i)\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:memories|memory_\w+|profile_reviews)\b",
+                path,
             )
 
     def test_legacy_session_imports_are_only_for_external_callers(self):

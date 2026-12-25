@@ -5,14 +5,12 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Timer
-from time import time
 
 from lepus_agent import cli
 from lepus_agent.application.consolidation import consolidate_memory
+from lepus_agent.application.session_memory import maintenance_due
 from lepus_agent.config import Settings, environment
-from lepus_agent.memory import retention, semantic
 from lepus_agent.memory.policy import MemoryPolicy
-from lepus_agent.storage.database import open_readonly
 from lepus_agent.tools import Permission
 
 INTERVAL = 7200
@@ -34,33 +32,6 @@ class MemoryMaintenance:
         self._stop = Event()
         self._timer: Timer | None = None
 
-    def _due(
-        self, min_age: float, *, lifecycle=False, index=False, raw_recall=False
-    ) -> bool:
-        with open_readonly(self.home) as db:
-            if (
-                db is None
-                or not db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name='memory_inbox'"
-                ).fetchone()
-            ):
-                return False
-            now = time()
-            if index and semantic.needs_index(
-                db, self.workspace, self.home, now, raw_recall=raw_recall
-            ):
-                return True
-            if lifecycle and retention.due(db, self.workspace, now):
-                return True
-            return (
-                db.execute(
-                    """SELECT 1 FROM memory_inbox i JOIN turns t USING(turn_id)
-                          WHERE t.workspace=? AND i.ready_at<=? AND i.stated_at<=? LIMIT 1""",
-                    (str(self.workspace), now, now - min_age),
-                ).fetchone()
-                is not None
-            )
-
     async def run(self, *, min_age: float | None = 0) -> str:
         if self._stop.is_set() or Path.cwd().resolve() != self.workspace:
             return "已停止整理"
@@ -71,14 +42,7 @@ class MemoryMaintenance:
         catch_up = min_age is None and policy.write == "auto"
         if min_age is None:
             min_age = IDLE_SECONDS if policy.write == "auto" else 0
-        if not self._due(
-            min_age,
-            index=policy.read == "auto" and policy.retrieval.semantic,
-            raw_recall=policy.retrieval.raw_recall,
-            lifecycle=policy.write == "auto"
-            and policy.read == "auto"
-            and policy.lifecycle,
-        ):
+        if not maintenance_due(self.home, self.workspace, policy, min_age=min_age):
             return "暂无可整理的对话"
         grants = self.grants()
         settings = Settings.load(terminal=True, memory_options=self.options)
@@ -98,7 +62,13 @@ class MemoryMaintenance:
                 if i and (
                     self._stop.is_set()
                     or Path.cwd().resolve() != self.workspace
-                    or not self._due(min_age)
+                    or not maintenance_due(
+                        self.home,
+                        self.workspace,
+                        policy,
+                        min_age=min_age,
+                        queue_only=True,
+                    )
                     or self.grants() != grants
                     or Settings.load(terminal=True, memory_options=self.options)
                     != settings

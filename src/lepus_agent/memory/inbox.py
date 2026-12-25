@@ -169,6 +169,27 @@ def _page(turn: Turn, position: int, available: int) -> Turn:
     return part(lo)
 
 
+# Preview and claim must agree on the *whole* session, including leases,
+# backoff and the latest message. An old row alone cannot start an idle job.
+_READY_SESSION = """
+    FROM memory_inbox i JOIN turns t USING(turn_id)
+    WHERE t.workspace=? GROUP BY t.session_id
+    HAVING max(i.ready_at)<=? AND (?=0 OR max(i.stated_at)<=?)
+    ORDER BY min(t.id) LIMIT 1"""
+
+
+def has_ready_session(
+    db: sqlite3.Connection, workspace: str, now: float, min_age: float
+) -> bool:
+    # Read-only inspection also works before the batch_limit migration.
+    return (
+        db.execute(
+            f"SELECT 1 {_READY_SESSION}", (workspace, now, min_age, now - min_age)
+        ).fetchone()
+        is not None
+    )
+
+
 def claim(
     db: sqlite3.Connection,
     workspace: str,
@@ -182,9 +203,7 @@ def claim(
 ) -> list[Turn]:
     with write_transaction(db):
         first = db.execute(
-            """SELECT t.session_id,min(i.batch_limit) FROM memory_inbox i JOIN turns t USING(turn_id)
-             WHERE t.workspace=? GROUP BY t.session_id HAVING max(i.ready_at)<=? AND (?=0 OR max(i.stated_at)<=?)
-             ORDER BY min(t.id) LIMIT 1""",
+            f"SELECT t.session_id,min(i.batch_limit) {_READY_SESSION}",
             (workspace, now, min_age, now - min_age),
         ).fetchone()
         if not first:
