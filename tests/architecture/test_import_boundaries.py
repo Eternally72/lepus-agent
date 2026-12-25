@@ -43,7 +43,8 @@ from lepus_agent.provider.base import AssistantMessage
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.tools import ToolCall
 message = AssistantMessage(None, (ToolCall("id", "echo", "{}"),))
-assert ContextBudget().message_cost(message) > 0
+if ContextBudget().message_cost(message) <= 0:
+    raise AssertionError("tool calls must contribute to the context budget")
 blocked = ("lepus_agent.storage", "lepus_agent.tools.sandbox",
            "lepus_agent.tools.git", "lepus_agent.tools.web",
            "lepus_agent.tools.browser", "lepus_agent.application")
@@ -100,6 +101,32 @@ if unexpected:
 
     def test_memory_to_skills(self):
         self.assertFalse(dependencies("memory", "skills"))
+
+    def test_memory_reading_uses_one_way_dependencies(self):
+        # SQL belongs to the stores and individual queries, not the turn facade.
+        for module, forbidden in (
+            ("engine", {"retrieval.recall", "profiles.profiles", "raw.shortlist"}),
+            ("assembly", {"engine", "retrieval.recall"}),
+            ("admission", {"engine", "assembly"}),
+            ("read_plan", {"engine", "assembly", "admission"}),
+            ("retrieval", {"engine", "assembly", "admission", "read_plan"}),
+        ):
+            path = PACKAGE / "memory" / f"{module}.py"
+            if module != "retrieval":
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and isinstance(
+                        node.func, ast.Attribute
+                    ):
+                        self.assertNotIn(
+                            node.func.attr,
+                            {"execute", "executemany", "executescript"},
+                            path,
+                        )
+            for name in imports(path):
+                target = name.removeprefix("lepus_agent.memory.")
+                self.assertNotIn(target.split(".")[0], forbidden, (path, name))
+                self.assertNotIn(target, forbidden, (path, name))
 
     def test_core_stores_and_checks_do_not_load_the_other_domain(self):
         for module, forbidden in (

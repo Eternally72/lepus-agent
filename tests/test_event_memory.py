@@ -422,6 +422,36 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
                 engine.select_path(first)
             self.assertNotIn("温州", str(engine.references()))
 
+    async def test_revising_path_selection_reports_only_the_final_chain(self):
+        question = await self.chain(ambiguous=True)
+        with api.open_state(self.home) as db:
+            engine = api.MemoryEngine(
+                db,
+                self.home,
+                self.workspace,
+                "q",
+                self.policy,
+                now=lambda: self.now,
+                on_trace=lambda _: None,
+            )
+            engine.prepare(question)
+            first, second = engine.paths
+            engine.select_path(first)
+            engine.select_path(second)
+            expected = [
+                r.metadata() for r in engine.context_references() if r.level == "L1"
+            ]
+            self.assertEqual([r["key"] for r in expected], [second.revision])
+            self.assertEqual(
+                [r for r in engine.planned if r["level"] == "L1"], expected
+            )
+            planned = engine.planned  # Held by the loop throughout tool calls.
+            cited = engine.source_versions()
+            self.assertTrue(cited)
+            engine.invalidate()
+            self.assertFalse(planned)
+            self.assertEqual(engine.source_versions(), cited)
+
     async def test_chain_rechecked_before_injection_and_after_archive(self):
         q = await self.chain()
         cards = [c for s in (await self.view()).sessions for c in s.cards]

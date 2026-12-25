@@ -1,0 +1,268 @@
+"""Recheck sources and spend a fresh budget for a single model request."""
+
+from collections.abc import Iterable
+from datetime import date
+
+from lepus_agent.shared.lexical import normalize, terms
+from lepus_agent.shared.references import MemoryReference
+
+from .choices import inference_signal
+from .profiles import profiles
+from .provenance import approved_spans, statement_times
+from .read_plan import ReadPlan, versions
+from .retention import still_shelved
+from .retrieval import Hit
+from .selection import disputed_versions
+from .store import AtomicStore, Memory
+
+
+class Admission:
+    """A provisional result. Publish its sources only after the whole read succeeds."""
+
+    def __init__(self, store: AtomicStore, plan: ReadPlan, user: str, info: dict):
+        self.store = store
+        self.plan = plan
+        self.info = info
+        self.config = plan.policy.retrieval
+        self.adaptive = plan.policy.graph_mode == "auto"
+        self.graph_limit = (
+            self.config.graph_max_sources if self.adaptive else self.config.max_sources
+        )
+        self.graph_selected = 0
+        self.references: list[MemoryReference] = []
+        self.sources: dict[str, Memory] = {}
+        self.raw_count = 0
+        self.excluded: dict[str, str] = {}
+        self.candidates = plan.candidates()
+        self.disputed = disputed_versions(store, self.candidates)
+        if self.disputed:
+            self.references.append(
+                MemoryReference(
+                    "部分相关事实存在尚未核实的冲突。不要猜测冲突项的值，缺少依据时请说明无法确定。",
+                    "fixed",
+                    key="pending_conflict",
+                )
+            )
+        # Rejections and conflicts still apply when profile injection is disabled.
+        self.profiles = profiles(store, user, discover=False)
+        self.blocked = {
+            (p.workspace, normalize(p.signal))
+            for p in self.profiles
+            if p.conflict or p.status == "rejected"
+        }
+        self.verbatim: set[tuple[str, int, str]] = set()
+        if plan.focus.choice and plan.policy.architecture == "session":
+            self.verbatim = {
+                (s.memory_id, s.version, s.quote)
+                for s in approved_spans(store, self.candidates)
+            }
+        self.verified: set[str] = set()
+        self.uncovered = plan.words.copy()
+        self.statements: dict[tuple[str, int], float] = {}
+        self.quotes: dict[int, str] = {}
+
+    @property
+    def room(self) -> int:
+        return self.config.max_sources - len(self.sources) - self.raw_count
+
+    def drop(
+        self, level: str, reason: str, items: Iterable[Memory] = (), key: str = ""
+    ) -> None:
+        if self.store.trace:
+            self.info.setdefault("dropped", []).append(
+                {
+                    "level": level,
+                    "reason": reason,
+                    "sources": versions(items),
+                    "key": key,
+                }
+            )
+
+    def add(
+        self,
+        text: str,
+        level: str,
+        items: tuple[Memory, ...],
+        key: str = "",
+        *,
+        compact: str | None = None,
+        background: bool = False,
+        requires: tuple[str, int] | None = None,
+        requires_all: tuple[tuple[str, int], ...] = (),
+    ) -> None:
+        self.sources.update((m.id, m) for m in items)
+        self.references.append(
+            MemoryReference(
+                text,
+                level,
+                versions(items),
+                key,
+                compact=compact,
+                background=background,
+                requires=requires,
+                requires_all=requires_all,
+            )
+        )
+
+    def add_raw(self, reference: MemoryReference, *, over_rank: bool = False) -> bool:
+        if self.room and not over_rank and not self.disputed:
+            self.references.append(reference)
+            self.raw_count += 1
+            return True
+        if self.store.trace:
+            reason = "pending_conflict" if self.disputed else "max_sources"
+            self.info.setdefault("dropped", []).append(
+                reference.metadata() | {"reason": "rank_limit" if over_rank else reason}
+            )
+        return False
+
+    def add_profiles(self) -> None:
+        active = {p.id: p for p in self.profiles if p.active}
+        level = self.plan.policy.profile_level
+        for key in self.plan.profile_ids:
+            if not (p := active.get(key)):
+                self.drop(level, "inactive", key=key)
+            elif len({m.id for m in p.sources} - self.sources.keys()) > self.room:
+                # A profile cannot lose one of its two supporting versions.
+                self.drop(level, "max_sources", p.sources, key)
+            else:
+                self.add(
+                    p.reference(level=level),
+                    level,
+                    p.sources,
+                    key,
+                    background=key in self.plan.background_profiles,
+                )
+
+    def eligible(
+        self, item: Memory, level: str = "L0", *, adjacent_field: bool = False
+    ) -> bool:
+        reason = self._exclusion(item, level, adjacent_field)
+        if reason:
+            self.drop(level, reason, (item,))
+            return False
+        return True
+
+    def _exclusion(self, m: Memory, level: str, adjacent: bool) -> str | None:
+        if m.id in self.sources:
+            return "duplicate"
+        if m.id in self.excluded:
+            return self.excluded[m.id]
+        if level in ("L1", "L2") and m.id in self.plan.group_mismatches:
+            return "identifier_mismatch"
+        if (m.id, m.version) in self.disputed:
+            return "pending_conflict"
+        if reason := self.plan.focus.exclusion(
+            m,
+            linked=adjacent or m.rowid in self.plan.snapshot.relation_rows,
+            verbatim=(m.id, m.version, m.content) in self.verbatim,
+        ):
+            return reason
+        if m.declared:
+            return "declaration"
+        if m.signal and (m.workspace, normalize(inference_signal(m))) in self.blocked:
+            return "conflict_or_rejected"
+        return self.plan.lookup.exclusion(m) if self.plan.lookup else None
+
+    def _unchanged(self, item: Memory) -> bool:
+        try:
+            return self.store.get(item.id, at=self.plan.snapshot.at) == item
+        except ValueError:
+            return False
+
+    def current_hits(self) -> list[Hit]:
+        if not self.plan.focus.state and not self.plan.previous:
+            # Speaker time and approval time may fall on different days.
+            self.statements = statement_times(self.store, self.candidates)
+        hits = []
+        for hit in self.plan.snapshot.hits:
+            if not self.eligible(hit.memory):
+                continue
+            if self._unchanged(hit.memory):
+                hits.append(hit)
+            else:
+                self.drop("L0", "invalidated", (hit.memory,))
+        for m in self.plan.cold:
+            if self.room and self.eligible(m) and still_shelved(self.store, m):
+                self.add(
+                    f"[{m.id} v{m.version} 已归档的历史事件，{date.fromtimestamp(m.valid_from)} 记录，需核对后续变更] {m.content}",
+                    "L0",
+                    (m,),
+                )
+        return hits
+
+    def verify_links(self, hits: list[Hit]) -> None:
+        self.verified = self.sources.keys() | {hit.memory.id for hit in hits}
+        for bridge in self.plan.snapshot.bridges:
+            if self.eligible(bridge) and self._unchanged(bridge):
+                self.verified.add(bridge.id)
+        if detail := self.plan.focus.detail:
+            self.quotes = detail.supplement(
+                self.store, [h.memory for h in hits if h.direct]
+            )
+            if self.quotes:
+                hits.sort(key=lambda h: h.memory.rowid not in self.quotes)
+        if self.store.trace:
+            self.info["approved_quotes"] = len(self.quotes)
+
+    def add_hit(self, hit: Hit) -> None:
+        item = hit.memory
+        if item.id in self.sources:
+            self.drop("L0", "duplicate", (item,))
+            return
+        if self.room <= 0:
+            self.drop("L0", "max_sources", (item,))
+            return
+        if not hit.direct:
+            # A path alternates memory IDs and relations. Recheck every bridge.
+            if (self.adaptive or self.plan.dialogue) and not self.verified.issuperset(
+                hit.path[:-1:2]
+            ):
+                self.excluded[item.id] = "invalid_path"
+            elif self.graph_selected >= self.graph_limit:
+                self.excluded[item.id] = "graph_max_sources"
+            if item.id in self.excluded:
+                self.drop("L0", self.excluded[item.id], (item,))
+                return
+            self.graph_selected += 1
+        if state := self.plan.focus.state:
+            self.add(
+                f"[{item.id} v{item.version} {date.fromtimestamp(state.as_of)} 有效] {item.content}",
+                "L0",
+                (item,),
+            )
+        elif prior := self.plan.previous.get(item.id):
+            self._add_previous(prior)
+        else:
+            self._add_content(hit)
+
+    def _add_previous(self, prior: Memory) -> None:
+        try:
+            current = self.store.get(prior.id, version=prior.version, history=True)
+        except ValueError:
+            current = None
+        if current != prior or prior.closed_by != "superseded":
+            self.drop("L0", "invalidated", (prior,))
+            return
+        self.add(
+            f"[{prior.id} v{prior.version} 历史记录，变更前有效] {prior.content}",
+            "L0",
+            (prior,),
+        )
+
+    def _add_content(self, hit: Hit) -> None:
+        item = hit.memory
+        stamp = self.statements.get((item.id, item.version))
+        quote = self.quotes.get(item.rowid)
+        compact = None
+        # Preserve a short form only if it covers a new part of the question.
+        if hit.direct and self.uncovered:
+            matched = self.uncovered.intersection(
+                terms(quote if quote is not None else item.content)
+            )
+            if matched:
+                self.uncovered.difference_update(matched)
+                compact = hit.reference(show_id=False, quote=quote, stated_at=stamp)
+        self.add(
+            hit.reference(quote=quote, stated_at=stamp), "L0", (item,), compact=compact
+        )

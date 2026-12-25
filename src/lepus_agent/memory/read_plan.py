@@ -29,7 +29,7 @@ def versions(items: Iterable[Memory]) -> tuple[tuple[str, int], ...]:
     return tuple((m.id, m.version) for m in items)
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class ReadPlan:
     """A question's snapshot. Replacing it must not reset turn-wide citations."""
 
@@ -52,18 +52,67 @@ class ReadPlan:
     background_profiles: set[str] = field(default_factory=set)
     raw_scores: dict[str, float] = field(default_factory=dict)
     reranked: dict[int | str, float] = field(default_factory=dict)
+    planned: list[dict] = field(default_factory=list)
 
     @property
     def named_chain(self) -> bool:
         return isinstance(self.lookup, NamedLookup) and bool(self.lookup.bridges)
 
+    @property
+    def needs_review(self) -> bool:
+        return bool(
+            self.profile_ids
+            or self.snapshot.hits
+            or self.group
+            or self.route
+            or self.cold
+            or self.recommend
+            or (
+                self.words
+                and self.policy.architecture == "session"
+                and self.policy.retrieval.raw_recall
+            )
+        )
+
     def current_paths(self, store: AtomicStore) -> tuple[Connection, ...]:
         return probe(store, self.query, self.snapshot.hits, self.policy.retrieval)
+
+    def select_path(self, path: Connection, *, trace: bool) -> None:
+        if path not in self.paths:
+            raise ValueError("只能选择本轮的跨会话线索")
+        if self.path == path:
+            return
+        if trace:
+            if self.path:
+                self.planned[:] = [
+                    ref
+                    for ref in self.planned
+                    if ref["level"] != "L1" or ref["key"] != self.path.revision
+                ]
+            self.planned.append(
+                MemoryReference(
+                    "", "L1", versions(path.members), path.revision
+                ).metadata()
+            )
+        self.path = path
 
     def current_route(self, store: AtomicStore) -> Connection | None:
         cfg = self.policy.retrieval
         limit = min(cfg.max_sources, cfg.graph_max_sources)
         return next(iter(routes(store, self.query, limit=limit)), None)
+
+    def candidates(self) -> list[Memory]:
+        items = [hit.memory for hit in self.snapshot.hits]
+        items.extend(self.snapshot.bridges)
+        items.extend(self.cold)
+        for link in (self.path, self.route):
+            if link:
+                items.extend(link.members)
+        if self.group:
+            items.extend(
+                m for m in self.group.members if m.id not in self.group_mismatches
+            )
+        return items
 
     def metadata(self, selected: list[Profile]) -> list[dict]:
         planned = [
@@ -92,19 +141,19 @@ def plan_read(
     dense: dict[int | str, float] | None,
     reranked: dict[int | str, float] | None,
     dialogue: DialogueIndex | None,
-    planned: list[dict],
 ) -> ReadPlan:
     query = normalize(prompt[:4000])
     plan = ReadPlan(policy, query)
     if len(prompt) <= 4000:
         plan.words = set(query_terms(query))
     if plan.words:
-        if dense:
+        cards = None
+        if dense is not None:
             plan.raw_scores = {k: v for k, v in dense.items() if isinstance(k, str)}
-            dense = {k: v for k, v in dense.items() if isinstance(k, int)}
+            cards = {k: v for k, v in dense.items() if isinstance(k, int)}
         if reranked:
             plan.reranked = reranked.copy()
-        _retrieve(store, plan, prompt, dialogue, source_sessions, dense, reranked)
+        _retrieve(store, plan, prompt, dialogue, source_sessions, cards)
         if plan.focus.state:
             query = plan.focus.state.question
 
@@ -112,9 +161,9 @@ def plan_read(
         selected = _profiles(store, plan, query, user, info) if policy.profiles else []
         _connections(store, plan, query, info)
         if store.trace:
-            planned.extend(plan.metadata(selected))
+            plan.planned = plan.metadata(selected)
             info.update(
-                planned=tuple(p.copy() for p in planned),
+                planned=tuple(p.copy() for p in plan.planned),
                 searchable=bool(plan.words),
                 previous_versions=len(plan.previous),
                 profile_overflow=len(selected[4:]),
@@ -131,8 +180,7 @@ def _retrieve(
     prompt: str,
     dialogue: DialogueIndex | None,
     source_sessions: Mapping[str, str] | None,
-    dense,
-    reranked,
+    dense: dict[int, float] | None,
 ) -> None:
     policy = plan.policy
     session = policy.architecture == "session"
@@ -162,7 +210,7 @@ def _retrieve(
         automatic=True,
         architecture=policy.architecture,
         dense=dense,
-        reranked=reranked,
+        reranked=plan.reranked,
         events=plan.focus.events,
         config=policy.retrieval,
         source_sessions=source_sessions,
@@ -216,7 +264,7 @@ def _connections(store: AtomicStore, plan: ReadPlan, query: str, info: dict) -> 
     policy = plan.policy
     if plan.snapshot.personal_intent or plan.previous:
         return
-    group_allowed = plan.words and not plan.focus.focused and not plan.named_chain
+    group_allowed = bool(plan.words) and not plan.focus.focused and not plan.named_chain
     if policy.architecture == "legacy":
         if group_allowed:
             plan.group = _group(store, plan, query)
