@@ -21,24 +21,30 @@
 
 ## 快速开始
 
-项目使用 [uv](https://docs.astral.sh/uv/) 管理依赖，开发环境使用 Python 3.14.6。以下命令使用 POSIX Shell。首次同步需要下载 Python 和依赖。
+### 已收到安装包
+
+在 wheel 所在目录打开终端，使用 [uv](https://docs.astral.sh/uv/) 一条命令安装。首次安装需要联网下载依赖。
+
+```sh
+uv tool install --python 3.14.6 ./lepus_agent-0.1.0-py3-none-any.whl
+```
+
+运行 **`lepus`** 进入命令行，或运行 **`lepus-tui`** 打开全屏界面。首次启动时，按提示输入同一个服务的 Base URL、模型 ID 和 API Key。两个入口共用配置，后续输入 `/setup` 即可修改。安装版默认使用 `~/.lepus/.env` 和 `~/.lepus/state.db`，不会从工作目录读取 `.env`。详见[安装指南与 pip 用法](docs/install.md)。
+
+### 从源码开发
+
+开发环境使用 Python 3.14.6。以下命令使用 POSIX Shell。
 
 ```bash
 git clone https://github.com/Eternally72/lepus-agent.git
 cd lepus-agent
 uv sync --locked
-./start_cli.sh '/help'
+./start_cli.sh
 ```
 
 运行 **`./start_cli.sh`** 进入行式对话，或运行 **`./start_tui.sh`** 打开全屏界面。常用快捷键显示在底栏，按 `F2` 可[预览和切换主题](docs/usage.md#tui)。未配置模型时也能浏览本地会话和管理技能。
 
-看到包含 `/sessions`、`/skills` 的命令列表即表示本地入口可用。首次提问前，在项目根目录准备配置。已有 `.env` 会保留。
-
-```sh
-test -e .env || cp .env.example .env
-```
-
-编辑 `.env`，填入同一个 Chat Completions 兼容服务的三个值。其余设置可先保留[示例文件](.env.example)中的默认值。下面的项目阅读示例需要模型支持工具调用。
+源码版向导将配置保存到项目根目录的 `.env`，已有完整配置时跳过引导。也可手动编辑以下字段，其余设置见[示例文件](.env.example)。下面的项目阅读示例需要模型支持工具调用。
 
 ```dotenv
 LEPUS_BASE_URL=https://your-provider.example/v1

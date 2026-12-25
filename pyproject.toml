@@ -1,6 +1,8 @@
 [project]
 name = "lepus-agent"
 version = "0.1.0"
+description = "A local-first personal AI agent with a CLI, a full-screen terminal UI and persistent memory"
+readme = "docs/install.md"
 requires-python = ">=3.14.6"
 dependencies = [
     "filelock>=4.2.4",
@@ -35,3 +37,4 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 source-include = ["start_cli.sh", "start_tui.sh"]
+source-exclude = [".env*", ".lepus", "AGENTS.md", "*.db", "*.db-*", "*.sqlite*", "*.pem", "*.key"]

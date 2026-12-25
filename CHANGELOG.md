@@ -6,6 +6,8 @@
 
 ### 终端
 
+- 提供[本地 wheel 安装指南](docs/install.md)。CLI 和 TUI 首次交互时引导设置模型，支持 `lepus setup` 和 `/setup`。源码版沿用项目配置。已安装的 wheel 默认使用 `~/.lepus/`，不再读取任意工作目录的 `.env`，不自动复制旧目录的密钥或资料。
+
 - CLI、TUI 支持[联网搜索与桌面启动](docs/usage.md#搜索与桌面启动)。默认搜索无需额外密钥，可用 `LEPUS_SEARCH_URL=off` 关闭。新增 `/search`、`/open` 和可跳转的 HTTPS 链接。Windows 和 WSL 支持六种固定应用，启动前逐次确认。
 
 ### 性能与升级

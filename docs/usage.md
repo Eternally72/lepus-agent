@@ -6,14 +6,22 @@
 
 ## 启动 Lepus
 
-项目使用 uv 和 Python 3.14.6。在项目根目录运行 `uv sync --locked` 安装依赖，然后选择一个入口。
+已收到 wheel 时，按[安装指南](install.md)安装，运行 `lepus` 或 `lepus-tui`。从源码启动时，在仓库根目录运行 `uv sync --locked` 安装依赖，然后选择一个入口。
 
 | 界面 | 启动脚本 | 通过 uv 启动 |
 | --- | --- | --- |
 | CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
 | TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
 
-两个界面均可在未配置模型时浏览本地会话、[预览技能包](skills.md#预览技能包)、[导入文本技能](skills.md#导入文本技能)、[管理技能版本](skills.md#管理技能版本)和[创建技能草稿](skills.md#创建技能草稿)。发送问题前，参照 [`.env.example`](../.env.example) 填写 `.env` 中的 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`，三个值应属于同一个兼容 Chat Completions 的模型服务。进程环境变量优先于 Lepus 项目根目录的 `.env`。
+### 配置模型
+
+首次交互启动时，向导会询问服务地址、模型 ID 和 API Key。服务需兼容 Chat Completions，工具调用还需模型支持。粘贴完整的 `/chat/completions` 地址时向导会去掉结尾的接口路径。请优先使用可信的 HTTPS 服务。保存不会试发请求。单次提问会在配置完成后继续发送原问题。
+
+- CLI 按 Ctrl+C、TUI 按 Esc 可跳过。随时输入 `/setup` 重新打开，或在系统终端运行 `lepus setup`。修改同一服务的模型时，密钥留空即可保留。切换服务地址需要填写对应密钥。
+- 安装版默认使用 `~/.lepus/.env`，源码版使用项目根目录的 `.env`。配置为本地明文，向导隐藏密钥输入，POSIX 下保存的文件权限为 `0600`。个人资料不会随 wheel 分发。
+- 进程环境变量优先，向导不会把受环境变量控制的字段写入文件。自动化运行时可提前设置 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`。管道输入不会被当成密钥。其余选项见 [`.env.example`](../.env.example)。
+
+两个界面均可在未配置模型时浏览本地会话、[预览技能包](skills.md#预览技能包)、[导入文本技能](skills.md#导入文本技能)、[管理技能版本](skills.md#管理技能版本)和[创建技能草稿](skills.md#创建技能草稿)。
 
 CLI 和 TUI 默认续接本工作区上次选中的会话。用 `--new` 新建，`--session 名称` 指定会话。一次性脚本需要独立上下文时，请显式传入 `--new`。新会话仍能读取获准的项目记忆。
 
