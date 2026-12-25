@@ -28,6 +28,7 @@ from lepus_agent.provider.base import (
     TokenUsage,
     TransientProviderError,
     economy_request,
+    response_schema,
 )
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 
@@ -172,6 +173,19 @@ class OpenAIProvider:
         ]
         try:
             options = {}
+            if (schema := response_schema.get()) is not None:
+                options["response_format"] = (
+                    {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "result",
+                            "strict": True,
+                            "schema": schema,
+                        },
+                    }
+                    if schema
+                    else {"type": "json_object"}
+                )
             if self.model in {"deepseek-flash", "deepseek-v4-flash"}:
                 if economy_request.get():
                     options["extra_body"] = {"thinking": {"type": "disabled"}}

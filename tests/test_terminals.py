@@ -1520,7 +1520,11 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             AssistantMessage("ok"),
             AssistantMessage(json.dumps({"candidates": entries})),
         ]
-        chat = Conversation("review", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        chat = Conversation(
+            "review",
+            {},
+            {"LEPUS_MEMORY_WRITE": "review", "LEPUS_MEMORY_ARCHITECTURE": "legacy"},
+        )
         app = LepusApp(chat)
         async with app.run_test(size=(56, 19)) as pilot:
             app.editor.load_text("one two three")
@@ -1539,13 +1543,98 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("2")
             self.assertIn("L1 · lepus", str(app.screen.body.content))
             self.assertNotIn("one [", str(app.screen.body.content))
+            await pilot.press("7")
+            self.assertIn("L1 情境", str(app.screen.body.content))
+            self.assertNotIn(chat.session_id, str(app.screen.body.content))
             await pilot.press("3")
             self.assertIn("尚无压缩摘要", str(app.screen.body.content))
             await pilot.press("escape")
             self.assertIs(app.focused, app.editor)
 
+    async def _queued_relation(self):
+        chat = Conversation(
+            "links",
+            {},
+            {"LEPUS_MEMORY_WRITE": "review", "LEPUS_MEMORY_ARCHITECTURE": "legacy"},
+        )
+        first = "山道临时封闭。"
+        second = "因此我改在渡口集合。"
+        self.complete.side_effect = [
+            AssistantMessage("好"),
+            AssistantMessage(
+                json.dumps(
+                    {
+                        "atoms": [
+                            {"kind": "event", "evidence": first},
+                            {"kind": "decision", "evidence": second},
+                        ],
+                        "links": [{"from": 2, "to": 1, "type": "caused_by"}],
+                    }
+                )
+            ),
+        ]
+        await chat.send(first + second, AsyncMock(), lambda event: None)
+        return chat
+
+    async def test_cli_can_review_a_link_without_new_commands_or_model_calls(self):
+        chat = await self._queued_relation()
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            for item in chat.candidates():
+                _command(chat, f"/approve {item.id}")
+            _command(chat, "/review")
+            await asyncio.to_thread(_command, chat, "/learn inbox")
+        [link] = chat.candidates()
+        self.assertIn("原因", out.getvalue())
+        self.assertGreaterEqual(out.getvalue().count(link.id), 2)
+        with (
+            patch("sys.argv", ["lepus-memory", "candidates"]),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(memory_main(), 0)
+        self.assertIn(link.id, out.getvalue())
+        with (
+            patch("sys.argv", ["lepus-memory", "approve", link.id]),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(memory_main(), 0)
+        self.assertIn("已关联", out.getvalue())
+        with redirect_stdout(io.StringIO()) as episodes:
+            _command(chat, "/episodes")
+        self.assertEqual(episodes.getvalue().count("L1 情境"), 1)
+        self.assertIn("山道临时封闭", episodes.getvalue())
+        self.assertIn("渡口集合", episodes.getvalue())
+        self.assertFalse(chat.candidates())
+        self.assertEqual(self.complete.await_count, 2)
+
+    async def test_tui_can_decline_the_link_without_revoking_either_endpoint(self):
+        chat = await self._queued_relation()
+        app = LepusApp(chat)
+        async with app.run_test(size=(62, 19)) as pilot:
+            await pilot.press("ctrl+r", "y", "y")
+            self.assertIn("关系", str(app.screen.caption.content))
+            [link] = chat.candidates()
+            text = str(app.screen.body.content)
+            for word in ("山道临时封闭", "原因", "渡口集合"):
+                self.assertIn(word, text)
+            for key in (link.id, link.source.id, link.target.id, chat.session_id):
+                self.assertNotIn(key, text)
+            await pilot.press("n")
+            self.assertFalse(chat.candidates())
+            self.assertEqual(chat.episode_details(show_ids=False).count("L1 情境"), 2)
+        with open_session(self.home, "read") as session:
+            self.assertEqual(
+                len(AtomicStore(session.db, Path.cwd(), "read").recent()), 2
+            )
+
     async def _queued_change(self):
-        chat = Conversation("change", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        chat = Conversation(
+            "change",
+            {},
+            {"LEPUS_MEMORY_WRITE": "review", "LEPUS_MEMORY_ARCHITECTURE": "legacy"},
+        )
         with open_session(self.home, "seed") as session:
             old = AtomicStore(session.db, Path.cwd(), "seed", now=lambda: 1).record(
                 "白鹭的主分支为 oak。"
@@ -1611,6 +1700,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store.get(old.id, at=1).version, 2)
 
     def test_review_cli_shows_evidence_without_automatic_promotion(self):
+        os.environ["LEPUS_MEMORY_ARCHITECTURE"] = "legacy"
         entry = {
             "content": "使用 uv",
             "kind": "fact",
@@ -1707,7 +1797,9 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_next_turn_and_offline_reviews_honor_tightened_dotenv_policy(self):
         env = Path(".env")
-        env.write_text("LEPUS_MEMORY_WRITE=review\nLEPUS_SKILL_LEARNING=review\n")
+        env.write_text(
+            "LEPUS_MEMORY_ARCHITECTURE=legacy\nLEPUS_MEMORY_WRITE=review\nLEPUS_SKILL_LEARNING=review\n"
+        )
         chat = Conversation("live", {})
         self.complete.side_effect = [
             AssistantMessage("收到"),
@@ -1760,7 +1852,11 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         self.complete.side_effect = respond
-        chat = Conversation("committed", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        chat = Conversation(
+            "committed",
+            {},
+            {"LEPUS_MEMORY_WRITE": "review", "LEPUS_MEMORY_ARCHITECTURE": "legacy"},
+        )
         app = LepusApp(chat)
         async with app.run_test() as pilot:
             await pilot.press("a", "enter")
@@ -1810,7 +1906,11 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(app.chat.history), 2)
 
     async def test_tui_upper_memory_requires_separate_review_of_profile(self):
-        chat = Conversation("start", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        chat = Conversation(
+            "start",
+            {},
+            {"LEPUS_MEMORY_WRITE": "review", "LEPUS_MEMORY_ARCHITECTURE": "legacy"},
+        )
         for topic in ("脚本", "服务"):
             prompt = f"我为{topic}选择 uv"
             entry = {
@@ -1848,6 +1948,14 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                 AssistantMessage('{"candidates":[]}'),
             ]
             await chat.send("你好", AsyncMock(), lambda event: None)
+            self.assertNotIn(
+                "工具=uv", self.complete.await_args_list[-2].args[0][0].content
+            )
+            self.complete.side_effect = [
+                AssistantMessage("好"),
+                AssistantMessage('{"candidates":[]}'),
+            ]
+            await chat.send("我偏好的工具是什么？", AsyncMock(), lambda event: None)
             self.assertIn(
                 "工具=uv", self.complete.await_args_list[-2].args[0][0].content
             )
@@ -1855,6 +1963,34 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(chat.profile_items())
             self.assertIn("暂无结构化画像", str(app.screen.body.content))
             await pilot.press("escape")
+
+    async def test_tui_shows_profile_evidence_and_rechecks_it_on_approval(self):
+        chat = Conversation("start", {}, {"LEPUS_MEMORY_ARCHITECTURE": "legacy"})
+        with open_session(self.home, "fixture") as session:
+            for name in ("Cedar", "Olive"):
+                store = AtomicStore(session.db, Path.cwd(), name)
+                entry = store.record(
+                    f"I chose uv as my package manager for {name}.",
+                    kind="decision",
+                    aliases=[name],
+                    domain="Engineering",
+                )
+        app = LepusApp(chat)
+        async with app.run_test(size=(72, 22)) as pilot:
+            await pilot.press("ctrl+r", "4")
+            self.assertIn("共同记录", str(app.screen.body.content))
+            await pilot.press("5")
+            summary = str(app.screen.body.content)
+            self.assertIn("待核对", summary)
+            self.assertIn("Cedar", summary)
+            self.assertIn("Olive", summary)
+            self.assertNotIn(entry.id, summary)
+            with open_session(self.home, "fixture") as session:
+                AtomicStore(session.db, Path.cwd(), "change").archive(entry.id, 1)
+            await pilot.press("y")
+            self.assertFalse(chat.profile_items())
+            self.assertIsNone(app.screen.candidate_id)
+        self.complete.assert_not_awaited()
 
     async def test_stale_panel_is_read_only_and_respects_read_policy(self):
         with open_session(self.home, "fixture") as session:

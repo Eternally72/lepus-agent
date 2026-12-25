@@ -12,7 +12,7 @@ from lepus_agent.workspace import (
     open_workspace_directory,
 )
 
-from .base import Permission, Tool, ToolDefinition
+from .base import Permission, Preview, Tool, ToolDefinition
 from .read_file import MAX_FILE_BYTES, MAX_OUTPUT_CHARS
 
 MAX_VISITS = 4096
@@ -102,7 +102,9 @@ async def discover_files(
 def _report(lines: list[str], truncated: bool, limit: int) -> str:
     text = "\n".join(lines[:limit])
     if truncated or len(lines) > limit or len(text) > MAX_OUTPUT_CHARS:
-        return text[: MAX_OUTPUT_CHARS - 40] + "\n[结果已截断，请缩小目录或匹配范围]"
+        return Preview(
+            text[: MAX_OUTPUT_CHARS - 40] + "\n[结果已截断，请缩小目录或匹配范围]", text
+        )
     return text or "未发现匹配项"
 
 

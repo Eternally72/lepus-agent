@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from rich.markdown import Markdown
 
+from lepus_agent.application.migrations import open_state
 from lepus_agent.application.runtime import open_local_memory, open_registry
 from lepus_agent.application.schedule_history import has_work
 from lepus_agent.cli import (
@@ -22,22 +23,31 @@ from lepus_agent.cli import (
     edit_from_model,
     scheduled_turns,
 )
+from lepus_agent.commands.maintenance import MemoryMaintenance
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
 from lepus_agent.learning.inbox import describe_inbox
-from lepus_agent.memory.candidates import Candidate, decide, pending
 from lepus_agent.memory.display import describe_due
 from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.engine import MemoryEngine
+from lepus_agent.memory.episodes import describe_episodes
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import Profile, declare, profiles, review_profile
+from lepus_agent.memory.reviews import ReviewItem, pending_reviews
+from lepus_agent.memory.reviews import review as review_memory
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.schedules.commands import manage, run_summary
-from lepus_agent.sessions.history import SessionSummary, list_sessions, read_history
+from lepus_agent.sessions.history import (
+    SessionSummary,
+    list_sessions,
+    read_history,
+    select_session,
+    selected_session,
+)
 from lepus_agent.sessions.summary import read_digest
 from lepus_agent.skills import (
     ReviewInstall,
@@ -84,7 +94,17 @@ def tool_overrides(args: argparse.Namespace | None = None) -> dict[str, Permissi
 
 def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)
-    parser.add_argument("--session", help="指定会话名称或 ID，默认新建会话")
+    sessions = parser.add_mutually_exclusive_group()
+    sessions.add_argument(
+        "--session", help="指定会话名称或 ID，默认续接当前工作区的上次会话"
+    )
+    sessions.add_argument(
+        "--new",
+        action="store_const",
+        const=uuid4().hex,
+        dest="session",
+        help="新建空白会话",
+    )
     parser.add_argument(
         "--no-loop-detection",
         dest="detect_loops",
@@ -105,14 +125,14 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--memory-write",
-        choices=("explicit", "review", "off"),
-        help="长期记忆写入模式，review 模式额外请求一次模型提取待审候选",
+        choices=("auto", "explicit", "review", "off"),
+        help="会话记忆默认 auto 自动保存，review 逐条审核，explicit 只按指令写入，off 关闭",
     )
     graph = parser.add_mutually_exclusive_group()
     graph.add_argument(
         "--memory-graph",
         action=argparse.BooleanOptionalAction,
-        help="启用或关闭 PPR 图扩散",
+        help="启用或关闭图检索",
     )
     graph.add_argument(
         "--memory-graph-mode",
@@ -276,14 +296,23 @@ class Conversation:
         self.settings: Settings | None = None
         self.configuration_error = ""
         self._load_settings()
+        self.memory_jobs = MemoryMaintenance(
+            self.home, memory_options, self._scheduled_grants
+        )
         self.maintenance = IdleMaintenance(
             self.home, self.overrides, memory_options, skill_activation
         )
-        self.select(session_id)
+        self.select(
+            selected_session(self.home, Path.cwd())
+            if session_id is None
+            else session_id,
+            persist=False,
+        )
 
     def _load_settings(self) -> None:
         try:
             settings = Settings.load(
+                terminal=True,
                 memory_options=self.memory_options,
                 skill_activation=self.skill_activation,
             )
@@ -349,7 +378,11 @@ class Conversation:
         mode = self.settings.memory
         graph = ""
         if mode.read != "off" and mode.graph_mode != "off":
-            graph = " + 自适应 PPR" if mode.graph_mode == "auto" else " + PPR"
+            graph = (
+                " + 跨会话线索"
+                if mode.architecture == "session"
+                else (" + 自适应 PPR" if mode.graph_mode == "auto" else " + PPR")
+            )
         return f"记忆 {mode.read}/{mode.write}{graph} · 会话仍保存"
 
     def sessions(self) -> list[SessionSummary]:
@@ -357,7 +390,8 @@ class Conversation:
 
     def _memory_policy(self) -> MemoryPolicy:
         return MemoryPolicy.from_values(
-            environment(expected_home=self.home) | (self.memory_options or {})
+            environment(expected_home=self.home) | (self.memory_options or {}),
+            terminal=True,
         )
 
     @property
@@ -371,6 +405,7 @@ class Conversation:
         # A long-lived terminal may have started before the user changed .env.
         try:
             settings = Settings.load(
+                terminal=True,
                 memory_options=self.memory_options,
                 skill_activation=self.skill_activation,
             )
@@ -446,7 +481,9 @@ class Conversation:
                 self.home,
                 workspace,
                 uuid4().hex,
-                MemoryPolicy.from_values(values | (self.memory_options or {})),
+                MemoryPolicy.from_values(
+                    values | (self.memory_options or {}), terminal=True
+                ),
             )
             policy = ToolPolicy(
                 self.overrides, confirm, search_url=values.get("LEPUS_SEARCH_URL")
@@ -480,9 +517,42 @@ class Conversation:
         with open_local_memory(self.home) as store:
             yield store, policy
 
-    def candidates(self) -> list[Candidate]:
+    def collection(self, mode: str | None = None) -> str:
+        from .memory.privacy import session_collection
+
         with self._inspect() as (store, policy):
-            return pending(store.db, Path(store.workspace), policy)
+            if policy.architecture != "session":
+                raise ValueError("仅会话记忆支持此设置")
+            status = session_collection(
+                store.db, Path(store.workspace), self.session_id, mode
+            )
+        return {
+            "on": "本会话允许自动整理，仍受全局读写策略限制。",
+            "off": "本会话自动整理已关闭，未处理的队列已撤销。已有候选和普通聊天历史保留。",
+            "skip": "下一轮成功对话将跳过自动整理，普通聊天历史仍保存。",
+        }[status]
+
+    def prediction_feedback(self, *, restore: bool = False) -> str:
+        from .memory.feedback import prediction_feedback
+
+        with self._inspect() as (store, policy):
+            return prediction_feedback(store, policy, self.session_id, restore=restore)
+
+    def automatic_changes(self, *, undo: bool = False) -> str:
+        from .memory.automatic import automatic_changes, undo_automatic
+
+        with self._inspect() as (store, policy):
+            return (
+                undo_automatic(store, policy)
+                if undo
+                else automatic_changes(store, policy)
+            )
+
+    def candidates(self) -> list[ReviewItem]:
+        with self._inspect() as (store, policy):
+            return pending_reviews(
+                store.db, Path(store.workspace), policy, now=store.now
+            )
 
     def review(
         self,
@@ -494,9 +564,8 @@ class Conversation:
         target_version: int | None = None,
     ) -> str:
         with self._inspect() as (store, policy):
-            item = decide(
-                store.db,
-                Path(store.workspace),
+            return review_memory(
+                store,
                 policy,
                 candidate_id,
                 approve=approve,
@@ -504,7 +573,27 @@ class Conversation:
                 target_memory_id=target_memory_id,
                 target_version=target_version,
             )
-            return f"已保存记忆 {item.id} v{item.version}" if item else "已拒绝候选"
+
+    @property
+    def session_mode(self) -> bool:
+        return self._memory_policy().architecture == "session"
+
+    def session_details(self, view: str, *, show_ids: bool = True) -> str:
+        from .application.session_memory import read_sessions
+
+        if self._memory_policy().read == "off":
+            raise ValueError("已关闭长期记忆读取")
+        return read_sessions(self.home, Path.cwd(), time()).describe(
+            view, show_ids=show_ids
+        )
+
+    def episode_details(self, *, show_ids: bool = True) -> str:
+        if self.session_mode:
+            return self.session_details("episodes", show_ids=show_ids)
+        with self._inspect() as (store, policy):
+            if policy.read == "off":
+                raise ValueError("已关闭长期记忆读取")
+            return describe_episodes(store, show_ids=show_ids)
 
     def topic_details(self, label: str | None = None, *, show_ids: bool = True) -> str:
         with self._inspect() as (store, policy):
@@ -560,11 +649,15 @@ class Conversation:
         digest = read_digest(self.home, Path.cwd(), self.session_id)
         return digest.render() or "本会话尚无压缩摘要"
 
-    def select(self, session_id: str | None = None) -> None:
+    def select(self, session_id: str | None = None, *, persist: bool = True) -> None:
         if session_id is not None and not session_id.strip():
             raise ValueError("会话名称不能为空")
         messages = read_history(self.home, session_id, Path.cwd()) if session_id else []
-        self.session_id = session_id or uuid4().hex
+        selected = session_id or uuid4().hex
+        if persist:
+            with open_state(self.home) as db:
+                select_session(db, Path.cwd(), selected)
+        self.session_id = selected
         self.history: list[tuple[str, str]] = []
         self.events.clear()
         for message in messages:

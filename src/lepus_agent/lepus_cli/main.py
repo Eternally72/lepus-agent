@@ -13,11 +13,13 @@ from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import ask
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, switch_session
+from lepus_agent.commands.maintenance import INTERVAL, MemoryMaintenance
 from lepus_agent.commands.registry import Request, Surface, parse
 from lepus_agent.config import Settings, profile_home
 from lepus_agent.events import RunEvent
 from lepus_agent.lepus_cli import skills
 from lepus_agent.observability import report
+from lepus_agent.sessions.history import selected_session
 from lepus_agent.skills import learn_commands
 from lepus_agent.skills.commands import parse_slash
 from lepus_agent.skills.releases import ReleasePreview
@@ -133,7 +135,9 @@ def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None
 def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") -> None:
     request = parse(line, surface) if isinstance(line, str) else line
     command, line, name = request.name, request.text, request.argument
-    if request.route == "workflow":
+    if request.route == "consolidate":
+        print(asyncio.run(chat.memory_jobs.run()))
+    elif request.route == "workflow":
         print(asyncio.run(chat.workflow_command(line)))
     elif command == "/plugin":
         print(asyncio.run(chat.plugin_command(line)))
@@ -175,6 +179,8 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
         parts = name.split()
         if len(parts) == 1:
             print(chat.review(parts[0], approve=command == "/approve"))
+        elif command == "/approve" and len(parts) == 2 and parts[1] == "align":
+            print(chat.review(parts[0], approve=True, action="align"))
         elif (
             command == "/approve"
             and len(parts) == 4
@@ -192,7 +198,7 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
             )
         else:
             raise ValueError(
-                "使用 /approve 候选ID [update|correct 目标ID 版本] 或 /reject 候选ID"
+                "使用 /approve 候选ID [align 或 update|correct 目标ID 版本] 或 /reject 候选ID"
             )
     else:
         print(describe(chat, request, surface))
@@ -322,7 +328,11 @@ def main() -> int:
                 detect_loops=args.detect_loops,
             )
             if args.prompt is None:
-                return _interactive(chat, args.trace)
+                chat.memory_jobs.start_cli()
+                try:
+                    return _interactive(chat, args.trace)
+                finally:
+                    chat.memory_jobs.stop()
             _command(chat, request, "once")
             return 0
         overrides = tool_overrides(args)
@@ -334,12 +344,20 @@ def main() -> int:
                 print(task)
                 return 0
         settings = Settings.load(
-            memory_options=memory_options(args), skill_activation=args.skills
+            terminal=True,
+            memory_options=memory_options(args),
+            skill_activation=args.skills,
         )
+        if settings.memory.collects_sessions:
+            # Repeated one-shot invocations must not turn consolidation into a per-turn call.
+            jobs = MemoryMaintenance(
+                settings.home, memory_options(args), lambda: overrides
+            )
+            asyncio.run(jobs.check(min_age=INTERVAL))
         session_id = args.session
         if not (task and task.resume):
             if session_id is None:
-                session_id = uuid4().hex
+                session_id = selected_session(settings.home, Path.cwd()) or uuid4().hex
             print(f"会话 ID：{session_id}", file=sys.stderr)
         asyncio.run(
             ask(

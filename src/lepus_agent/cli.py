@@ -57,6 +57,7 @@ async def ask(
             provider,
             **_turn_options(settings, policy, detect_loops),
             session_id=session_id,
+            select_session=True,
             on_event=on_event,
             on_answer=on_answer,
             resumable=resumable,

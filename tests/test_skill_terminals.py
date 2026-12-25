@@ -241,7 +241,8 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("用户评价有帮助", content)
         self.assertIn("用户纠正 · local", content)
         self.assertNotIn("行号", content)
-        self.assertIn("暂无", self.cli("/learn observations here"))
+        self.assertIn("用户纠正", self.cli("/learn observations here"))
+        self.assertIn("暂无", self.cli("--new", "/learn observations here"))
         self.assertIn("已清除", self.cli(*session, "/learn feedback 1 clear"))
         self.assertNotIn("用户评价", self.cli(*session, "/learn observations here"))
         for command in (
@@ -278,7 +279,8 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
                 any(other in result for other in labels.values() if other != label)
             )
         self.assertIn("技能候选", self.cli(stdin="/learn observations skill\n/exit\n"))
-        self.assertIn("暂无", self.cli("/learn observations here skill"))
+        self.assertIn("技能候选", self.cli("/learn observations here skill"))
+        self.assertIn("暂无", self.cli("--new", "/learn observations here skill"))
         for invalid in ("here draft", "skill memory", "here here", "here skill extra"):
             self.cli(*session, f"/learn observations {invalid}", code=1)
         self.cli("/learn publish draft/1", code=1)
@@ -298,7 +300,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("待积累", waiting)
         self.assertNotIn("按标签", waiting)
         key = waiting.split()[0]
-        self.cli("/learn mark last priority", code=1)
+        self.cli("--new", "/learn mark last priority", code=1)
         self.cli(*session, "--skills", "off", "/learn mark 1 priority", code=1)
         self.cli(*session, stdin="/learn mark last priority\n/exit\n")
         self.assertIn("暂无", self.cli("/learn proposals"))
@@ -1402,8 +1404,8 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.connect.assert_not_called()
 
     def test_empty_auto_and_temporary_off_keep_the_original_request(self):
-        self.cli("--skills", "explicit", TASK)
-        self.cli("--skills", "auto", TASK)
+        self.cli("--new", "--skills", "explicit", TASK)
+        self.cli("--new", "--skills", "auto", TASK)
         self.install()
         os.environ["LEPUS_SKILL_ACTIVATION"] = "auto"
         self.cli("--skills", "off", PROMPT)

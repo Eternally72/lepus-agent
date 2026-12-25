@@ -28,6 +28,15 @@ class MemoryCliTests(unittest.TestCase):
             self.assertEqual(main(), expected, err.getvalue())
             return (err if expected else out).getvalue().strip()
 
+    def test_episodes_preserve_repeated_events(self):
+        os.environ["LEPUS_MEMORY_ARCHITECTURE"] = "legacy"
+        for date in ("2026-10-01", "2026-11-01"):
+            self.command("add", "周末骑行", "--kind", "event", "--occurred", date)
+        text = self.command("episodes")
+        self.assertEqual(text.count("L1 情境"), 2)
+        for date in ("2026-10-01", "2026-11-01"):
+            self.assertIn(date, text)
+
     def test_offline_project_and_global_history(self):
         item = self.command("add", "青禾旧方案", "--from", "2025-01-01", "--id-only")
         self.command("update", item, "青禾新方案", "--version", "1")
@@ -126,6 +135,42 @@ class MemoryCliTests(unittest.TestCase):
         os.environ["LEPUS_MEMORY_READ"] = "off"
         for cmd in ("domains", "profile"):
             self.assertIn("关闭", self.command(cmd, expected=1))
+
+    def test_topic_listing_collapses_identical_members_but_keeps_label_lookups(self):
+        for text in ("研磨用粗粉。", "水温保持九十度。"):
+            self.command(
+                "add", text, "--topic", "咖啡", "--topic", "法压壶", "--domain", "冲泡"
+            )
+        grouped = self.command("topics")
+        self.assertEqual(grouped.count("研磨用粗粉。"), 1)
+        for name in ("咖啡", "法压壶"):
+            self.assertIn(name, grouped)
+            self.assertIn("水温保持九十度。", self.command("topics", name))
+        summary = self.command("domains")
+        self.assertIn("L1", summary)
+        self.assertNotIn("研磨用粗粉。", summary)
+
+    def test_implicit_practice_is_distinct_from_a_confirmed_profile(self):
+        for name in ("青禾", "白鹭"):
+            self.command(
+                "add",
+                f"我在{name}选择 uv 作为打包工具。",
+                "--topic",
+                name,
+                "--kind",
+                "decision",
+                "--domain",
+                "开发",
+            )
+        summary = self.command("domains", "开发")
+        self.assertIn("共同记录", summary)
+        self.assertNotIn("已确认", summary)
+        profile = self.command("profile")
+        self.assertIn("待核对", profile)
+        self.assertIn("L2", profile)
+        self.command("confirm-profile", profile.split()[0])
+        self.assertIn("已确认", self.command("profile"))
+        self.assertIn("不同场景下的选择", self.command("profile"))
 
     def test_validation_and_update_drop_unverified_signals(self):
         self.command("add", "旧内容", "--signal", "not a pair", expected=1)

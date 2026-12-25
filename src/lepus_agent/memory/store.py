@@ -18,6 +18,7 @@ from lepus_agent.tracing import Observer, Trace, trace_for
 
 from .lifecycle import assess, validate_ratings
 from .policy import DEFAULT_POLICY, RetrievalConfig
+from .temporal import EventWindow
 
 type Clock = Callable[[], float]
 
@@ -95,6 +96,7 @@ class View:
     workspace: str
     history: bool = False
     at: float | None = None
+    events: EventWindow | None = None
 
     def predicate(self) -> tuple[str, tuple]:
         _timestamp(self.at)
@@ -104,12 +106,24 @@ class View:
         if self.history:
             return visible, (self.workspace,)
         at = time() if self.at is None else self.at
-        return (
+        where = (
             visible
             + """ AND m.archived=0 AND v.closed_by IS NOT 'corrected'
-            AND v.valid_from<=? AND (v.valid_until IS NULL OR v.valid_until>?)""",
-            (self.workspace, at, at),
+            AND v.valid_from<=? AND (v.valid_until IS NULL OR v.valid_until>?)"""
         )
+        params = (self.workspace, at, at)
+        if self.events:
+            if self.events.spanning:
+                where += " AND (v.id IN (SELECT value FROM json_each(?)) OR v.occurred_at>=?) AND v.occurred_at<?"
+                params += (json.dumps(self.events.spanning),)
+            else:
+                where += " AND v.occurred_at>=? AND v.occurred_at<?"
+            if self.events.mode == "plans":
+                where += " AND m.kind='plan'"
+            elif self.events.mode == "actual":
+                where += " AND m.kind!='plan'"
+            params += (self.events.start, self.events.stop)
+        return where, params
 
 
 def _timestamp(value: float | None) -> None:
@@ -189,6 +203,24 @@ class AtomicStore:
     def view(self, history: bool = False, at: float | None = None) -> View:
         return View(
             self.workspace, history, at if history or at is not None else self.now()
+        )
+
+    @property
+    def supports_cards(self) -> bool:
+        return (
+            self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_cards'"
+            ).fetchone()
+            is not None
+        )
+
+    @property
+    def card_sources(self) -> str:
+        # Read-only tools can inspect a profile before its first upgrade.
+        return (
+            "memory_cards"
+            if self.supports_cards
+            else "(SELECT NULL AS version_id, NULL AS session_id WHERE 0)"
         )
 
     def memory(self, row: tuple) -> Memory:
@@ -286,6 +318,15 @@ class AtomicStore:
                 "INSERT OR IGNORE INTO memory_edges VALUES(?,?,?,?)",
                 (dst, src, relation, RELATIONS[relation]),
             )
+
+    def link(self, source: Memory, target: Memory, relation: str) -> None:
+        """Connect two current versions in this project, without creating a new fact."""
+        with write_transaction(self.db):
+            left = self._editable(source.id, source.version)
+            right = self._editable(target.id, target.version)
+            if left.status() != "active" or right.status() != "active":
+                raise ValueError("只能关联当前有效的记忆版本")
+            self._edge(left.rowid, right.rowid, relation)
 
     def _insert(
         self,
@@ -409,6 +450,8 @@ class AtomicStore:
         declared: bool = False,
         importance: float | None = None,
         confidence: float | None = None,
+        card_session: str | None = None,
+        card_title: str = "用户指定",
     ) -> Memory:
         validate_ratings(importance, confidence)
         content, aliases = _validate(content, [] if aliases is None else aliases)
@@ -421,8 +464,11 @@ class AtomicStore:
             _timestamp(timestamp)
         workspace = "" if global_scope else self.workspace
         operation = operation or uuid4().hex
+        isolated = card_session is not None
+        if isolated and (not card_session or global_scope):
+            raise ValueError("会话情境只允许项目作用域")
         fingerprint = _fingerprint(
-            "record",
+            *(("episode", card_session, card_title) if isolated else ("record",)),
             workspace,
             kind,
             content,
@@ -443,27 +489,32 @@ class AtomicStore:
             existing = self._existing(operation, fingerprint)
             if existing:
                 return written(info, existing, "idempotent")
-            row = self.db.execute(
-                f"""SELECT m.id,v.id,v.importance,v.confidence FROM {TABLES}
+            row = (
+                None
+                if isolated
+                else self.db.execute(
+                    f"""SELECT m.id,v.id,v.importance,v.confidence FROM {TABLES}
                 WHERE m.workspace=? AND m.archived=0 AND v.version=m.version AND m.kind=?
                 AND v.content=? AND v.aliases=? AND v.occurred_at IS ? AND v.valid_until IS ?
                 AND (v.valid_from=? OR (? IS NULL AND v.valid_from<=?))
-                AND v.domain=? AND v.signal=? AND v.declared=? LIMIT 1""",
-                (
-                    workspace,
-                    kind,
-                    content,
-                    json.dumps(aliases, ensure_ascii=False),
-                    occurred_at,
-                    valid_until,
-                    valid_from,
-                    valid_from,
-                    self.now(),
-                    domain,
-                    signal,
-                    declared,
-                ),
-            ).fetchone()
+                AND v.domain=? AND v.signal=? AND v.declared=?
+                AND NOT EXISTS(SELECT 1 FROM {self.card_sources} WHERE version_id=v.id) LIMIT 1""",
+                    (
+                        workspace,
+                        kind,
+                        content,
+                        json.dumps(aliases, ensure_ascii=False),
+                        occurred_at,
+                        valid_until,
+                        valid_from,
+                        valid_from,
+                        self.now(),
+                        domain,
+                        signal,
+                        declared,
+                    ),
+                ).fetchone()
+            )
             if row:
                 memory_id, rowid, previous_importance, previous_confidence = row
                 if (importance is not None and importance != previous_importance) or (
@@ -487,8 +538,18 @@ class AtomicStore:
                     domain,
                     signal,
                     declared,
+                    link_aliases=not isolated,
                     importance=importance,
                     confidence=confidence,
+                )
+            if isolated:
+                self.db.execute(
+                    "INSERT INTO memory_cards(version_id,session_id,title) VALUES(?,?,?)",
+                    (rowid, card_session, card_title),
+                )
+                self.db.execute(
+                    "UPDATE memory_fts SET aliases=aliases||' '||? WHERE rowid=?",
+                    (" ".join(terms(card_title)), rowid),
                 )
             if related_id is not None:
                 other = self.get(related_id)
@@ -500,15 +561,25 @@ class AtomicStore:
                 info, self.get(memory_id, history=True), "merged" if row else "created"
             )
 
-    def merge_source(self, memory_id: str, version: int, *, operation: str) -> Memory:
-        """Attach another reviewed source without replacing the version's metadata."""
-        fingerprint = _fingerprint("merge", self.workspace, memory_id, version)
+    def merge_source(
+        self, memory_id: str, version: int, *, operation: str, domain: str = ""
+    ) -> Memory:
+        """A reviewed source can fill an empty category, never relabel a fact."""
+        domain, _ = classify(domain, "")
+        key = ("merge", self.workspace, memory_id, version)
+        fingerprint = _fingerprint(*key, domain) if domain else _fingerprint(*key)
         with self.mutation("merge", operation) as info, write_transaction(self.db):
             if existing := self._existing(operation, fingerprint):
                 return written(info, existing, "idempotent")
             item = self._editable(memory_id, version)
             if item.status() != "active" or item.declared:
                 raise ValueError("只能合并当前有效的项目事实")
+            if domain and not item.domain:
+                self.db.execute(
+                    "UPDATE memory_versions SET domain=? WHERE id=? AND domain=''",
+                    (domain, item.rowid),
+                )
+                item = self.get(memory_id)
             self._source(item.rowid, operation, fingerprint)
             return written(info, item, "merged")
 
@@ -519,6 +590,7 @@ class AtomicStore:
         content: str,
         *,
         correction: bool = False,
+        effective_at: float | None = None,
         aliases: list[str] | None = None,
         valid_until: float | None = None,
         operation: str | None = None,
@@ -531,6 +603,9 @@ class AtomicStore:
     ) -> Memory:
         validate_ratings(importance, confidence)
         _timestamp(valid_until)
+        _timestamp(effective_at)
+        if effective_at is not None and correction:
+            raise ValueError("纠错继承原有效期，不能另设生效日期")
         operation = operation or uuid4().hex
         fingerprint = _fingerprint(
             "revise",
@@ -541,6 +616,7 @@ class AtomicStore:
             aliases,
             correction,
             valid_until,
+            *(("effective_at", effective_at) if effective_at is not None else ()),
             *((domain, signal, declared) if domain is not None or signal else ()),
             *(
                 (importance, confidence)
@@ -561,10 +637,12 @@ class AtomicStore:
                 raise ValueError("请用 declare 修改明确声明")
             if old.archived:
                 raise ValueError("请先恢复归档记忆")
+            if old.closed_by in ("corrected", "superseded"):
+                raise ValueError("旧版本已被替代，请核对当前记忆")
             content, aliases = _validate(
                 content, old.aliases if aliases is None else aliases
             )
-            start = self.now()
+            start = self.now() if effective_at is None else effective_at
             if correction:
                 start = old.valid_from
                 if valid_until is None:
@@ -574,6 +652,10 @@ class AtomicStore:
                     (old.rowid,),
                 )
             else:
+                if old.valid_from > self.now():
+                    raise ValueError("已有尚未生效的版本，请先核对")
+                if old.valid_until is not None and start >= old.valid_until:
+                    raise ValueError("生效日期超出原有效期")
                 if old.valid_from >= start:
                     raise ValueError("尚未生效的记忆请使用纠正")
                 self.db.execute(
@@ -584,6 +666,10 @@ class AtomicStore:
             self.db.execute(
                 "UPDATE memories SET version=version+1 WHERE id=?", (memory_id,)
             )
+            card = self.db.execute(
+                f"SELECT session_id FROM {self.card_sources} WHERE version_id=?",
+                (old.rowid,),
+            ).fetchone()
             rowid = self._insert(
                 memory_id,
                 version + 1,
@@ -597,7 +683,15 @@ class AtomicStore:
                 declared,
                 importance=old.importance if importance is None else importance,
                 confidence=confidence,
+                link_aliases=not card,
             )
+            # Carry only session ownership. Superseded names and quotes cannot
+            # support the new text without a fresh review.
+            if card:
+                self.db.execute(
+                    "INSERT INTO memory_cards(version_id,session_id,title) VALUES(?,?,'已修订')",
+                    (rowid, card[0]),
+                )
             self._source(rowid, operation, fingerprint)
             return written(
                 info,
@@ -648,7 +742,50 @@ class AtomicStore:
                 "UPDATE memories SET archived=? WHERE id=?",
                 (int(not restore), memory_id),
             )
+            if any(
+                r[1] == "shelved_at"
+                for r in self.db.execute("PRAGMA table_info(memory_cards)")
+            ):
+                self.db.execute(
+                    "UPDATE memory_cards SET shelved_at=NULL,last_cited=? WHERE version_id=?",
+                    (self.now() if restore else None, item.rowid),
+                )
             written(info, item, "restored" if restore else "archived")
+
+    def _erase_dependents(self, item: Memory) -> None:
+        # A reviewed descendant can repeat the forgotten fact. Remove exactly its
+        # derived version, retaining any later, independently edited version.
+        if not self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='memory_card_inputs'"
+        ).fetchone():
+            return
+        rows = self.db.execute(
+            """WITH RECURSIVE affected(id) AS (
+            SELECT i.child FROM memory_card_inputs i JOIN memory_versions v ON v.id=i.parent WHERE v.memory_id=?
+            UNION SELECT i.child FROM memory_card_inputs i JOIN affected a ON a.id=i.parent)
+            SELECT v.id,v.memory_id,v.content,m.version FROM affected a
+            JOIN memory_versions v ON v.id=a.id JOIN memories m ON m.id=v.memory_id
+            WHERE m.workspace=? ORDER BY v.id DESC""",
+            (item.id, item.workspace),
+        ).fetchall()
+        for rowid, key, text, latest in rows:
+            self.db.execute(
+                "INSERT OR IGNORE INTO memory_import_blocks VALUES (?,?)",
+                (item.workspace, content_digest(text)),
+            )
+            self.db.execute(
+                """INSERT OR IGNORE INTO memory_forgotten
+                     SELECT turn_id,operation_id FROM memory_sources WHERE version_id=?""",
+                (rowid,),
+            )
+            if latest == 1:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO memory_import_blocks VALUES (?,?)",
+                    (item.workspace, _fingerprint("id", key)),
+                )
+                self.db.execute("DELETE FROM memories WHERE id=?", (key,))
+            else:
+                self.db.execute("DELETE FROM memory_versions WHERE id=?", (rowid,))
 
     def forget(
         self, memory_id: str, version: int, *, allow_global: bool = False
@@ -656,6 +793,7 @@ class AtomicStore:
         """Erase structured copies only. The user's transcript remains a separate record."""
         with self.mutation("forget") as info, new_transaction(self.db, write=True):
             item = self._editable(memory_id, version, allow_global=allow_global)
+            self._erase_dependents(item)
             # Old exports may refer to a different version or a remapped ID.
             digests = {_fingerprint("id", memory_id)}
             digests.update(

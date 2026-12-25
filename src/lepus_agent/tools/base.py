@@ -10,6 +10,18 @@ class Permission(StrEnum):
     DENY = "deny"
 
 
+class Preview(str):
+    """A bounded model result with the authorized text available to the local recorder."""
+
+    def __new__(cls, visible: str, original: str):
+        value = super().__new__(cls, visible)
+        value.original = original
+        return value
+
+    def __deepcopy__(self, memo):
+        return str(self)
+
+
 class ToolDeclined(Exception):
     """A user rejected a proposed change after the tool's initial inspection."""
 

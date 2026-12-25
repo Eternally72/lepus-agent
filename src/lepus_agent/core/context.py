@@ -142,17 +142,53 @@ def _fit_references(
     selected = {}
     missing = []
     spare = available
+    secondary = []
     for i, ref in enumerate(refs):
         block = "\n\n" + (ref.content if isinstance(ref, MemoryReference) else ref)
         cost = size(block)
         full.append((block, cost))
-        if cost <= spare:
+        if isinstance(ref, MemoryReference) and (
+            ref.requires or ref.requires_turn or ref.requires_all
+        ):
+            secondary.append(i)
+        elif cost <= spare:
             selected[i] = full[i]
             spare -= cost
         elif isinstance(ref, MemoryReference) and ref.compact:
             missing.append(i)
+
+    def with_spare(fitted):
+        if not secondary:
+            return fitted
+        remaining = available - sum(cost for _, cost in fitted.values())
+        included = {
+            source
+            for i in fitted
+            if isinstance(refs[i], MemoryReference)
+            for source in refs[i].sources
+        }
+        turns = {
+            refs[i].turn_id
+            for i in fitted
+            if isinstance(refs[i], MemoryReference) and refs[i].turn_id
+        }
+        for i in secondary:
+            ref = refs[i]
+            if (
+                isinstance(ref, MemoryReference)
+                and (not ref.requires or ref.requires in included)
+                and (not ref.requires_turn or ref.requires_turn in turns)
+                and included.issuperset(ref.requires_all)
+                and full[i][1] <= remaining
+            ):
+                fitted[i] = full[i]
+                # A second hop can use the first only after it actually fits.
+                included.update(ref.sources)
+                remaining -= full[i][1]
+        return fitted
+
     if not missing:
-        return selected
+        return with_spare(selected)
 
     # Reserve everything already included except explicitly deferrable background.
     # Measure both forms with the caller's counter, including protocol separators.
@@ -171,7 +207,7 @@ def _fit_references(
             trial[i] = block, cost
             spare -= cost
     if not any(i in trial for i in missing):
-        return selected
+        return with_spare(selected)
 
     # Restore deferred references, then full IDs wherever there is room.
     for i in selected:
@@ -183,7 +219,7 @@ def _fit_references(
         if extra <= spare:
             trial[i] = full[i]
             spare -= extra
-    return trial
+    return with_spare(trial)
 
 
 class TurnContext:
@@ -306,7 +342,9 @@ class TurnContext:
         *,
         details: dict | None = None,
         planned: Sequence[dict] = (),
+        on_injected: Callable[[Sequence[MemoryReference]], None] | None = None,
     ) -> list[Message]:
+        selected = []
         injected = []
         dropped = []
         compacted = []
@@ -335,6 +373,8 @@ class TurnContext:
                         ):
                             compacted.append(ref.metadata())
                     if i in fitted:
+                        if on_injected and isinstance(ref, MemoryReference):
+                            selected.append(ref)
                         block, cost = fitted[i]
                         remaining -= cost
                         extra += block
@@ -433,4 +473,6 @@ class TurnContext:
                 raise ContextBudgetExceeded(
                     "拼接后的请求超出分词预算，请缩短输入或调整窗口"
                 )
+        if on_injected:
+            on_injected(selected)
         return outbound

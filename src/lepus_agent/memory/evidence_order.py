@@ -2,11 +2,13 @@
 
 import re
 from collections import Counter
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from lepus_agent.shared.lexical import normalize
 
 from .policy import RetrievalConfig
+from .store import COLUMNS, TABLES, AtomicStore, Memory
 
 if TYPE_CHECKING:
     from .retrieval import Hit
@@ -50,6 +52,132 @@ def _mentions(text: str, title: str) -> bool:
     return len(title) >= 4 and bool(
         re.search(r"(?<!\w)" + re.escape(title) + r"(?!\w)", text)
     )
+
+
+def note_references(
+    store: AtomicStore,
+    anchor: Memory,
+    query: str,
+    config: RetrievalConfig,
+    deadline: float,
+    *,
+    unique: bool = False,
+) -> list[tuple[Memory, ...]]:
+    """Read one complete library. Only explicit forward titles can extend a path."""
+    heading, sep, _ = anchor.content.partition("\n")
+    if (
+        not sep
+        or anchor.workspace != store.workspace
+        or normalize(heading) not in anchor.aliases
+        or not store.supports_cards
+        or monotonic() >= deadline
+    ):
+        return []
+    where, params = store.view().predicate()
+    limit = min(64, config.candidate_limit)
+    rows = store.db.execute(
+        f"""SELECT {COLUMNS} FROM {TABLES}
+        JOIN memory_cards c ON v.id=c.version_id
+        JOIN memory_auto_saves a ON a.version_id=v.id
+        WHERE {where} AND m.workspace=? AND m.version=v.version AND v.aliases!='[]'
+          AND c.session_id=(SELECT session_id FROM memory_cards WHERE version_id=?)
+        ORDER BY v.id DESC LIMIT ?""",
+        (*params, store.workspace, anchor.rowid, limit + 1),
+    ).fetchall()
+    if len(rows) > limit:
+        return []  # Cannot disambiguate titles from a partial library.
+    notes = {}
+    for row in rows:
+        item = store.memory(row)
+        title, sep, body = item.content.partition("\n")
+        if sep and normalize(title) in item.aliases:
+            notes[item] = (normalize(title), normalize(body), _names(body, query))
+    if anchor not in notes:
+        return []
+    counts = Counter(title for title, _, _ in notes.values())
+    frequency = Counter(n for _, _, names in notes.values() for n in names)
+    root, text, shared = notes[anchor]
+    if counts[root] != 1:
+        return []
+    ranked = []
+    for item, (title, body, names) in notes.items():
+        if item == anchor:
+            continue
+        if counts[title] != 1:
+            if unique and _mentions(text, title):
+                return []
+            continue
+        if _mentions(text, title):
+            strength = 0
+        elif unique:
+            continue
+        elif _mentions(body, root):
+            strength = 1
+        elif any(
+            frequency[n] == 2 and (" " in n or len(n) >= 6) for n in names & shared
+        ):
+            strength = 2
+        else:
+            continue
+        ranked.append((strength, item.rowid, item))
+    if unique and len(ranked) != 1:
+        return []
+    direct = sorted(ranked)[: min(config.graph_neighbors, config.graph_max_sources)]
+    paths = [(anchor, m) for _, _, m in direct]
+    if monotonic() >= deadline:
+        return []
+    if config.graph_hops < 2 or len(paths) >= config.graph_max_sources:
+        return paths
+    seen = {anchor, *(path[-1] for path in paths)}
+    for strength, _, bridge in direct:
+        if strength or monotonic() >= deadline:
+            break
+        body = notes[bridge][1]
+        # Avoid a cycle, an ambiguous title, or guessing between divergent branches.
+        targets = [
+            m
+            for m, (title, _, _) in notes.items()
+            if m not in seen and _mentions(body, title)
+        ]
+        if len(targets) == 1 and counts[notes[targets[0]][0]] == 1:
+            paths.append((anchor, bridge, targets[0]))
+            seen.add(targets[0])
+            if len(paths) >= config.graph_max_sources:
+                break
+    return paths
+
+
+def field_chain(store, hits, query, detail, config):
+    """A compound subject can start with a note title. Only offer a whole, unique chain."""
+    if (
+        not detail.fields
+        or len(hits) != 1
+        or not hits[0].direct
+        or config.graph_hops < 2
+        or config.graph_max_sources < 2
+        or not config.graph_weight
+        or config.diversity_enabled
+    ):
+        return ()
+    root = hits[0].memory
+    title, sep, body = root.content.partition("\n")
+    title = normalize(title)
+    if (
+        not sep
+        or len(title) < 3
+        or not detail.subject.startswith(title)
+        or any(field in normalize(body) for field in detail.fields)
+    ):
+        return ()
+    paths = note_references(
+        store,
+        root,
+        query,
+        config,
+        monotonic() + config.graph_timeout_ms / 1000,
+        unique=True,
+    )
+    return paths[-1] if paths and len(paths[-1]) == 3 else ()
 
 
 def group_notes(

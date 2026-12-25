@@ -37,3 +37,20 @@ EVENT_SKILLS = (
 )
 
 EVENT_SCOPE = "ALTER TABLE run_events ADD COLUMN workspace TEXT"
+
+# A terminal selection is explicit. Schedules, imports and SDK calls never own it.
+ACTIVE_SESSIONS = (
+    """CREATE TABLE active_sessions (
+        workspace TEXT PRIMARY KEY, session_id TEXT NOT NULL
+    )""",
+)
+
+EXECUTION = (
+    """CREATE TABLE execution_evidence(
+        id INTEGER PRIMARY KEY,workspace TEXT NOT NULL,session_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,parent_call TEXT NOT NULL,attempt INTEGER NOT NULL,
+        step INTEGER,recorded_at REAL NOT NULL,role TEXT NOT NULL,status TEXT,
+        tool TEXT,call_id TEXT,arguments TEXT,content TEXT,redacted INTEGER NOT NULL
+    )""",
+    "CREATE INDEX execution_by_turn ON execution_evidence(turn_id,id)",
+)

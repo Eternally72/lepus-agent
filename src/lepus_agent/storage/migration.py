@@ -1,7 +1,7 @@
 """Run an ordered sequence of SQLite migrations as one atomic upgrade."""
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from .transaction import new_transaction
 
@@ -12,7 +12,7 @@ def schema_version(db: sqlite3.Connection) -> int:
 
 def apply_migrations(
     db: sqlite3.Connection,
-    migrations: Sequence[Sequence[str]],
+    migrations: Sequence[Sequence[str | Callable[[sqlite3.Connection], None]]],
     *,
     bootstrap: Sequence[str] = (),
 ) -> None:
@@ -39,6 +39,9 @@ def apply_migrations(
             db.execute(statement)
         for step in migrations[version:]:
             for statement in step:
-                db.execute(statement)
+                if callable(statement):
+                    statement(db)
+                else:
+                    db.execute(statement)
             version += 1
             db.execute(f"PRAGMA user_version={version}")

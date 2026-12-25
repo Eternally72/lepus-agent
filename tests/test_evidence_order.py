@@ -24,6 +24,30 @@ class EvidenceOrderTests(unittest.TestCase):
     def note(self, name, text, **options):
         return self.store.record(name + "\n" + text, aliases=[name], **options)
 
+    def test_semantic_match_survives_an_incidental_function_word(self):
+        item = self.store.record("I went camping in the mountains.")
+        query = "When was the hiking trip?"
+        result = api.recall(self.store, query, automatic=True, dense={item.rowid: 0.74})
+        self.assertEqual([h.memory for h in result.hits], [item])
+        for weak in ({item.rowid: 0.3}, {}, {item.rowid: float("inf")}):
+            self.assertFalse(
+                api.recall(self.store, query, automatic=True, dense=weak).hits
+            )
+
+    def test_age_cannot_push_the_best_semantic_match_out_of_a_crowded_window(self):
+        trip = self.store.record("I went camping in the mountains.", kind="plan")
+        self.store.now = lambda: 366 * 86400
+        for i in range(12):
+            self.store.record(f"The camping equipment list contains {i} bowls.")
+        result = api.recall(
+            self.store,
+            "When did I go camping?",
+            automatic=True,
+            dense={trip.rowid: 0.71},
+            limit=4,
+        )
+        self.assertIn(trip, [h.memory for h in result.hits])
+
     def search(self, automatic=True, graph="auto", **config):
         result = api.recall(
             self.store,

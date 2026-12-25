@@ -26,8 +26,19 @@ class Command:
 COMMANDS = (
     Command("/tasks", "查看任务进度、检查点和待核对操作", "[编号]", "report"),
     Command("/task", "开始、暂停或恢复长任务", "操作 …", "task"),
-    Command("/memory", "查看记忆与审核入口", surfaces=LINE),
-    Command("/memory", "查看记忆与审核候选", surfaces=("tui",), aliases=("/review",)),
+    Command(
+        "/memory",
+        "查看记忆、撤销保存或纠正推断",
+        "[changes|undo|dismiss|restore]",
+        surfaces=LINE,
+    ),
+    Command(
+        "/memory",
+        "查看记忆、撤销保存或纠正推断",
+        "[changes|undo|dismiss|restore]",
+        surfaces=("tui",),
+        aliases=("/review",),
+    ),
     Command(
         "/skills",
         "查看已启用技能，按名称看原文或管理技能库",
@@ -51,16 +62,23 @@ COMMANDS = (
     Command("/usage", "查看模型用量", "[编号]", "report"),
     Command("/budget", "查看会话和项目的 Token 配额", route="report"),
     Command("/context", "查看上下文占用", "[编号]", "report"),
-    Command("/topics", "查看 L1 主题记忆", "[名称]"),
-    Command("/domains", "查看 L2 领域记忆", "[名称]"),
-    Command("/profile", "查看 L3 长期画像和来源"),
+    Command("/episodes", "查看会话情境与来源"),
+    Command("/connections", "查看跨会话同名线索"),
+    Command("/collection", "本会话的自动整理权限，skip 跳过下一轮", "[on|off|skip]"),
+    Command("/consolidate", "整理一批已授权对话，按记忆策略保存", route="consolidate"),
+    Command("/topics", "查看旧版主题记忆", "[名称]"),
+    Command("/domains", "查看旧版领域记忆", "[名称]"),
+    Command("/profile", "查看长期画像和来源"),
     Command("/stale", "查看待复核记忆"),
     Command("/review", "查看待审核记忆候选和证据", surfaces=LINE),
     Command("/declare", "声明或修改项目偏好", "键=值", surfaces=CLI),
     Command("/confirm-profile", "确认推断画像", "ID", surfaces=CLI),
     Command("/reject-profile", "拒绝或撤销推断画像", "ID", surfaces=CLI),
     Command(
-        "/approve", "批准记忆候选", "ID [update|correct 目标ID 版本]", surfaces=CLI
+        "/approve",
+        "批准记忆候选",
+        "ID [align 或 update|correct 目标ID 版本]",
+        surfaces=CLI,
     ),
     Command("/reject", "拒绝记忆候选", "ID", surfaces=CLI),
     Command("/schedule", "管理定时计划与执行结果", "[操作 …]", "schedule"),
@@ -135,6 +153,10 @@ def parse(text: str, surface: Surface) -> Request:
 
 
 _MEMORY = {
+    "/episodes",
+    "/connections",
+    "/collection",
+    "/consolidate",
     "/topics",
     "/domains",
     "/profile",
@@ -158,6 +180,11 @@ def help_text(surface: Surface, *, memory: bool = False, topic: str = "") -> str
             rows.append(f"{command.name} {key}    {label}")
         return "\n".join(rows)
     rows = []
+    if memory:
+        rows.extend(
+            f" /memory {key:<10} {label}"
+            for key, label in actions("/memory", surface).items()
+        )
     for cmd in catalog(surface):
         if memory and cmd.name not in _MEMORY:
             continue

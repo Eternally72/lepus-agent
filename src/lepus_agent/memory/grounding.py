@@ -8,7 +8,8 @@ from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.shared.references import MemoryReference
 
 from .claims import Claim, identify, tentative_quote
-from .identifiers import IDENTIFIER, single_identifier
+from .identifiers import IDENTIFIER, record_text, single_identifier
+from .provenance import approved_spans
 from .query import is_relational
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
 
@@ -288,3 +289,74 @@ def detail_warning(
         "fixed",
         key="unmatched_detail",
     )
+
+
+@dataclass(frozen=True)
+class DetailRequest:
+    """A request for a verbatim statement or a single missing named field."""
+
+    subject: str
+    fields: tuple[str, ...] = ()
+
+    @classmethod
+    def parse(cls, query: str) -> DetailRequest | None:
+        if _MULTIPLE.search(query) or IDENTIFIER.search(query):
+            return None
+        if quote := re.fullmatch(
+            r"(?:请问|关于)?([\w.-]{2,40}?)(?:当时)?(?:的)?(?:原话|原文)(?:是?什么)?\??",
+            query,
+        ):
+            return cls(quote[1])
+        # Scope only questions asking for the value of a named field. A
+        # question inside the subject ("选了什么样的木屋") is free text.
+        subject, _, field = query.partition("的")
+        if (
+            "的" in field
+            or not re.search(r"什么|哪里|哪儿|谁|多少|几号|哪天", field)
+            or re.match(
+                r"我(?:个人|通常|平时|最|更)*(?:偏好|喜欢|习惯|常用|首选)$", subject
+            )
+            or ("在" in subject and "是什么" in field)
+        ):
+            return None
+        match = _NAMED.fullmatch(query)
+        if not match:
+            return None
+        return cls(match["subject"], _fields(match["field"]))
+
+    def matches_action(self, memory: Memory) -> bool:
+        """Allow small wording changes inside the action, not a different subject."""
+        text = record_text(memory)
+        if self.subject in text:
+            return True
+        # Require both ends and at least two thirds of the subject's terms.
+        # Ignore the question's relation cue when measuring that overlap.
+        words = terms(self.subject)
+        present = set(terms(text))
+        return bool(
+            words
+            and words[0] in present
+            and words[-1] in present
+            and 3 * sum(word in present for word in words) >= 2 * len(words)
+        )
+
+    def supplement(self, store: AtomicStore, items: list[Memory]) -> dict[int, str]:
+        """At most one span lookup, only for visible direct hits about this subject."""
+        items = [
+            m
+            for m in items
+            if self.subject in normalize(m.content) or self.subject in m.aliases
+        ]
+        if not items or any(
+            f in normalize(m.content) for m in items for f in self.fields
+        ):
+            return {}
+        versions = {(m.id, m.version): m.rowid for m in items}
+        quotes = {}
+        for span in approved_spans(store, items):
+            text = normalize(span.quote)
+            if self.subject in text and (
+                not self.fields or any(f in text for f in self.fields)
+            ):
+                quotes[versions[span.memory_id, span.version]] = span.quote
+        return quotes

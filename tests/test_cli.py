@@ -72,6 +72,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(complete.await_args.args[0][-1], ToolResult("abc", "hello"))
 
     def test_cancel_during_learning_keeps_single_committed_cli_answer(self):
+        os.environ["LEPUS_MEMORY_ARCHITECTURE"] = "legacy"
         os.environ["LEPUS_MEMORY_WRITE"] = "review"
         with (
             patch("lepus_agent.cli.openai_provider") as connect,
@@ -165,13 +166,16 @@ class CliTests(unittest.TestCase):
             connect.return_value.__aenter__.return_value.complete = complete
             session_id = send("first")
             self.assertTrue(session_id)
-            self.assertNotEqual(send("second"), session_id)
+            self.assertEqual(send("again"), session_id)
+            self.assertNotEqual(send("--new", "second"), session_id)
             self.assertEqual(len(complete.await_args.args[0]), 2)
             self.assertEqual(send("--session", session_id, "third"), session_id)
             self.assertEqual(
                 complete.await_args.args[0][1:],
                 [
                     TextMessage("user", "first"),
+                    AssistantMessage("ok"),
+                    TextMessage("user", "again"),
                     AssistantMessage("ok"),
                     TextMessage("user", "third"),
                 ],

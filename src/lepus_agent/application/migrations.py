@@ -84,6 +84,30 @@ MIGRATIONS = (
     workflows.CANDIDATES,
     workflows.EVALUATIONS + workflows.RELEASES,
     memory.MEMORY_CONTENT_LOOKUP,
+    memory.MEMORY_SPANS,
+    memory.MEMORY_LINK_PROPOSALS,
+    memory.SESSION_MEMORY,
+    sessions.ACTIVE_SESSIONS,
+    memory.CARD_INPUTS,
+    memory.COLLECTION,
+    memory.CARD_CHANGES,
+    memory.BATCH_LIMITS,
+    memory.CHANGE_INDEX,
+    memory.AUTOMATIC,
+    memory.INBOX_PAGING,
+    sessions.EXECUTION
+    + (
+        """CREATE TRIGGER forget_execution AFTER INSERT ON memory_forgotten
+        BEGIN DELETE FROM execution_evidence WHERE turn_id=new.turn_id; END""",
+    ),
+    memory.EVENTS,
+    memory.EMBEDDINGS,
+    memory.RETENTION,
+    memory.EVENT_RANGES,
+    memory.EVIDENCE_ROLES,
+    memory.BEHAVIOR,
+    memory.RAW_RECALL,
+    memory.PREDICTION_FEEDBACK,
 )
 
 

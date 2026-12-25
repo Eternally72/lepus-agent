@@ -211,6 +211,125 @@ class MemoryExperiments(unittest.TestCase):
         self.db.rollback()
         self.assertEqual(len(self.events), count)
 
+    def test_request_wording_cannot_outrank_the_subject_in_a_single_slot(self):
+        topic = self.store.record("My favorite weekend hobby is pottery.")
+        filler = self.store.record(
+            "I collect creative ideas and good ways to help my team."
+        )
+        question = "Can you suggest good creative ideas for pottery?"
+        config = api.RetrievalConfig(candidate_limit=1, recall_limit=1, semantic=False)
+        result = api.recall(
+            self.store, question, automatic=True, graph=False, config=config
+        )
+        self.assertEqual([r.memory for r in result.hits], [topic])
+        self.assertEqual(self.events[-1].data["topic_term_count"], 1)
+        self.assertEqual(
+            api.recall(self.store, question, graph=False, config=config).hits[0].memory,
+            filler,
+        )
+        direct = self.store.record("已保存的别名", aliases=[question])
+        self.assertEqual(
+            api.recall(self.store, question, automatic=True, graph=False, config=config)
+            .hits[0]
+            .memory,
+            direct,
+        )
+
+    def test_open_request_can_consider_a_nearby_paraphrase_but_exact_lookup_cannot(
+        self,
+    ):
+        item = self.store.record("上周末我在山里参加了徒步。")
+        other = self.store.record("去年我认识了新的同事。")
+        scores = {item.rowid: 0.42, other.rowid: 0.28}
+
+        def search(question, automatic):
+            result = api.recall(
+                self.store, question, automatic=automatic, dense=scores, graph=False
+            )
+            return [h.memory for h in result.hits]
+
+        self.assertEqual(search("Can you suggest an outdoor adventure?", True), [item])
+        self.assertEqual(search("Can you suggest an outdoor adventure?", False), [])
+        self.assertEqual(search("Where did I spend Saturday?", True), [])
+        self.assertEqual(search("What did you suggest last time?", True), [])
+
+    def test_advice_can_prioritize_a_strong_paraphrase_with_one_slot(self):
+        topic = self.store.record("I shape clay on a wheel every weekend.")
+        incidental = self.store.record("I passed a pottery shop on the way to work.")
+        result = api.recall(
+            self.store,
+            "Can you suggest pottery projects?",
+            automatic=True,
+            architecture="session",
+            graph=False,
+            dense={topic.rowid: 0.78, incidental.rowid: 0.32},
+            config=api.RetrievalConfig(candidate_limit=1, recall_limit=1),
+        )
+        self.assertEqual([h.memory for h in result.hits], [topic])
+
+    def test_vector_rank_and_gap_do_not_override_the_visible_candidate_budget(self):
+        a, b, c, d, e = [
+            self.store.record(text)
+            for text in ("porcelain", "vase", "sculpture", "engraving", "textile")
+        ]
+        other = api.AtomicStore(self.db, self.root / "other", "elsewhere", now=self.now)
+        hidden = other.record("private")
+        dense = {
+            m.rowid: score
+            for m, score in (
+                (hidden, 0.99),
+                (b, 0.89),
+                (a, 0.85),
+                (c, 0.62),
+                (d, 0.58),
+                (e, 0.1),
+            )
+        }
+        config = api.RetrievalConfig(semantic=True)
+        result = api.recall(
+            self.store, "porcelain", graph=False, dense=dense, config=config
+        )
+        data = self.events[-1].data
+        self.assertEqual([h.memory for h in result.hits], [a, b, c, d])
+        first, second, third, fourth = data["candidates"]
+        self.assertEqual((first["lexical_rank"], first["semantic_rank"]), (1, 2))
+        self.assertEqual((second["lexical_rank"], second["semantic_rank"]), (None, 1))
+        self.assertEqual((third["semantic_rank"], fourth["semantic_rank"]), (3, 4))
+        self.assertFalse(data["pruned"])
+        for private in (hidden.id, e.id, "porcelain", "vase"):
+            self.assertNotIn(private, str(data))
+        quiet = api.AtomicStore(self.db, self.workspace, "quiet", now=self.now)
+        self.assertEqual(
+            api.recall(quiet, "porcelain", graph=False, dense=dense, config=config),
+            result,
+        )
+        api.recall(
+            self.store,
+            "porcelain",
+            graph=False,
+            dense={hidden.rowid: 0.99, b.rowid: 0.89},
+            config=replace(config, candidate_limit=1),
+        )
+        [excluded] = self.events[-1].data["pruned"]
+        self.assertEqual(
+            (excluded["id"], excluded["filtered"]), (b.id, "candidate_limit")
+        )
+        self.assertNotIn(hidden.id, str(self.events[-1].data))
+
+    def test_semantic_matches_can_survive_incidental_wording_beyond_first_place(self):
+        a = self.store.record("I have been to a national park.")
+        b = self.store.record("I have seen the canyon at dawn.")
+        c = self.store.record("I have read the morning paper.")
+        result = api.recall(
+            self.store,
+            "What outdoor activities have I tried?",
+            automatic=True,
+            architecture="session",
+            graph=False,
+            dense={a.rowid: 0.81, b.rowid: 0.61, c.rowid: 0.18},
+        )
+        self.assertEqual({h.memory.id for h in result.hits}, {a.id, b.id})
+
     def test_limits_graph_fallback_and_trace_parity(self):
         a = self.store.record("北岸通道", aliases=["CI-17"])
         b = self.store.record("渡轮", related_id=a.id)

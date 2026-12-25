@@ -10,6 +10,7 @@ from lepus_agent.core.agent import run_agent
 from lepus_agent.events import RunEvents
 from lepus_agent.memory.candidates import decide, extract_candidates, pending
 from lepus_agent.memory.policy import ExtractionConfig, MemoryPolicy
+from lepus_agent.memory.profiles import profiles
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError
@@ -232,6 +233,124 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             [candidate] = pending(self.db, self.root, REVIEW)
             item = decide(self.db, self.root, REVIEW, candidate.id, approve=True)
             self.assertEqual((item.content, item.signal), (prompt, expected))
+
+    async def test_qualified_preference_keeps_time_boundary_without_adjacent_facts(
+        self,
+    ):
+        for quote, statement in (
+            ("I love hiking", "I love hiking, but it's been ages since I've done it."),
+            ("我喜欢攀岩", "我喜欢攀岩，但最近两年没去过了。"),
+            ("I prefer tea", "I prefer tea only during winter."),
+        ):
+            for compact in (True, False):
+                policy = MemoryPolicy(
+                    write="review", extraction=ExtractionConfig(economy=compact)
+                )
+                entry = {
+                    "content": quote,
+                    "evidence": quote,
+                    "kind": "preference",
+                    "topics": ["户外"],
+                }
+                await self.send(
+                    response(entry),
+                    prompt=f"Hi! {statement} My friend cooks.",
+                    policy=policy,
+                )
+                [candidate] = pending(self.db, self.root, policy)
+                self.assertEqual(
+                    (candidate.evidence, candidate.content), (statement, statement)
+                )
+                decide(self.db, self.root, policy, candidate.id, approve=False)
+
+    async def test_independent_statements_split_with_their_own_verbatim_evidence(self):
+        a, b = "云海的负责人是叶工。", "云海的测试框架是 pytest。"
+        entry = {
+            "evidence": a + b,
+            "topics": ["云海", "负责人", "测试框架"],
+            "kind": "fact",
+        }
+        compact = MemoryPolicy(
+            write="review", extraction=ExtractionConfig(economy=True)
+        )
+        await self.send(response(entry), prompt=a + b, policy=compact)
+        items = pending(self.db, self.root, compact)
+        self.assertCountEqual(
+            [(c.content, c.evidence, c.claim.value) for c in items],
+            [(a, a, "叶工"), (b, b, "pytest")],
+        )
+        for c in items:
+            self.assertEqual(len(c.topics), 2)
+            decide(self.db, self.root, compact, c.id, approve=True)
+        store = AtomicStore(self.db, self.root, "inspect")
+        self.assertEqual(len(store.recent()), 2)
+        self.assertEqual(len({s for m in store.recent() for s in store.sources(m)}), 1)
+
+    async def test_anchored_plan_omits_small_talk_but_keeps_the_relative_date(self):
+        meeting = "Can't wait to paint with you next Saturday."
+        text = f"Sounds good, Rowan! {meeting} It'll be a fun activity."
+        entry = {
+            "content": text,
+            "evidence": text,
+            "kind": "plan",
+            "topics": ["painting", "Rowan", "next Saturday"],
+        }
+        await self.send(response(entry), prompt=text)
+        [c] = pending(self.db, self.root, REVIEW)
+        self.assertEqual(c.content, meeting)
+        self.assertIn("next Saturday", c.evidence)
+        self.assertEqual(c.topics, ("painting",))
+
+    async def test_sensitive_context_cannot_be_cropped_out_of_a_profile_signal(self):
+        for prompt, quote in (
+            ("我朋友喜欢 SQLite。", "我朋友喜欢 SQLite。"),
+            ("这次我选择 SQLite。", "我选择 SQLite。"),
+            ("我不喜欢 SQLite。", "我不喜欢 SQLite。"),
+            ("如果我选择 SQLite，费用如何？", "我选择 SQLite"),
+            ("我喜欢 PostgreSQL。", "我喜欢 PostgreSQL。"),
+            ("我喜欢 SQLiteX。", "我喜欢 SQLiteX。"),
+            ("I prefer SQLiteCloud.", "I prefer SQLiteCloud."),
+            ("我在青禾不选择 SQLite。", "我在青禾不选择 SQLite。"),
+            ("我喜欢 MySQL 而非 SQLite。", "我喜欢 MySQL 而非 SQLite。"),
+            ("My colleague said I prefer SQLite.", "I prefer SQLite."),
+        ):
+            with self.subTest(prompt=prompt):
+                entry = dict(
+                    PROPOSAL, content=quote, evidence=quote, signal="数据库=SQLite"
+                )
+                await self.send(response(entry), prompt=prompt)
+                [candidate] = pending(self.db, self.root, REVIEW)
+                decide(self.db, self.root, REVIEW, candidate.id, approve=False)
+                self.assertEqual(candidate.signal, "")
+
+    async def test_rewritten_choice_cannot_restore_an_unverified_signal(self):
+        for name in ("甲方", "乙方"):
+            quote = f"我在{name}选择 uv 作为打包工具。"
+            entry = dict(
+                PROPOSAL, content=quote, evidence=quote, topics=[name], domain="开发"
+            )
+            await self.send(response(entry), prompt="只是举例，" + quote)
+            [candidate] = pending(self.db, self.root, REVIEW)
+            decide(self.db, self.root, REVIEW, candidate.id, approve=True)
+        self.assertEqual(profiles(AtomicStore(self.db, self.root, "inspect")), [])
+
+    async def test_two_approved_verbatim_choices_suggest_but_do_not_set_a_profile(self):
+        store = AtomicStore(self.db, self.root, "inspect")
+        for name in ("Cedar", "Iris"):
+            quote = f"I chose uv as my package manager for {name}."
+            entry = dict(
+                PROPOSAL, content=quote, evidence=quote, topics=[name], domain="Tools"
+            )
+            complete = await self.send(response(entry), prompt=quote)
+            self.assertEqual(complete.await_count, 2)
+            self.assertFalse(profiles(store))
+            [candidate] = pending(self.db, self.root, REVIEW)
+            item = decide(self.db, self.root, REVIEW, candidate.id, approve=True)
+            self.assertEqual(item.signal, "")
+        [profile] = profiles(store)
+        self.assertEqual(profile.signal, "package manager=uv")
+        self.assertFalse(profile.active)
+        self.assertEqual(profile.hint, "L2")
 
     def test_v3_pending_candidate_survives_upgrade_without_invented_signals(self):
         home = self.root / "legacy"

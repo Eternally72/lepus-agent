@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .base import Permission, Tool, ToolDefinition
+from .base import Permission, Preview, Tool, ToolDefinition
 from .files import visible
 from .read_file import MAX_OUTPUT_CHARS
 
@@ -122,7 +122,7 @@ async def _git(root: Path, *args: str) -> bytes:
 def _trim(text: str) -> str:
     if len(text) <= MAX_OUTPUT_CHARS:
         return text
-    return text[: MAX_OUTPUT_CHARS - 20] + "\n[Git 输出已截断]"
+    return Preview(text[: MAX_OUTPUT_CHARS - 20] + "\n[Git 输出已截断]", text)
 
 
 def _allowed(root: Path, profile: Path, path: Path) -> bool:

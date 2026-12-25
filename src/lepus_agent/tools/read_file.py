@@ -3,7 +3,7 @@ from pathlib import Path
 
 from lepus_agent.workspace import open_workspace_file
 
-from .base import Permission, Tool, ToolDefinition
+from .base import Permission, Preview, Tool, ToolDefinition
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_LINES = 200
@@ -58,7 +58,7 @@ def _reader(load: Callable[[str], tuple[Path, bytes]]) -> Tool:
             for n in range(start_line, min(end_line, len(lines)) + 1)
         )
         if len(excerpt) > MAX_OUTPUT_CHARS:
-            return excerpt[:MAX_OUTPUT_CHARS] + "\n[文件摘录已截断]"
+            return Preview(excerpt[:MAX_OUTPUT_CHARS] + "\n[文件摘录已截断]", excerpt)
         return excerpt
 
     return Tool(
