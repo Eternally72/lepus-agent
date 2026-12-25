@@ -143,7 +143,7 @@ class SkillExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_questions_and_off_mode_do_not_lookup_skills(self):
         self.install()
-        with patch("lepus_agent.core.agent.SkillRegistry", side_effect=AssertionError):
+        with patch.object(SkillRegistry, "__init__", side_effect=AssertionError):
             for text in [
                 "普通问题",
                 "解释 $project-guide",

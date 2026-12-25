@@ -66,6 +66,35 @@ if unexpected:
                 if source not in terminals and name.startswith("lepus_agent."):
                     self.assertNotIn(name.split(".")[1], terminals, (path, name))
 
+    def test_core_does_not_assemble_application_services(self):
+        # Old imports of the two Python entry points remain valid.
+        from lepus_agent import api
+        from lepus_agent.core import agent
+
+        self.assertIs(agent.run_agent, api.run_agent)
+        self.assertIs(agent.resume_task, api.resume_task)
+        for path in (PACKAGE / "core").rglob("*.py"):
+            for name in imports(path):
+                if path.name == "agent.py" and name in {
+                    "lepus_agent.application.agent.run_agent",
+                    "lepus_agent.application.agent.resume_task",
+                }:
+                    continue
+                self.assertFalse(
+                    name.startswith(
+                        (
+                            "lepus_agent.application.",
+                            "lepus_agent.memory.",
+                            "lepus_agent.learning.",
+                            "lepus_agent.skills.store.",
+                        )
+                    ),
+                    (path, name),
+                )
+        for path in PACKAGE.rglob("*.py"):
+            for name in imports(path):
+                self.assertFalse(name.startswith("lepus_agent.core.agent."), path)
+
     def test_skills_to_memory(self):
         self.assertFalse(dependencies("skills", "memory"))
 
