@@ -26,9 +26,14 @@ def config_file() -> Path:
 
 
 def environment(
-    env_file: Path | None = None, *, expected_home: Path | None = None
+    env_file: Path | None = None,
+    *,
+    expected_home: Path | None = None,
+    check_model: bool = False,
 ) -> dict[str, str | None]:
-    values, _ = model_environment(env_file)
+    values, error = model_environment(env_file)
+    if check_model and error:
+        raise ValueError(error)
     if expected_home is not None and _home(values.get("LEPUS_HOME")) != expected_home:
         raise ValueError("资料目录已变更，请重新打开终端")
     return values
@@ -146,9 +151,7 @@ class Settings:
         terminal: bool = False,
         skill_activation: str | None = None,
     ) -> Settings:
-        values, error = model_environment(env_file)
-        if error:
-            raise ValueError(error)
+        values = environment(env_file, check_model=True)
 
         def required(name: str) -> str:
             value = (values.get(name) or "").strip()
