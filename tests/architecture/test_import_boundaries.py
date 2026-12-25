@@ -35,6 +35,16 @@ def dependencies(source: str, target: str) -> set[tuple[str, str]]:
 
 
 class ImportBoundaries(unittest.TestCase):
+    def check_in_fresh_process(self, script: str) -> None:
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_model_protocol_and_context_work_without_optional_tools_or_storage(self):
         # A provider adapter can describe a call without a workspace or a sandbox.
         script = """
@@ -52,10 +62,30 @@ unexpected = [name for name in sys.modules if name.startswith(blocked)]
 if unexpected:
     raise AssertionError(unexpected)
 """
-        result = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True, text=True, check=False
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.check_in_fresh_process(script)
+
+    def test_standalone_loop_needs_no_profile_or_skill_registry(self):
+        script = """
+import asyncio, sys
+from lepus_agent.core.loop import run_turn
+from lepus_agent.provider.base import AssistantMessage
+from lepus_agent.tools import ECHO
+
+class Offline:
+    async def complete(self, messages, *, tools):
+        if [t.name for t in tools] != ["echo"]:
+            raise AssertionError("the caller's tools must remain usable")
+        return AssistantMessage("ok")
+
+result = asyncio.run(run_turn("hello", Offline(), tools=(ECHO,)))
+if result.answer != "ok":
+    raise AssertionError(result)
+blocked = ("application", "storage", "skills", "sessions", "memory", "learning")
+for domain in blocked:
+    if "lepus_agent." + domain in sys.modules:
+        raise AssertionError(domain)
+"""
+        self.check_in_fresh_process(script)
 
     def test_runtime_does_not_depend_on_terminals_or_concrete_model_sdk(self):
         terminals = {"commands", "lepus_cli", "lepus_tui", "terminal", "cli"}
@@ -140,13 +170,7 @@ for name in sys.modules:
     if name.startswith(('lepus_agent.{forbidden}', 'lepus_agent.application')):
         raise AssertionError(name)
 """
-            result = subprocess.run(
-                [sys.executable, "-c", script],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.check_in_fresh_process(script)
 
     def test_sessions_are_independent(self):
         for target in ("memory", "skills", "application"):

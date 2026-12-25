@@ -205,6 +205,30 @@ class SkillExecutionTests(unittest.IsolatedAsyncioTestCase):
             await self.turn()
         self.assertEqual(self.complete.await_count, 2)
 
+    async def test_revoked_after_selection_is_reported_before_the_first_request(self):
+        self.install()
+
+        def revoke(event):
+            self.events.append(event)
+            if event.kind == "skill.selected":
+                self.registry.set_enabled(GUIDE.name, False, version=1)
+
+        with self.assertRaisesRegex(ValueError, "停用"):
+            await run_agent(
+                PROMPT,
+                Mock(complete=self.complete),
+                home=self.home,
+                workspace=self.root,
+                session_id="demo",
+                on_event=revoke,
+            )
+        self.assertEqual(
+            [(e.kind, e.detail) for e in self.events if e.kind.startswith("skill.")],
+            [("skill.selected", "explicit"), ("skill.skipped", "revoked")],
+        )
+        self.complete.assert_not_awaited()
+        self.assertFalse(self.history())
+
     async def test_revoked_during_model_request_stops_before_tool_or_commit(self):
         self.install()
 

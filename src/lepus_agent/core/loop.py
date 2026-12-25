@@ -20,20 +20,19 @@ from lepus_agent.provider.base import (
     TextMessage,
 )
 from lepus_agent.provider.observed import dispatch, observed
-from lepus_agent.sessions.execution import Execution
 from lepus_agent.shared.references import MemoryReference
-from lepus_agent.skills.engine import ActiveSkill, SkillChoices, SkillRevoked
 from lepus_agent.tasks.evidence import Evidence
 from lepus_agent.tasks.verification import Verification, checked_answer
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
 from lepus_agent.tools.base import ToolResult
 from lepus_agent.tools.progress import Progress
-from lepus_agent.tools.skills import skill_view_tool
 from lepus_agent.tracing import Observer, Trace, trace_for
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from lepus_agent.sessions.execution import Execution
+    from lepus_agent.skills.engine import ActiveSkill, SkillChoices
     from lepus_agent.tasks.snapshots import Journal
 
 
@@ -121,8 +120,12 @@ async def run_turn(
     messages: list[Message] = [TextMessage("user", prompt)]
     registry = ToolRegistry(tools)
     context = make_context(registry)
-    active = skill if isinstance(skill, ActiveSkill) else None
-    choices = skill if isinstance(skill, SkillChoices) else None
+    active = choices = None
+    if skill is not None:
+        from lepus_agent.skills.engine import ActiveSkill, SkillChoices
+
+        active = skill if isinstance(skill, ActiveSkill) else None
+        choices = skill if isinstance(skill, SkillChoices) else None
     selector = None
     loaded = False
     if active:
@@ -134,6 +137,8 @@ async def run_turn(
             active.emit(events, "skill.skipped", 1, detail="budget")
             active = None
     elif choices:
+        from lepus_agent.tools.skills import skill_view_tool
+
         if max_steps >= 3:
             selector = skill_view_tool(choices, context, messages)
         if not selector:
@@ -163,15 +168,12 @@ async def run_turn(
                     planned=planned_references,
                     on_injected=on_injected,
                 )
+        except ContextBudgetExceeded:
             if active and not loaded:
-                active.check_active()
-        except (ContextBudgetExceeded, SkillRevoked) as exc:
-            if active and not loaded:
-                reason = "revoked" if isinstance(exc, SkillRevoked) else "budget"
-                active.emit(events, "skill.skipped", step, detail=reason)
+                active.emit(events, "skill.skipped", step, detail="budget")
             raise
         if active and not loaded:
-            active.emit(events, "skill.loaded", step)
+            active.load(events, step)
             loaded = True
 
         def start(step=step, check=check_active) -> None:
