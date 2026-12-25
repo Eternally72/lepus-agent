@@ -13,6 +13,7 @@ from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import ask
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, switch_session
+from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.maintenance import INTERVAL, MemoryMaintenance
 from lepus_agent.commands.registry import Request, Surface, parse
 from lepus_agent.config import Settings, profile_home
@@ -135,7 +136,9 @@ def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None
 def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") -> None:
     request = parse(line, surface) if isinstance(line, str) else line
     command, line, name = request.name, request.text, request.argument
-    if request.route == "consolidate":
+    if request.route == "everyday":
+        print(asyncio.run(everyday(line, chat.overrides, _confirm)))
+    elif request.route == "consolidate":
         print(asyncio.run(chat.memory_jobs.run()))
     elif request.route == "workflow":
         print(asyncio.run(chat.workflow_command(line)))

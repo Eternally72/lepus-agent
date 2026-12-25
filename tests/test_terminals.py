@@ -415,11 +415,21 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         from lepus_agent.api import tool_grants
 
         local = extra | {"delegate_task"} | (set(tool_grants("auto")) & {"sandbox_run"})
-        online = {"web_fetch"} | (
+        online = {"web_fetch", "web_search"} | (
             set(tool_grants("auto")) & {"browser_open", "browser_back"}
         )
         self.assertEqual(tools() - baseline, local | online)
-        self.assertEqual(tools("--tool-permission", "web_fetch=deny") - baseline, local)
+        self.assertEqual(
+            tools("--tool-permission", "web_fetch=deny") - baseline,
+            local | {"web_search"},
+        )
+        self.assertEqual(
+            tools("--tool-permission", "web_search=deny") - baseline,
+            local | (online - {"web_search"}),
+        )
+        os.environ["LEPUS_SEARCH_URL"] = "off"
+        self.assertNotIn("web_search", tools())
+        del os.environ["LEPUS_SEARCH_URL"]
         self.assertEqual(
             tools("--tool-permission", "read_file=deny") - baseline,
             (extra - {"search_text"}) | online | {"delegate_task"},
@@ -455,7 +465,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             run() & {"git_diff", "git_status", "web_fetch", "web_search"},
-            {"git_diff", "git_status", "web_fetch"},
+            {"git_diff", "git_status", "web_fetch", "web_search"},
         )
         os.environ["LEPUS_SEARCH_URL"] = "https://example.org/search"
         with patch("socket.getaddrinfo") as dns:

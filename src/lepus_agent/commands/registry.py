@@ -46,6 +46,7 @@ COMMANDS = (
         "skills",
         aliases=("/skill",),
     ),
+    Command("/search", "搜索公开资料并列出链接，不调用模型", "关键词", "everyday"),
     Command("/tools", "查看工具调用记录", surfaces=INTERACTIVE),
     Command(
         "/sessions",

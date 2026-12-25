@@ -28,6 +28,7 @@ from lepus_agent.tasks.snapshots import MAX_BYTES, Journal, task_target
 from lepus_agent.tools import ToolPolicy, build_tools
 from lepus_agent.tracing import Observer, Trace
 
+from .answers import with_search_links
 from .delegation import with_delegation
 from .memory_review import review
 from .resume import bind_context
@@ -252,6 +253,7 @@ async def run_agent(
                 verification=recorder.verification,
                 execution=execution,
             )
+            result = with_search_links(result)
             with trace.span("turn.commit"):
                 # A tool attempt (including a refusal) owns its outcome. A
                 # withdrawal never enables execution capture or LLM extraction.

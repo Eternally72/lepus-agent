@@ -10,6 +10,7 @@ from lepus_agent.skills.checks import MAX_ITEMS, inspect_page
 from lepus_agent.skills.store import SkillRegistry
 from lepus_agent.tools import Permission, ToolPolicy, build_tools
 from lepus_agent.tools.permissions import tool_grants
+from lepus_agent.tools.search import terminal_search_url
 
 
 def _available_tools(
@@ -19,7 +20,7 @@ def _available_tools(
 ) -> set[str]:
     values = environment()
     policy = MemoryPolicy.from_values(values | (memory_options or {}))
-    search_url = (values.get("LEPUS_SEARCH_URL") or "").strip() or None
+    search_url = terminal_search_url(values)
     workspace = Path(registry.workspace)
     if overrides is None:
         overrides = tool_grants(

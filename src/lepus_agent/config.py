@@ -11,6 +11,7 @@ from lepus_agent.observability.limits import TokenLimits
 from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.database import STATE_FILE
+from lepus_agent.tools.search import terminal_search_url
 
 # Source launches keep the calling directory as the agent workspace. A wheel
 # has no checkout, so its launch directory serves as the project root.
@@ -136,5 +137,7 @@ class Settings:
             record_runs=record == "true",
             price=ModelPrice.select(values.get("LEPUS_PRICES_CNY"), model),
             limits=TokenLimits.from_values(values),
-            search_url=(values.get("LEPUS_SEARCH_URL") or "").strip() or None,
+            search_url=terminal_search_url(values)
+            if terminal
+            else (values.get("LEPUS_SEARCH_URL") or "").strip() or None,
         )

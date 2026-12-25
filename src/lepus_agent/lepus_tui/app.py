@@ -21,6 +21,7 @@ from lepus_agent.application.runtime import open_registry
 from lepus_agent.commands.actions import TUI_SKILLS
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, switch_session
+from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.maintenance import INTERVAL
 from lepus_agent.commands.registry import Request, parse
 from lepus_agent.events import RunEvent
@@ -342,6 +343,7 @@ class LepusApp(App[None]):
             return
         prompt = request.text
         jobs = {
+            "everyday": ("正在准备工具…", self._everyday),
             "consolidate": ("正在整理记忆…", self._consolidate),
             "workflow": ("正在处理本地工作流…", self._workflow),
             "plugin": ("正在处理本地插件…", self._plugin),
@@ -394,6 +396,14 @@ class LepusApp(App[None]):
         name = "agent" if request.route in {"task", "prompt"} else request.route
         self.turn = self.run_worker(task, name=name)
         self.refresh_bindings()
+
+    async def _everyday(self, line: str) -> None:
+        try:
+            result = await everyday(line, self.chat.overrides, self._confirm)
+        except TURN_ERRORS as exc:
+            result = str(exc)
+        await self.transcript.query("#welcome").remove()
+        await self._append("notice", result)
 
     async def _consolidate(self, _line: str) -> None:
         try:

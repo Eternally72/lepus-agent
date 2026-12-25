@@ -84,6 +84,11 @@ class ToolPolicy:
 
     def _effective(self, name: str, default: Permission) -> Permission:
         permission = Permission(self.overrides.get(name, default))
+        if name == "web_search" and permission == Permission.ALLOW:
+            from .search import DEFAULT_SEARCH_URL
+
+            if self.search_url == DEFAULT_SEARCH_URL:
+                return Permission.ASK
         if name in _GROUPS["browser"] and (
             self.overrides.get("web_fetch") == Permission.DENY
             or self.overrides.get("browser_open", Permission.DENY) == Permission.DENY

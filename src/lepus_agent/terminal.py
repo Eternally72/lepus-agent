@@ -67,6 +67,7 @@ from lepus_agent.tools.permissions import tool_grants
 from lepus_agent.tools.plugins.commands import plugin_command
 from lepus_agent.tools.sandbox.backend import sandbox_status
 from lepus_agent.tools.sandbox.review import review_sandbox
+from lepus_agent.tools.search import DEFAULT_SEARCH_URL, terminal_search_url
 from lepus_agent.tools.workflows.commands import workflow_command, workflow_preview
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
@@ -87,7 +88,7 @@ def tool_overrides(args: argparse.Namespace | None = None) -> dict[str, Permissi
     return tool_grants(
         groups,
         dict(args.tool_permission) if args is not None else None,
-        search_url=(values.get("LEPUS_SEARCH_URL") or "").strip(),
+        search_url=terminal_search_url(values),
         workspace=Path.cwd(),
     )
 
@@ -193,6 +194,12 @@ async def sandbox_command(
 
 
 def approval_question(call: ToolCall) -> str:
+    if call.name == "web_search":
+        endpoint = terminal_search_url(environment())
+        service = (
+            "DuckDuckGo Lite" if endpoint == DEFAULT_SEARCH_URL else "已配置的搜索服务"
+        )
+        return f"允许向{service}发送以下公开搜索词？"
     if call.name == "sandbox_run":
         files = json.loads(call.arguments).get("files")
         scope = (
@@ -206,7 +213,6 @@ def approval_question(call: ToolCall) -> str:
         "plugin_call": "允许在断网沙箱中把这些参数交给本地插件？",
         "workflow_run": "允许执行下列只读工作流？结果将返回模型。",
         "delegate_task": "允许子代理只读核查？最多额外请求模型 3 次，共用本轮额度。",
-        "web_search": "允许向已配置的搜索服务发送以下搜索词？",
     }.get(call.name, f"允许执行 {call.name}？")
 
 
@@ -486,7 +492,7 @@ class Conversation:
                 ),
             )
             policy = ToolPolicy(
-                self.overrides, confirm, search_url=values.get("LEPUS_SEARCH_URL")
+                self.overrides, confirm, search_url=terminal_search_url(values)
             ).for_memory(memory.policy)
             tools = build_tools(
                 memory=memory.notes,
