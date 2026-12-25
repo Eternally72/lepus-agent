@@ -4,6 +4,10 @@
 
 工程整理基线为 [37ec4f5](https://github.com/Eternally72/lepus-agent/commit/37ec4f5993352271156dbc00d9eba58702bd5aab)。当前包版本仍为 `0.1.0`。
 
+### 终端
+
+- CLI、TUI 支持[联网搜索与桌面启动](docs/usage.md#搜索与桌面启动)。默认搜索无需额外密钥，可用 `LEPUS_SEARCH_URL=off` 关闭。新增 `/search`、`/open` 和可跳转的 HTTPS 链接。Windows 和 WSL 支持六种固定应用，启动前逐次确认。
+
 ### 性能与升级
 
 - [Q07～Q12 架构治理](docs/engineering.md#q07-至-q12-架构治理)支持独立使用核心循环，保留原 Python 调用入口。后台整理按整个会话判断空闲与重试时间。跨会话证据改选后，诊断中只保留最后选定的路径，上一问题的路径不能用于新问题。无需迁移资料库或修改配置。

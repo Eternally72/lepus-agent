@@ -54,7 +54,9 @@ uv run lepus "用一句话介绍天兔座。"
 
 从其他目录启动时，用脚本的完整路径。当前目录是 Agent 工作区，源码安装的配置与资料仍保存在 Lepus 项目中。遇到启动或权限问题时，可先按[安装验收与排查](docs/engineering.md#q06-安装验收与排查)检查。
 
-直接提问即可。Lepus 默认能查找文件、搜索正文和查看时间。在普通 Git 仓库根目录启动时，还能查看变更和差异。读取网页前会先征求你的同意。[查看工具与权限](docs/usage.md#可选工具组)
+直接提问即可。Lepus 默认能查找文件、搜索正文和查看时间。在普通 Git 仓库根目录启动时，还能查看变更和差异。[查看工具与权限](docs/usage.md#可选工具组)
+
+也可以说「帮我搜一下 asyncio 的中文教程，附上链接」或「打开 VS Code」。[联网搜索与桌面启动](docs/usage.md#搜索与桌面启动)默认逐次确认。只想拿到搜索结果或打开应用时，直接用下方命令就能跳过模型。
 
 需要独立复查时，可以让[只读子代理](docs/usage.md#只读子代理)核对项目文件。支持隔离环境的 Linux 系统还可用[文本浏览器](docs/usage.md#隔离文本浏览器)沿文档链接阅读，或用 `/plugin` 管理[本地插件](docs/usage.md#本地隔离插件)。每次委派、联网和插件调用都会先请你确认。
 
@@ -82,6 +84,8 @@ uv run lepus "用一句话介绍天兔座。"
 | 功能 | CLI 命令 | TUI 快捷键 |
 | --- | --- | --- |
 | [查看和切换会话](docs/memory.md#会话和长期记忆) | `/sessions [名称]` | `Ctrl+S` |
+| [联网搜索](docs/usage.md#搜索与桌面启动) | `/search Python asyncio 中文文档` | 同 CLI，点击链接查看目标地址 |
+| [在 Windows 或 WSL 打开应用和链接](docs/usage.md#搜索与桌面启动) | `/open 记事本`、`/open https://docs.python.org/` | 同 CLI，输入 `/open` 查看名单 |
 | [查看工具参数和执行结果](docs/usage.md#工具权限和运行事件) | `/tools` | `Ctrl+T` |
 | [排查中断与待核对操作](docs/usage.md#任务状态与检查点) | `/tasks [编号]` | `/tasks [编号]` |
 | [开始和恢复长任务](docs/usage.md#暂停和恢复长任务) | `/task start 问题`、`/task resume 编号` | 同 CLI，`/task` 查看用法 |
