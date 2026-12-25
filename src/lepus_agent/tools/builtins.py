@@ -4,15 +4,8 @@ from time import time
 from typing import TYPE_CHECKING
 
 from .base import Permission, Tool
-from .browser import browser_tools
-from .clock import clock_tool
 from .echo import ECHO
-from .files import file_tools
-from .git import git_tools
 from .permissions import ToolPolicy
-from .read_file import read_file_tool
-from .sandbox.tool import sandbox_tool
-from .web import web_tools
 
 if TYPE_CHECKING:
     from lepus_agent.memory.engine import MemoryEngine
@@ -33,6 +26,7 @@ def build_tools(
 ) -> tuple[Tool, ...]:
     """Bind tools to the same profile and workspace as the prompt."""
     from .memory import atomic_tools, memory_tool
+    from .read_file import read_file_tool
 
     tools = [*BUILTIN_TOOLS, read_file_tool(workspace, home)]
     if (
@@ -44,10 +38,17 @@ def build_tools(
     if engine is not None:
         tools.extend(atomic_tools(engine))
     if policy and policy.overrides:
-        from .plugins.tool import plugin_tools
+        from .browser import browser_tools
+        from .clock import clock_tool
+        from .files import file_tools
+        from .git import git_tools
+        from .sandbox.tool import sandbox_tool
+        from .web import web_tools
 
         root, profile = workspace.resolve(), home.resolve()
         if policy.optional_permission("plugin_call") == Permission.ASK:
+            from .plugins.tool import plugin_tools
+
             tools.extend(plugin_tools(profile, root))
         extras = (
             *file_tools(root, profile),

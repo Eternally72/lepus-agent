@@ -4,9 +4,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .base import Permission, Tool, ToolCall
-from .git import git_available
 from .registry import ToolRegistry
-from .sandbox.backend import installed as sandbox_installed
 
 if TYPE_CHECKING:
     from lepus_agent.memory.policy import MemoryPolicy
@@ -36,6 +34,9 @@ def tool_grants(
     """Resolve a terminal selection before applying explicit grants and denials."""
     groups = "auto" if groups is None else groups.strip()
     if groups == "auto":
+        from .git import git_available
+        from .sandbox.backend import installed as sandbox_installed
+
         groups = (
             "workspace,git,web,agents,workflows"
             if git_available(workspace or Path.cwd())

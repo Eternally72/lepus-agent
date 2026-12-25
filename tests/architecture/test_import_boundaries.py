@@ -35,6 +35,27 @@ def dependencies(source: str, target: str) -> set[tuple[str, str]]:
 
 
 class ImportBoundaries(unittest.TestCase):
+    def test_model_protocol_and_context_work_without_optional_tools_or_storage(self):
+        # A provider adapter can describe a call without a workspace or a sandbox.
+        script = """
+import sys
+from lepus_agent.provider.base import AssistantMessage
+from lepus_agent.core.context import ContextBudget
+from lepus_agent.tools import ToolCall
+message = AssistantMessage(None, (ToolCall("id", "echo", "{}"),))
+assert ContextBudget().message_cost(message) > 0
+blocked = ("lepus_agent.storage", "lepus_agent.tools.sandbox",
+           "lepus_agent.tools.git", "lepus_agent.tools.web",
+           "lepus_agent.tools.browser", "lepus_agent.application")
+unexpected = [name for name in sys.modules if name.startswith(blocked)]
+if unexpected:
+    raise AssertionError(unexpected)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_runtime_does_not_depend_on_terminals_or_concrete_model_sdk(self):
         terminals = {"commands", "lepus_cli", "lepus_tui", "terminal", "cli"}
         for path in PACKAGE.rglob("*.py"):
