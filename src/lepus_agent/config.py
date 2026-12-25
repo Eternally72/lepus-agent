@@ -13,27 +13,33 @@ from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.database import STATE_FILE
 from lepus_agent.tools.search import terminal_search_url
 
-# Source launches keep the calling directory as the agent workspace. A wheel
-# has no checkout, so its launch directory serves as the project root.
+# Source checkouts own their configuration. An installed wheel must never
+# select a provider (or send a stored key) based on the current workspace.
 _SOURCE = Path(__file__).resolve()
-PROJECT_ROOT = (
-    _SOURCE.parents[2] if _SOURCE.parents[1].name == "src" else Path.cwd().resolve()
-)
+PROJECT_ROOT = _SOURCE.parents[2] if _SOURCE.parents[1].name == "src" else None
+
+
+def config_file() -> Path:
+    if PROJECT_ROOT is not None:
+        return PROJECT_ROOT / ".env"
+    return _home(os.environ.get("LEPUS_HOME")) / ".env"
 
 
 def environment(
     env_file: Path | None = None, *, expected_home: Path | None = None
 ) -> dict[str, str | None]:
-    values = dotenv_values(env_file or PROJECT_ROOT / ".env") | os.environ
+    values = dotenv_values(env_file or config_file()) | os.environ
     if expected_home is not None and _home(values.get("LEPUS_HOME")) != expected_home:
         raise ValueError("资料目录已变更，请重新打开终端")
     return values
 
 
 def _home(value: str | None) -> Path:
-    home = (PROJECT_ROOT / Path(value or ".lepus").expanduser()).resolve()
-    if home == PROJECT_ROOT or not home.is_relative_to(PROJECT_ROOT):
-        raise ValueError("LEPUS_HOME 必须位于 Lepus 项目根目录内的子目录")
+    root = PROJECT_ROOT or Path.home().resolve()
+    path = root / Path(value or ".lepus").expanduser()
+    home = path.resolve()
+    if home == root or not home.is_relative_to(root) or path.is_symlink():
+        raise ValueError(f"LEPUS_HOME 必须是 {root} 下的真实子目录")
     for name in (STATE_FILE, "memories", "locks"):
         if (home / name).is_symlink():
             raise ValueError(f"资料目录中的 {name} 不能使用符号链接")
@@ -101,7 +107,7 @@ class Settings:
         def required(name: str) -> str:
             value = (values.get(name) or "").strip()
             if not value:
-                raise ValueError(f"请在 .env 或环境变量中填写 {name}")
+                raise ValueError(f"缺少 {name}，请运行 lepus setup 或设置环境变量")
             return value
 
         base_url = required("LEPUS_BASE_URL")

@@ -137,6 +137,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         app = LepusApp(Conversation("local"))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/workflow list")
             await pilot.press("enter")
             await pilot.pause()
@@ -239,6 +240,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         app = LepusApp(Conversation("plugin"))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/plugin list")
             await pilot.press("enter")
             await pilot.pause()
@@ -634,6 +636,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         app = LepusApp(Conversation("local", {}))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/sandbox diff")
             await pilot.press("enter")
             await pilot.pause()
@@ -691,6 +694,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         async def review():
             app = LepusApp(Conversation("new-session", {}))
             async with app.run_test() as pilot:
+                await pilot.press("escape")  # 跳过首次模型配置
                 for key in ("n", "y"):
                     app.editor.load_text("/sandbox apply")
                     await pilot.press("enter")

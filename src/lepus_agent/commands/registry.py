@@ -46,6 +46,7 @@ COMMANDS = (
         "skills",
         aliases=("/skill",),
     ),
+    Command("/setup", "配置模型地址、模型 ID 和 API Key"),
     Command("/search", "搜索公开资料并列出链接，不调用模型", "关键词", "everyday"),
     Command(
         "/open",

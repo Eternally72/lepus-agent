@@ -108,6 +108,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.install()
         app = LepusApp(Conversation(None, {}))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             for prompt, expected in (
                 ("/learn inbox", "暂无可见的待审项"),
                 ("/skills check", "已检查 1 项"),
@@ -466,6 +467,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         app = LepusApp(Conversation("demo", {}))
         async with app.run_test(size=(48, 16)) as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             self.assertIn("待审 1", str(app.review_label.content))
             await pilot.press("ctrl+p", "a")
             self.assertIsInstance(app.screen, SkillDetails)
@@ -815,6 +817,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         os.environ.clear()
         app = LepusApp(Conversation(None, {}))
         async with app.run_test(size=(50, 18)) as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text(
                 "/learn --name invoice 处理发票，先核对金额，再检查日期"
             )
@@ -1016,6 +1019,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         )
         app = LepusApp(Conversation(None, {}))
         async with app.run_test(size=(56, 20)) as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/learn approve 1")
             await pilot.press("enter", "y")
             await pilot.pause()
@@ -1133,6 +1137,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.install(source=GUIDE.source + "\n新增约束")
         app = LepusApp(Conversation(None, {}))
         async with app.run_test(size=(50, 18)) as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text(TASK)
             await pilot.press("ctrl+k", "slash", *"project/", "enter")
             self.assertEqual(
@@ -1172,6 +1177,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         path = self.install(source=GUIDE.source + "\n新版")
         app = LepusApp(Conversation(None, {}))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             for prompt, expected in (
                 ("/skill project-guide", GUIDE.body),
                 ("/skill history project-guide", "v2 当前"),
@@ -1234,6 +1240,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         path.write_text(GUIDE.source + "\n新版本")
         app = LepusApp(Conversation(None, {}))
         async with app.run_test(size=(50, 18)) as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text(f"/skill update {ref} --version 1")
             await pilot.press("enter")
             self.assertIsInstance(app.screen, SkillDetails)
@@ -1310,6 +1317,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         Path("SKILL.md").write_text(GUIDE.source)
         app = LepusApp(Conversation(None, {}))
         async with app.run_test(size=(50, 18)) as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/skills preview SKILL.md")
             await pilot.press("enter", "down", "y")
             self.assertIsInstance(app.screen, SkillReview)
@@ -1336,6 +1344,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         os.environ.clear()
         app = LepusApp(Conversation(None, {}))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             command = "/skills install SKILL.md"
             app.editor.load_text(command)
             await pilot.press("enter")
@@ -1501,6 +1510,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         os.environ.clear()
         app = LepusApp(Conversation(None, {}))
         async with app.run_test() as pilot:
+            await pilot.press("escape")  # 跳过首次模型配置
             app.editor.load_text("/skills")
             await pilot.press("enter", "d", "n")
             self.assertTrue(self.registry.get(GUIDE.name).enabled)

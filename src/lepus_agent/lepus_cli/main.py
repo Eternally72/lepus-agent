@@ -17,9 +17,11 @@ from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.links import search_output
 from lepus_agent.commands.maintenance import INTERVAL, MemoryMaintenance
 from lepus_agent.commands.registry import Request, Surface, parse
+from lepus_agent.commands.setup import ModelSetup
 from lepus_agent.config import Settings, profile_home
 from lepus_agent.events import RunEvent
 from lepus_agent.lepus_cli import skills
+from lepus_agent.lepus_cli.setup import configure, interactive
 from lepus_agent.observability import report
 from lepus_agent.sessions.history import selected_session
 from lepus_agent.skills import learn_commands
@@ -137,7 +139,10 @@ def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None
 def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") -> None:
     request = parse(line, surface) if isinstance(line, str) else line
     command, line, name = request.name, request.text, request.argument
-    if request.route == "everyday":
+    if command == "/setup":
+        if configure(ModelSetup()):
+            chat.reload_settings()
+    elif request.route == "everyday":
         result = asyncio.run(everyday(line, chat.overrides, _confirm))
         if command == "/search" and sys.stdout.isatty():
             Console().print(search_output(result, tui=False))
@@ -307,7 +312,9 @@ def _interactive(chat: Conversation, trace: bool) -> int:
 
 def main() -> int:
     parser = terminal_parser("lepus", "输入问题获取一次回答，省略问题进入交互模式。")
-    parser.add_argument("prompt", nargs="?", help="要发送给模型的问题")
+    parser.add_argument(
+        "prompt", nargs="?", help="要发送给模型的问题，或用 setup 配置模型"
+    )
     parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
     args = parser.parse_args()
     if args.prompt is not None and not args.prompt.strip():
@@ -316,9 +323,17 @@ def main() -> int:
     output = _Answer()
     task = None
     try:
-        request = parse(args.prompt or "", "once")
+        request = parse(
+            "/setup" if args.prompt == "setup" else args.prompt or "", "once"
+        )
         if args.prompt is not None:
             args.prompt = request.text
+        if request.name == "/setup":
+            return 0 if configure(ModelSetup()) else 1
+        if request.route == "prompt" and interactive():
+            form = ModelSetup()
+            if form.needed and not configure(form) and args.prompt is not None:
+                return 1
         if request.route == "sandbox":
             print(
                 asyncio.run(

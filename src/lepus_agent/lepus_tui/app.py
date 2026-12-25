@@ -25,6 +25,7 @@ from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.links import Answer, search_output
 from lepus_agent.commands.maintenance import INTERVAL
 from lepus_agent.commands.registry import Request, parse
+from lepus_agent.commands.setup import ModelSetup
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import execute, parse_slash
@@ -57,6 +58,7 @@ from .dialogs import (
     SkillReview,
     ToolDetails,
 )
+from .setup import SetupDialog
 from .surface import Composer, Welcome
 from .themes import LABELS, THEMES, ThemePicker, load_theme, markdown_theme, save_theme
 
@@ -157,8 +159,29 @@ class LepusApp(App[None]):
         if self.animation_level == "full":
             self.set_interval(0.125, self._advance_frame)
         await self._render_session()
-        self._check_memory()
+        if self.chat.settings is None:
+            self._setup(first_run=True)
+        else:
+            self._check_memory()
         self.set_interval(INTERVAL, self._check_memory)
+
+    def _setup(self, *, first_run: bool = False) -> None:
+        form = ModelSetup()
+        if form.home != self.chat.home:
+            raise ValueError("资料目录已变更，请重新打开终端")
+        if form.blocked:
+            self.status.update("请先修正或取消环境变量 " + "、".join(form.blocked))
+            return
+        if first_run and not form.needed:
+            return
+
+        def finish(saved: bool) -> None:
+            self.chat.reload_settings()
+            self._idle()
+            if saved:
+                self.notify("模型配置已保存", markup=False)
+
+        self.push_screen(SetupDialog(form), finish)
 
     def _check_memory(self) -> None:
         self.run_worker(
@@ -222,7 +245,7 @@ class LepusApp(App[None]):
         self._session_title()
         self._review_count()
         if self.chat.settings is None:
-            self.status.update(f"{self.chat.configuration_error} · 保存后重新发送")
+            self.status.update(f"{self.chat.configuration_error} · /setup 配置")
         else:
             self.status.update("")
         self.theme_button.disabled = False
@@ -318,7 +341,12 @@ class LepusApp(App[None]):
             "/sessions": self.action_sessions,
             "/tools": self.action_tools,
         }.get(request.name)
-        if request.name == "/new" or (request.name == "/sessions" and request.argument):
+        if request.name == "/setup":
+            self.editor.load_text("")
+            self._setup()
+        elif request.name == "/new" or (
+            request.name == "/sessions" and request.argument
+        ):
             switch_session(self.chat, request)
             await self._render_session()
         elif panel and not request.argument:

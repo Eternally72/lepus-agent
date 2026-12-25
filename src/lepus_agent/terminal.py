@@ -312,7 +312,7 @@ class Conversation:
         self.events: list[RunEvent] = []
         self.settings: Settings | None = None
         self.configuration_error = ""
-        self._load_settings()
+        self.reload_settings()
         self.memory_jobs = MemoryMaintenance(
             self.home, memory_options, self._scheduled_grants
         )
@@ -326,7 +326,7 @@ class Conversation:
             persist=False,
         )
 
-    def _load_settings(self) -> None:
+    def reload_settings(self) -> None:
         try:
             settings = Settings.load(
                 terminal=True,
@@ -344,7 +344,7 @@ class Conversation:
 
     def _configured(self) -> Settings:
         """Freeze a fresh configuration for one model operation, keeping the profile fixed."""
-        self._load_settings()
+        self.reload_settings()
         if self.settings is None:
             raise ValueError(self.configuration_error)
         return self.settings

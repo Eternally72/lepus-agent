@@ -227,3 +227,25 @@ Screen.narrow Footer {
 Screen.narrow FooterKey { width: 1fr; content-align: center middle; }
 Screen.narrow FooterKey .footer-key--key { padding: 0 1 0 0; }
 Screen.narrow FooterKey .footer-key--description { padding: 0; }
+
+SetupDialog { background: $background; }
+SetupDialog .panel { width: 94%; max-width: 68; height: 96%; max-height: 25; }
+SetupDialog .field-label { color: $primary; text-style: bold; }
+SetupDialog Input {
+    background: $background;
+    color: $foreground;
+    border: round $foreground 16%;
+    padding: 0 1;
+}
+SetupDialog Input:focus { border: round $accent; }
+SetupDialog #setup-error { height: auto; max-height: 3; color: $error; }
+SetupDialog.short-form .panel { max-height: 19; }
+SetupDialog.short-form Input {
+    height: 1;
+    border: none;
+    border-left: tall $tint;
+    margin-bottom: 1;
+}
+SetupDialog.short-form Input:focus { border: none; border-left: tall $accent; }
+SetupDialog.short-form .hint { margin-top: 0; }
+SetupDialog.short-form #decisions, SetupDialog.short-form Button { height: 1; }
