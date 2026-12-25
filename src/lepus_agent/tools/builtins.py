@@ -40,6 +40,7 @@ def build_tools(
     if policy and policy.overrides:
         from .browser import browser_tools
         from .clock import clock_tool
+        from .desktop import desktop_tools
         from .files import file_tools
         from .git import git_tools
         from .sandbox.tool import sandbox_tool
@@ -56,6 +57,7 @@ def build_tools(
             *git_tools(root, profile),
             *web_tools(policy.search_url),
             *browser_tools(),
+            *desktop_tools(),
             sandbox_tool(root, profile, tool_event_id),
         )
         tools.extend(

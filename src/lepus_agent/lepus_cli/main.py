@@ -14,6 +14,7 @@ from lepus_agent.cli import ask
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, switch_session
 from lepus_agent.commands.everyday import everyday
+from lepus_agent.commands.links import search_output
 from lepus_agent.commands.maintenance import INTERVAL, MemoryMaintenance
 from lepus_agent.commands.registry import Request, Surface, parse
 from lepus_agent.config import Settings, profile_home
@@ -137,7 +138,11 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
     request = parse(line, surface) if isinstance(line, str) else line
     command, line, name = request.name, request.text, request.argument
     if request.route == "everyday":
-        print(asyncio.run(everyday(line, chat.overrides, _confirm)))
+        result = asyncio.run(everyday(line, chat.overrides, _confirm))
+        if command == "/search" and sys.stdout.isatty():
+            Console().print(search_output(result, tui=False))
+        else:
+            print(result)
     elif request.route == "consolidate":
         print(asyncio.run(chat.memory_jobs.run()))
     elif request.route == "workflow":
@@ -217,6 +222,8 @@ class _Answer:
             self.console.print("Lepus", style="bold #7fd9cd")
             self.console.print(render_answer(answer))
             self.console.print()
+        elif sys.stdout.isatty() and "https://" in answer:
+            Console().print(render_answer(answer))
         else:
             print(answer, flush=True)
         self.delivered = True

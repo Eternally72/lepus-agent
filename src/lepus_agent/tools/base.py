@@ -60,6 +60,6 @@ class Tool:
     # A result can be summarized without offering another tool on the last step.
     final_answer_on_limit: bool = False
     # New capabilities require review after interruption until classified.
-    effect: Literal["read", "write", "network", "sandbox", "model", "unknown"] = (
-        "unknown"
-    )
+    effect: Literal[
+        "read", "write", "network", "sandbox", "model", "desktop", "unknown"
+    ] = "unknown"

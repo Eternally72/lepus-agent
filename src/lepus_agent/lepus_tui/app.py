@@ -22,6 +22,7 @@ from lepus_agent.commands.actions import TUI_SKILLS
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, switch_session
 from lepus_agent.commands.everyday import everyday
+from lepus_agent.commands.links import Answer, search_output
 from lepus_agent.commands.maintenance import INTERVAL
 from lepus_agent.commands.registry import Request, parse
 from lepus_agent.events import RunEvent
@@ -190,7 +191,8 @@ class LepusApp(App[None]):
         self.console.pop_theme()
         self.console.push_theme(markdown_theme(theme))
         for reply in self.transcript.query(Static).filter(".assistant"):
-            reply.content.code_theme = "monokai" if theme.dark else "friendly"
+            if isinstance(reply.content, Answer):
+                reply.content.code_theme = "monokai" if theme.dark else "friendly"
             reply.refresh()
 
     def action_newline(self) -> None:
@@ -264,7 +266,7 @@ class LepusApp(App[None]):
 
     async def _append(self, role: str, text: str) -> None:
         if role == "assistant":
-            answer = render_answer(text)
+            answer = render_answer(text, tui=True)
             if not self.current_theme.dark:
                 answer.code_theme = "friendly"
             await self.transcript.mount(
@@ -281,6 +283,21 @@ class LepusApp(App[None]):
             )
         else:
             await self.transcript.mount(Static(text, markup=False, classes=role))
+
+    def on_click(self, event: events.Click) -> None:
+        url = event.style.meta.get("lepus_url")
+        if not url or self.turn is not None or len(self.screen_stack) > 1:
+            return
+        event.stop()
+        self.chat.maintenance.cancel()
+        self.turn = self.run_worker(self._open_link(url), name="open-link")
+
+    async def _open_link(self, url: str) -> None:
+        try:
+            result = await everyday(f"/open {url}", self.chat.overrides, self._confirm)
+        except TURN_ERRORS as exc:
+            result = str(exc)
+        self.notify(result, markup=False)
 
     async def on_composer_submitted(self) -> None:
         await self._send()
@@ -403,7 +420,12 @@ class LepusApp(App[None]):
         except TURN_ERRORS as exc:
             result = str(exc)
         await self.transcript.query("#welcome").remove()
-        await self._append("notice", result)
+        if line.split(maxsplit=1)[0] == "/search":
+            await self.transcript.mount(
+                Static(search_output(result, tui=True), classes="assistant")
+            )
+        else:
+            await self._append("notice", result)
 
     async def _consolidate(self, _line: str) -> None:
         try:

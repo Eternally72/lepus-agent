@@ -11,8 +11,6 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from rich.markdown import Markdown
-
 from lepus_agent.application.migrations import open_state
 from lepus_agent.application.runtime import open_local_memory, open_registry
 from lepus_agent.application.schedule_history import has_work
@@ -23,6 +21,7 @@ from lepus_agent.cli import (
     edit_from_model,
     scheduled_turns,
 )
+from lepus_agent.commands.links import Answer
 from lepus_agent.commands.maintenance import MemoryMaintenance
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
@@ -114,7 +113,7 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--tools",
-        help="默认 auto 自动选择工具，联网、沙箱、委派和工作流逐次询问。可指定 workspace、git、web、browser、sandbox、plugins、agents、workflows，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
+        help="默认 auto 自动选择工具，联网、桌面操作、沙箱、委派和工作流逐次询问。可指定 workspace、git、web、desktop、browser、sandbox、plugins、agents、workflows，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
     )
     parser.add_argument(
         "--skills",
@@ -207,6 +206,8 @@ def approval_question(call: ToolCall) -> str:
         )
         return f"允许在断网沙箱执行？{scope}，输出返回模型，不自动写回。"
     return {
+        "open_app": "允许在 Windows 桌面启动这个应用？",
+        "open_url": "允许使用 Windows 默认浏览器打开以下地址？将使用你的浏览器资料和登录状态。",
         "skill_install": "允许读取或下载技能以供预览？",
         "web_fetch": "允许联网读取以下网页？",
         "browser_open": "允许隔离浏览器联网读取这个地址？不使用已有浏览器资料。",
@@ -222,6 +223,16 @@ def tool_arguments(call: ToolCall, *, approval_home: Path | None = None) -> str:
     except ValueError:
         # The history may include a failed call with malformed arguments.
         return call.arguments
+    if (
+        call.name == "open_app"
+        and isinstance(arguments, dict)
+        and set(arguments) == {"app"}
+    ):
+        from lepus_agent.tools.desktop import APPS, START_PAGE
+
+        app = arguments["app"]
+        if isinstance(app, str) and app in APPS:
+            return APPS[app] + (f" · {START_PAGE}" if app == "browser" else "")
     if approval_home and call.name == "workflow_run" and isinstance(arguments, dict):
         return workflow_preview(approval_home, arguments.get("release"))
     text = json.dumps(arguments, ensure_ascii=False, indent=2)
@@ -230,8 +241,8 @@ def tool_arguments(call: ToolCall, *, approval_home: Path | None = None) -> str:
     return text
 
 
-def render_answer(text: str) -> Markdown:
-    return Markdown(text, hyperlinks=False, code_theme="monokai")
+def render_answer(text: str, *, tui: bool = False) -> Answer:
+    return Answer(text, tui=tui)
 
 
 def describe_event(event: RunEvent) -> str:

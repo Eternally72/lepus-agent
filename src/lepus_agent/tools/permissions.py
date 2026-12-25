@@ -15,6 +15,7 @@ _GROUPS = {
     "workspace": ("list_files", "search_files", "search_text", "current_time"),
     "git": ("git_status", "git_diff"),
     "web": ("web_fetch", "web_search"),
+    "desktop": ("open_app", "open_url"),
     "browser": ("browser_open", "browser_back"),
     "plugins": ("plugin_call",),
     "agents": ("delegate_task",),
@@ -34,6 +35,7 @@ def tool_grants(
     """Resolve a terminal selection before applying explicit grants and denials."""
     groups = "auto" if groups is None else groups.strip()
     if groups == "auto":
+        from .desktop import available as desktop_available
         from .git import git_available
         from .sandbox.backend import installed as sandbox_installed
 
@@ -42,6 +44,8 @@ def tool_grants(
             if git_available(workspace or Path.cwd())
             else "workspace,web,agents,workflows"
         )
+        if desktop_available():
+            groups += ",desktop"
         if sandbox_installed():
             groups += ",sandbox,browser,plugins"
     grants = {}
@@ -52,7 +56,8 @@ def tool_grants(
                 raise ValueError("请用 auto、none 或逗号分隔的 " + "、".join(_GROUPS))
             mode = (
                 Permission.ASK
-                if group in {"web", "sandbox", "plugins", "agents", "workflows"}
+                if group
+                in {"web", "desktop", "sandbox", "plugins", "agents", "workflows"}
                 else Permission.ALLOW
             )
             grants.update(dict.fromkeys(_GROUPS[group], mode))
@@ -107,6 +112,8 @@ class ToolPolicy:
                 "skill_install",
                 "sandbox_run",
                 "browser_open",
+                "open_app",
+                "open_url",
                 "plugin_call",
                 "delegate_task",
                 "workflow_run",
@@ -155,6 +162,8 @@ class ToolPolicy:
                 continue
             # Skill tools only appear on eligible turns.
             if registry.get(name) is None and name not in {
+                "open_app",
+                "open_url",
                 "skill_view",
                 "skill_install",
                 "plugin_call",
