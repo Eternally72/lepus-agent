@@ -66,7 +66,7 @@ Lepus 以可追溯的原子记忆为基础。用户需要能查清楚一条结�
 
 ```mermaid
 flowchart TB
-    UI["CLI / TUI"] --> Host["core.agent · 本轮调度"]
+    UI["CLI / TUI"] --> Host["application.agent · 本轮调度"]
     Host --> Policy["记忆策略 · 读写模式、范围、时间"]
     Host --> Session["工作记忆 · 最近轮次和会话摘要"]
     Policy --> Search["BM25 和别名匹配"]
@@ -99,7 +99,7 @@ flowchart TB
     L3 -->|"生效项"| Select
 ```
 
-`core/agent.py` 负责在一轮开始和结束时调用记忆引擎。`core/loop.py` 保持模型与工具调度职责。CLI 和 TUI 使用同一套读写策略，权限与项目范围由宿主提供，模型不能自行扩大。
+`application/agent.py` 负责在一轮开始和结束时调用记忆引擎。`core/loop.py` 保持模型与工具调度职责。CLI 和 TUI 使用同一套读写策略，权限与项目范围由宿主提供，模型不能自行扩大。
 
 ## 3. 记忆层级与来源
 
@@ -358,7 +358,7 @@ Neo4j 支持[本地解压运行](https://neo4j.com/docs/operations-manual/curren
 
 | 位置 | 责任 |
 | --- | --- |
-| [core/agent.py](../src/lepus_agent/core/agent.py) | 构建当前轮次的策略和范围，调用记忆引擎 |
+| [application/agent.py](../src/lepus_agent/application/agent.py) | 构建当前轮次的策略和范围，调用记忆引擎 |
 | [application/turns.py](../src/lepus_agent/application/turns.py) 与 [application/session.py](../src/lepus_agent/application/session.py) | 在请求前读取历史和版本来源，提交完成事件、消息、引用与使用状态 |
 | [application/lifecycle.py](../src/lepus_agent/application/lifecycle.py) | 遗忘提交后清理派生文件，操作中断后由运行环境重试 |
 | [learning/](../src/lepus_agent/learning/) | 与 Skills 共用观察、原话核验、来源追踪与审核事务。记忆提取、候选字段和 L0 写入由 [memory/candidates.py](../src/lepus_agent/memory/candidates.py) 控制 |

@@ -18,7 +18,9 @@
 - `src/lepus_agent/lepus_tui/` 使用 Textual 实现全屏对话、快捷键、工具审批和会话选择。
 - [终端标识](../src/lepus_agent/branding/)随安装包分发。仓库首页、社交分享和图标资源见[品牌指南](../assets/README.md)。
 - `src/lepus_agent/terminal.py` 为两个界面提供会话切换、历史读取、事件展示和工具详情。`src/lepus_agent/cli.py` 保留 `lepus` 命令入口和调用 Agent 的 `ask()`。
-- `src/lepus_agent/core/agent.py` 的 `run_agent()` 负责打开会话、准备提示和工具。
+- [application/agent.py](../src/lepus_agent/application/agent.py) 的 `run_agent()` 打开会话，安排计量、恢复、工具和轮次提交。[application/skill_binding.py](../src/lepus_agent/application/skill_binding.py) 解析点名、激活和安装请求，返回本轮任务、技能与有效工具权限。`core/agent.py` 只兼容原来的两个 Python 导入路径。
+- [memory/engine.py](../src/lepus_agent/memory/engine.py) 管理一轮问答的记忆和引用。调整候选选择看 `memory/read_plan.py`，核对版本与来源额度看 `memory/admission.py`，调整证据次序看 `memory/assembly.py`。各层职责和回归方法见[工程整理记录](engineering.md#q07-至-q12-架构治理)。
+- CLI 和 TUI 共用 `commands/maintenance.py` 定时检查。`application/session_memory.py` 只读判断是否有工作，`application/consolidation.py` 执行整理，`memory/inbox.py` 统一判定会话能否领取。
 - `src/lepus_agent/application/turns.py` 读取历史和来源快照，由 `application/session.py` 一次提交完成事件、消息、引用和技能使用状态，随后通知监听器。
 - `src/lepus_agent/schedules/` 管理计划、领取事务和终端命令。`application/scheduling.py` 逐项调用 `run_agent()`，`application/schedule_history.py` 关联计划执行与任务检查点，再由 `sessions/history.py` 读取原轮次的回答。详见[定时执行](usage.md#定时执行)。
 - `src/lepus_agent/core/context.py` 的 `TurnContext` 在每轮开始时计算提示、工具定义和历史的开销，每一步按剩余预算生成请求消息。

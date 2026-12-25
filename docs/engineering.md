@@ -30,7 +30,7 @@
 
 ### 维护边界
 
-- `core/agent.py` 的 `run_agent` 协调会话、计量、工具、恢复和学习。把路径固定放在入口，把用量解析与结算留在 Provider 和计量器，避免在工具内重复实现。
+- `run_agent` 协调会话、计量、工具、恢复和学习。Q08 将实现从 `core/agent.py` 移到 `application/agent.py`。把路径固定放在入口，把用量解析与结算留在 Provider 和计量器，避免在工具内重复实现。
 - `core/loop.py` 的 `run_turn` 有实时请求和重放两条分支，暂停检查须覆盖两条分支。保留当前事务与回执顺序。
 - `memory/retrieval.py` 的 `recall` 有 257 行，`skills/learn_commands.py` 同时包含长解析和分发函数。两者列为维护风险。等检索或学习协议变化时按业务操作拆分，先用对照样例固定外部行为。
 
@@ -102,8 +102,52 @@ uv sync --locked
 |---|---|
 | 找不到 uv 或 Python | 安装 uv，在仓库根目录运行 `uv python install` 和 `uv sync --locked`，确认 `uv run --locked python -V` |
 | 命令可用但无法提问 | 核对 Base URL、模型 ID 与密钥来自同一个服务。已有环境变量优先，排查时不要粘贴密钥 |
-| 没找到上次的会话 | 在原工作目录使用 `/sessions`。每次默认新开会话，传 `--session 名称` 可续聊。源码版从项目根目录读取配置，wheel 从启动目录读取配置 |
+| 没找到上次的会话 | 在原工作目录使用 `/sessions`。终端默认续接当前工作区选中的会话，传 `--session 名称` 明确续聊，传 `--new` 新建。Python API 默认新开会话 |
 | TUI 提示需要交互式终端 | 在有 TTY 的窗口运行 `./start_tui.sh`。管道与单次调用使用 CLI |
 | 沙箱不可用 | 先运行 `./start_cli.sh '/sandbox'`。普通对话可继续。需要隔离执行时检查 Linux 用户会话、Bubblewrap、libseccomp 与资源限制，不会自动在宿主运行命令 |
 
 本机 Linux 严格回归通过 932 项，未跳过。严格沙箱任务覆盖其中 39 项，包含浏览、插件和工作流。安装实测限于 Linux 和本机模拟服务，未验证其他平台和第三方模型行为。
+
+## Q07 至 Q12 架构治理
+
+本轮从 [73a9cac](https://github.com/Eternally72/lepus-agent/commit/73a9cac8ac004c81250bf0e0ef1588c88a5e214a) 开始，保留 Python API、CLI、TUI、资料库格式、检索策略和模型配置。调用方使用 `lepus_agent.api.run_agent`。已有的 `core.agent.run_agent` 和 `core.agent.resume_task` 仍指向同一组函数。
+
+| 阶段 | 调整后的职责 | 回归时要检查的行为 |
+|---|---|---|
+| Q07 工具 | `tools/permissions.py` 按终端配置探测工具，`tools/builtins.py` 按需装配 | 导入模型消息、计算工具调用的上下文开销时不加载浏览器、沙箱及存储 |
+| Q08 应用 | [application/agent.py](../src/lepus_agent/application/agent.py) 组织完整轮次，[skill_binding.py](../src/lepus_agent/application/skill_binding.py) 绑定任务、技能和权限 | 安装预览获得的许可不能授权后续工具 |
+| Q09 候选 | [memory/read_plan.py](../src/lepus_agent/memory/read_plan.py) 为每个问题保存候选、画像和跨会话线索 | 新问题拒绝旧路径，同一问题改选时只保留最后选定的路径 |
+| Q10 注入 | [admission.py](../src/lepus_agent/memory/admission.py) 复核版本、冲突和额度，[assembly.py](../src/lepus_agent/memory/assembly.py) 安排证据次序和依赖 | 工具执行后重新核实证据。已失效的中间记录不能继续支持跨会话结论 |
+| Q11 后台 | [application/session_memory.py](../src/lepus_agent/application/session_memory.py) 在连接模型前只读检查，与领取操作共用 [inbox.py](../src/lepus_agent/memory/inbox.py) 的会话筛选条件 | 同一会话不越过退避中的旧发言。其他已就绪会话可以继续 |
+| Q12 循环 | [core/loop.py](../src/lepus_agent/core/loop.py) 按需使用技能，已选技能在首次加载时自行复核授权 | 单独运行 `run_turn` 可以使用调用方提供的工具。已撤销的技能在首次模型请求前停止 |
+
+### 维护记忆读取时先确认数据应保留多久
+
+- **一轮问答**　[MemoryEngine](../src/lepus_agent/memory/engine.py) 保留引用过的版本，包括显式工具搜索的结果。任务恢复时按版本复核。清空候选不会清除已经使用的来源。
+- **一个问题**　准备阶段计算候选、语义分数和可选重排结果。工具修改记忆后，失效操作会同时清空循环所持有的候选列表，防止诊断沿用旧证据。
+- **一次模型请求**　重新核对当前证据，按请求分配来源额度。卡片、画像和原话共用额度。完整组装成功后才登记本次来源。最终能放进模型窗口的内容由 `core/context.py` 决定，排查漏召回时同时看 `memory.references` 和 `context.prepare`。
+
+### 验证依赖和行为
+
+在两个版本分别用 Python 3.14.6 启动全新解释器，统计 `sys.modules` 中名称以 `lepus_agent.` 开头的模块。单独导入 `provider.base` 由 34 个降到 11 个，导入 `core.loop` 由 69 个降到 23 个。该统计只描述导入范围。记忆读取由单文件 1,143 行拆为四个文件共 1,238 行，最长函数由 578 行降至 62 行。函数长度按 Python AST 起止行计算，仅统计这四个文件。
+
+离线回放使用 [Benchmark M43 样本及资料副本](https://github.com/Eternally72/lepus-benchmark/blob/177d6ed32aafec34103f1d2b91b774fb01f963fd/docs/memory-candidates.md) 和本地模型。两版固定问题、时间、策略、来源和预算，逐题比较实际注入的记忆文本、引用版本及顺序。MuSiQue 和 HotpotQA 首次导入笔记时生成随机 ID，须先导入一次再给两个版本各复制一份数据库。独立重复导入会导致文本中的 ID 不同。
+
+| 对照 | 样本 | 一致数 |
+|---|---|---|
+| 默认公开题 | PersonaMem V2 100、LoCoMo 12、Refined 13、MuSiQue 25、HotpotQA 15 | 165/165 |
+| 默认时间线 | 连续会话 16、公开记录 20、跨年 32 | 68/68 |
+| 额外开启本地重排 | 复用上述两组多跳题 | 40/40 |
+
+回放通过模拟模型捕获输入，没有重新生成答案、整理原始会话或做模型判分。这组结果仅验证所测路径的行为兼容性。绝对模块数和行数只作记录，[架构测试](../tests/architecture/test_import_boundaries.py) 约束依赖方向和独立运行行为。
+
+[读取中断用例](../tests/test_memory_decisions.py) 在画像通过检查后，模拟第二条事实读取时 SQLite 繁忙。基线和当前版本均停止返回结构化记忆，基线额外保留了一条未交付的来源。当前版本保留零条，重试成功后才登记两条。
+
+本机离线验收覆盖 Agent 的 1,327 项用例，其中全量运行 1,326 项，随后追加的读取中断用例随相关模块复跑通过。独立 Benchmark 通过 252 项。另以严格沙箱模式复跑 39 项，校验 Ruff、锁文件、架构场景和四个安装入口。下次调整候选排序时优先复查 `memory/retrieval.py` 中的 `recall`，本轮保留了它的候选生成与排序逻辑。
+
+```sh
+uv run --locked python -m unittest discover -s tests/architecture -v
+uv run --locked python -m unittest tests.test_loop tests.test_skill_execution tests.test_event_memory tests.test_memory_decisions tests.test_session_terminals -q
+uv run --locked python tests/scenarios/architecture_review.py
+uv run --locked python -m unittest discover -s tests -q
+```
