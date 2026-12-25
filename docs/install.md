@@ -2,11 +2,19 @@
 
 Lepus 是一款本地优先的个人 AI 助手，提供命令行和全屏终端两种界面。你可以在终端里提问、查询公开资料、阅读项目文件，或把重复的操作整理成技能。
 
-## 安装
+## 直接从 GitHub 安装
 
-下载 `lepus_agent-0.1.0-py3-none-any.whl`，在文件所在目录打开终端。安装包不含模型、个人数据或 API Key。首次安装需要联网下载依赖。
+准备好 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 [Git](https://git-scm.com/downloads)。在任意目录运行以下命令，uv 会从[公开仓库](https://github.com/Eternally72/lepus-agent)的默认分支安装，自动准备 Python 和独立环境。
 
-推荐已安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 的用户执行这一条命令。uv 会为 Lepus 准备独立的 Python 环境。
+```sh
+uv tool install --python 3.14.6 git+https://github.com/Eternally72/lepus-agent.git
+```
+
+安装后用 `lepus /help` 验证，无需密钥。需要固定版本时，在地址末尾追加 `@` 和完整的 Git 提交哈希。安装包不含模型权重、个人数据或 API Key。首次安装需要联网下载依赖。
+
+## 已有 wheel 文件
+
+在 `lepus_agent-0.1.0-py3-none-any.whl` 所在目录打开终端，使用 uv 安装，无需 Git。
 
 ```sh
 uv tool install --python 3.14.6 ./lepus_agent-0.1.0-py3-none-any.whl
@@ -30,7 +38,7 @@ python -m pip install ./lepus_agent-0.1.0-py3-none-any.whl
 
 保存时只检查格式。用 `lepus "你好"` 发送第一条真实请求，费用按你的模型服务计收。想稍后配置时，CLI 用 Ctrl+C，TUI 用 Esc。之后输入 `/setup` 或在终端运行 `lepus setup`，可以修改配置。换服务地址时请重新填写对应的密钥。
 
-两种界面共享用户目录下的 `~/.lepus/.env`，默认资料库为 `~/.lepus/state.db`。模型配置保存在本地明文文件中，POSIX 下向导保存的文件权限为 `0600`。请勿分享该目录。已有的 `LEPUS_BASE_URL`、`LEPUS_MODEL`、`LEPUS_API_KEY` 进程环境变量优先，向导不会将它们复制进配置文件。
+两种界面共享用户目录下的 `~/.lepus/.env`，默认资料库为 `~/.lepus/state.db`。模型配置保存在本地明文文件中，POSIX 下向导保存的文件权限为 `0600`。请勿分享该目录。已有的 `LEPUS_BASE_URL`、`LEPUS_MODEL`、`LEPUS_API_KEY` 进程环境变量优先，向导不会将它们复制进配置文件。在环境变量中指定新服务地址时，需同时设置对应的 `LEPUS_API_KEY`。
 
 当前目录是工作区。Lepus 会将问题、项目说明和选中的历史、记忆与工具结果发送给你配置的服务，默认还会在后台整理允许记录的对话。只在信任的目录启动。需要显式写入记忆时使用 `lepus --memory-write explicit`。
 

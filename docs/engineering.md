@@ -1,14 +1,21 @@
 # 工程整理与复验记录
 
-[开发计划](development-plan.md) · [使用指南](usage.md) · [评测仓库](https://github.com/Eternally72/lepus-benchmark)
+[开发计划](development-plan.md) · [使用指南](usage.md) · [验证依赖和行为](#验证依赖和行为)
 
 ## Q01 版本与评测基线
 
 本次整理从 [Agent 37ec4f5](https://github.com/Eternally72/lepus-agent/commit/37ec4f5993352271156dbc00d9eba58702bd5aab) 开始。该版本在 Linux、Python 3.14.6 和可用的断网沙箱上通过 926 项测试。比较改动前后的行为时分别检出基线和待验收提交，使用各自的锁文件与独立临时资料库。
 
-[Benchmark 评测总览](https://github.com/Eternally72/lepus-benchmark/blob/main/docs/benchmark-summary.md)汇集独立实验。[公开问答](https://github.com/Eternally72/lepus-benchmark/blob/main/docs/public-qa-results.md)两轮共同判分的 2,027 道题中，原策略答对 1,004 题，混合对话检索答对 1,239 题。两组均直接导入原文，回答和判分分别调用同款模型。混合组由宿主提供只读对话索引，普通 CLI/TUI 默认使用常规检索。该提升只描述当时的检索配置，尚未测量日常用户从记忆写入到回答的完整收益。
+独立评测项目 `lepus-benchmark` 的历史记录见其 `docs/public-qa-results.md`。该仓库尚未公开。两轮公开问答只比较双方共同完成判分的 2,027 道题。
 
-本轮从两份历史账本只读重算配对 CSV，结果逐行一致。Benchmark 通过 124 项离线测试，`public-qa check` 校验 2,040 道计划题目的清单并演练每套数据的首题。未重新请求模型。评测仓库仅发布代码、配置、合成样例和汇总数据。原始语料、历史回答、账本、权重与个人配置均留在本地。
+| 检索配置 | 答对题数 | 正确率 |
+| --- | ---: | ---: |
+| 原策略 | 1,004 | 49.53% |
+| 混合对话检索 | 1,239 | 61.12% |
+
+两组均直接导入原文，回答和判分分别调用同款模型。混合组由宿主提供只读对话索引。差值为 235 题，约 11.59 个百分点。该提升只描述当时的检索配置，尚未测量日常用户从记忆写入到回答的完整收益。
+
+本轮从两份历史账本只读重算配对 CSV，结果逐行一致。Benchmark 通过 124 项离线测试，`public-qa check` 校验 2,040 道计划题目的清单并演练每套数据的首题。未重新请求模型。评测仓库仅保存代码、配置、合成样例和汇总数据。原始语料、历史回答、账本、权重与个人配置均留在本地。
 
 ## Q02 全库架构审查
 
@@ -140,7 +147,7 @@ uv sync --locked
 
 在两个版本分别用 Python 3.14.6 启动全新解释器，统计 `sys.modules` 中名称以 `lepus_agent.` 开头的模块。单独导入 `provider.base` 由 34 个降到 11 个，导入 `core.loop` 由 69 个降到 23 个。该统计只描述导入范围。记忆读取由单文件 1,143 行拆为四个文件共 1,238 行，最长函数由 578 行降至 62 行。函数长度按 Python AST 起止行计算，仅统计这四个文件。
 
-离线回放使用 [Benchmark M43 样本及资料副本](https://github.com/Eternally72/lepus-benchmark/blob/177d6ed32aafec34103f1d2b91b774fb01f963fd/docs/memory-candidates.md) 和本地模型。两版固定问题、时间、策略、来源和预算，逐题比较实际注入的记忆文本、引用版本及顺序。MuSiQue 和 HotpotQA 首次导入笔记时生成随机 ID，须先导入一次再给两个版本各复制一份数据库。独立重复导入会导致文本中的 ID 不同。
+离线回放使用 `lepus-benchmark` 中的 M43 样本及资料副本（提交 `177d6ed`，`docs/memory-candidates.md`）和本地模型。两版固定问题、时间、策略、来源和预算，逐题比较实际注入的记忆文本、引用版本及顺序。MuSiQue 和 HotpotQA 首次导入笔记时生成随机 ID，须先导入一次再给两个版本各复制一份数据库。独立重复导入会导致文本中的 ID 不同。
 
 | 对照 | 样本 | 一致数 |
 |---|---|---|

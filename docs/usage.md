@@ -6,7 +6,7 @@
 
 ## 启动 Lepus
 
-已收到 wheel 时，按[安装指南](install.md)安装，运行 `lepus` 或 `lepus-tui`。从源码启动时，在仓库根目录运行 `uv sync --locked` 安装依赖，然后选择一个入口。
+可按[安装指南](install.md)从 GitHub 或本地 wheel 安装，之后在目标工作区运行 `lepus` 或 `lepus-tui`。从源码启动时，在仓库根目录运行 `uv sync --locked` 安装依赖，然后选择一个入口。
 
 | 界面 | 启动脚本 | 通过 uv 启动 |
 | --- | --- | --- |
@@ -19,7 +19,7 @@
 
 - CLI 按 Ctrl+C、TUI 按 Esc 可跳过。随时输入 `/setup` 重新打开，或在系统终端运行 `lepus setup`。修改同一服务的模型时，密钥留空即可保留。切换服务地址需要填写对应密钥。
 - 安装版默认使用 `~/.lepus/.env`，源码版使用项目根目录的 `.env`。配置为本地明文，向导隐藏密钥输入，POSIX 下保存的文件权限为 `0600`。个人资料不会随 wheel 分发。
-- 进程环境变量优先，向导不会把受环境变量控制的字段写入文件。自动化运行时可提前设置 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`。管道输入不会被当成密钥。其余选项见 [`.env.example`](../.env.example)。
+- 进程环境变量优先，向导不会把受环境变量控制的字段写入文件。自动化运行时可提前设置 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`。通过环境变量改用其他服务地址时，需同时指定 `LEPUS_API_KEY`，以免将本地密钥发给其他服务。管道输入不会被当成密钥。其余选项见 [`.env.example`](../.env.example)。
 
 两个界面均可在未配置模型时浏览本地会话、[预览技能包](skills.md#预览技能包)、[导入文本技能](skills.md#导入文本技能)、[管理技能版本](skills.md#管理技能版本)和[创建技能草稿](skills.md#创建技能草稿)。
 
@@ -274,7 +274,7 @@ CLI 和 TUI 里都可以直接说「帮我查一下 Python 的异步编程教程
 - 设置 `LEPUS_SEARCH_URL=off` 关闭关键词搜索，保留按网址读取。也可设置为受信任的公网 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，如 `https://search.example.org/search`。请替换示例域名并启用 JSON 输出，查询参数为 `q` 和 `format=json`。
 - 搜索与 `web_fetch` 只使用 HTTPS 443，不带模型密钥或浏览器 Cookie，不跟随重定向。仅内置搜索可使用进程环境中的 `https_proxy` 或 `HTTPS_PROXY`。直连时检查所有解析地址并固定公网 IP。只接收未压缩的 UTF-8 数据，下载上限 512 KiB，总超时 10 秒。网页支持 HTML、纯文本和 Markdown，正文最多 8,000 字符。
 
-**链接。** 在 TUI 点击链接会显示目标，确认后交给 Windows 默认浏览器。CLI 显示地址，支持 OSC 8 的终端通常可用 Ctrl 加单击跳转。终端自行处理的点击不经过 Lepus 审批。也可使用 `/open https://…`。只接受无凭据的 HTTPS 443 地址，拒绝显式的内网 IP。实际解析、重定向和登录状态由浏览器处理。需要隔离阅读时可用[文本浏览器](#隔离文本浏览器)。
+**链接。** CLI 和 TUI 都会显示 Markdown 链接的目标地址，方便复制。在 Windows 或启用互操作的 WSL 中点击 TUI 链接，确认后交给 Windows 默认浏览器打开。在支持 OSC 8 的终端里，CLI 通常可用 Ctrl 加单击跳转。终端自行处理的点击不经过 Lepus 审批。也可使用 `/open https://…`。只接受无凭据的 HTTPS 443 地址，拒绝显式的内网 IP。实际解析、重定向和登录状态由浏览器处理。需要隔离阅读时可用[文本浏览器](#隔离文本浏览器)。
 
 **应用。** 输入 `/open` 查看名单，支持中文名和英文标识。默认浏览器（`browser`，打开 DuckDuckGo 首页）、文件资源管理器（`explorer`）、记事本（`notepad`）、计算器（`calculator`）、设置（`settings`）和 VS Code（`vscode`，新窗口）。WSL 需启用 [Windows 互操作](https://learn.microsoft.com/windows/wsl/filesystems#run-windows-tools-from-linux)，Windows 目录应可从 `/mnt/c/Windows` 访问。VS Code 支持系统标准安装目录或 Windows 用户安装目录，后者在 WSL 中需要标准的 `bin` 目录已加入 PATH。
 

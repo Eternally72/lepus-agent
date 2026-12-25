@@ -607,4 +607,4 @@ experiment = api.MemoryPolicy(
 只有用户确认该预览后才调用 `api.publish_skill(registry, preview.request, preview.confirmation)`。
 发布后仍需单独核对并启用版本。创建、预览和发布都接受 `policy=`，调用者应传入同一份技能策略。
 
-配套的 [B01 至 B04 离线评测](https://github.com/Eternally72/lepus-benchmark) 使用临时资料库、模拟审核和模拟模型，不改变终端默认策略。
+配套的 B01 至 B04 离线评测（[实验范围与回放记录](engineering.md#q01-版本与评测基线)） 使用临时资料库、模拟审核和模拟模型，不改变终端默认策略。

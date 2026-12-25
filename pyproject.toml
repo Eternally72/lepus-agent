@@ -16,6 +16,12 @@ dependencies = [
     "textual>=8.2.8,<9",
 ]
 
+[project.urls]
+Repository = "https://github.com/Eternally72/lepus-agent"
+Documentation = "https://github.com/Eternally72/lepus-agent/blob/main/docs/usage.md"
+Changelog = "https://github.com/Eternally72/lepus-agent/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Eternally72/lepus-agent/issues"
+
 [project.optional-dependencies]
 semantic = ["numpy>=2.3,<3", "onnxruntime>=1.24,<2", "tokenizers>=0.22,<1"]
 

@@ -21,8 +21,15 @@ Lepus 是天兔座的拉丁名。从左下的圆点出发，沿两段断线，�
 | 项目头像 | [黑底白标](icons/avatar.png) · 512 × 512，四角留出圆形裁切空间 |
 | 标签页和小图标 | [SVG](icons/icon.svg) · [32 px](icons/icon-32.png) · [16 px](icons/icon-16.png)，省去断线并放大星点 |
 | GitHub 链接分享 | [社交预览图](social-preview.png) · 1280 × 640 |
+| README 终端预览 | [欢迎页](terminal/start-mint.png) · [对话](terminal/chat-mint.png) · [工具记录](terminal/tools-mint.png) |
 
 缩放时保持宽高比，在四周至少留出一颗四角星的宽度。修改轮廓时从 `brand/` 下的 SVG 开始，同时更新反白版本。小图标单独调整了笔画和间距。
+
+## 终端预览
+
+`terminal/` 中的图片来自 Textual 的 88 × 23 终端画面，外加展示用窗口边框和星轨背景。首页在浅色模式使用薄荷主题，在深色模式使用[石墨欢迎页](terminal/start-graphite.png)、[对话](terminal/chat-graphite.png)和[工具记录](terminal/tools-graphite.png)。实际启动主题由用户选择。
+
+演示在临时工作区中使用虚构项目 Atlas。模型回答和调用请求由测试替身提供，`read_file` 读取示例文件，`Ctrl+T` 展示本次调用。更新预览时请保留两套主题，避免带入个人路径、真实对话或凭据。
 
 ## 终端标识
 
