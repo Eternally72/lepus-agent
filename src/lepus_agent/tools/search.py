@@ -1,10 +1,13 @@
 """Search providers produce the same title, URL and snippet before URL validation."""
 
 import json
+import re
 from collections.abc import Mapping
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
+LINK_PREFIX = "链接 "
+RESULT_LINK = re.compile(rf"^{re.escape(LINK_PREFIX)}(https://\S+)$", re.MULTILINE)
 DEFAULT_SEARCH_URL = "https://lite.duckduckgo.com/lite/"
 
 

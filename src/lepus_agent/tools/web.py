@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 import httpx2
 
 from .base import Preview, Tool, ToolDefinition
-from .search import DEFAULT_SEARCH_URL, results
+from .search import DEFAULT_SEARCH_URL, LINK_PREFIX, results
 
 _MAX_BODY = 512 * 1024
 _MAX_TEXT = 8000
@@ -208,7 +208,7 @@ def _search_results(payload: str, limit: int, *, lite: bool) -> str:
         excerpt = (
             " ".join(_plain(summary).split())[:400] if isinstance(summary, str) else ""
         )
-        hit = f"{len(hits) + 1}. {title}\n链接 {link}"
+        hit = f"{len(hits) + 1}. {title}\n{LINK_PREFIX}{link}"
         if excerpt:
             hit += f"\n摘要 {excerpt}"
         if len(hit) > remaining:
@@ -280,5 +280,8 @@ def web_tools(search_url: str | None) -> tuple[Tool, ...]:
             web_search,
             final_answer_on_limit=True,
             effect="network",
+            approval_target="DuckDuckGo Lite"
+            if search_url == DEFAULT_SEARCH_URL
+            else "已配置的搜索服务",
         ),
     )

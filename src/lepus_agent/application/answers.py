@@ -4,29 +4,30 @@ from dataclasses import replace
 
 from lepus_agent.core.loop import TurnResult
 from lepus_agent.provider.base import AssistantMessage
+from lepus_agent.shared.links import destinations
 from lepus_agent.tools import ToolResult
+from lepus_agent.tools.search import RESULT_LINK
 
 
 def with_search_links(result: TurnResult) -> TurnResult:
     searches: set[str] = set()
-    links = []
+    links: dict[str, None] = {}
     for message in result.messages:
         if isinstance(message, AssistantMessage):
             searches = {c.id for c in message.tool_calls if c.name == "web_search"}
         elif isinstance(message, ToolResult) and message.tool_call_id in searches:
-            for line in message.content.splitlines():
-                if line.startswith("链接 https://"):
-                    link = line.removeprefix("链接 ")
-                    if link in result.answer:
-                        return result
-                    if link not in links:
-                        links.append(link)
+            for match in RESULT_LINK.finditer(message.content):
+                links[match[1]] = None
 
     final = result.messages[-1]
-    if not links or not isinstance(final, AssistantMessage):
+    if (
+        not links
+        or not isinstance(final, AssistantMessage)
+        or any(url in links for url in destinations(result.answer))
+    ):
         return result
     # These are results, not a claim that the model verified or cited the pages.
-    suffix = "\n".join(f"- <{url}>" for url in links[:3])
+    suffix = "\n".join(f"- <{url}>" for url in list(links)[:3])
     answer = f"{result.answer}\n\n搜索链接\n\n{suffix}"
     return replace(
         result,

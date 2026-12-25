@@ -70,7 +70,11 @@ class EverydayTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         async def confirm(call):
+            from lepus_agent.terminal import approval_question
+
             self.assertEqual(call.name, "web_search")
+            with patch.dict(os.environ, LEPUS_SEARCH_URL="https://other.test/"):
+                self.assertIn("DuckDuckGo Lite", approval_question(call))
             dns.assert_not_called()
             transport.assert_not_awaited()
             return True
@@ -91,6 +95,32 @@ class EverydayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.count(link), 1)
         self.assertIn(link, answer)
         self.assertEqual(Conversation("search").history[-1], ("assistant", answer))
+
+    async def test_search_sources_match_whole_destinations(self):
+        url = "https://example.org/python"
+        self.network(f'<a class="result-link" href="{url}">Python</a>')
+        for idx, (reply, missing) in enumerate(
+            (
+                (f"[另一个项目]({url}-dev)", True),
+                (f"[Python]({url})", False),
+                (f"文档 {url}。", False),
+            )
+        ):
+            with self.subTest(reply=reply):
+                self.complete.side_effect = [
+                    api.AssistantMessage(
+                        tool_calls=(
+                            api.ToolCall("s", "web_search", '{"query":"docs"}'),
+                        )
+                    ),
+                    api.AssistantMessage(reply),
+                ]
+                answer = await Conversation(f"links-{idx}").send(
+                    "查文档", AsyncMock(return_value=True), lambda _: None
+                )
+                self.assertEqual("搜索链接" in answer, missing)
+                if missing:
+                    self.assertIn(f"<{url}>", answer)
 
     async def test_default_search_cannot_send_a_query_without_confirmation(self):
         dns, transport = self.network("")
@@ -283,6 +313,19 @@ class EverydayTests(unittest.IsolatedAsyncioTestCase):
                 line = "/open " + label
                 menu.update(line, len(line))
                 self.assertIsNone(menu.key("enter"))
+
+    async def test_tui_keeps_markdown_destinations_visible_without_desktop(self):
+        from lepus_agent.lepus_tui.app import LepusApp
+
+        url = "https://docs.example.org/start"
+        self.complete.return_value = api.AssistantMessage(f"[查看文档]({url})")
+        app = LepusApp(Conversation("links", {}))
+        async with app.run_test(size=(95, 28)) as pilot:
+            await pilot.press("a", "enter")
+            await pilot.pause()
+            self.assertIn(
+                url, "\n".join(s.text for s in app.screen._compositor.render_strips())
+            )
 
     async def test_tui_clicking_a_link_asks_to_open_exact_url_and_preserves_input(self):
         from lepus_agent.lepus_tui.app import LepusApp

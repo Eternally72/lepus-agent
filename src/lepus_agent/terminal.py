@@ -62,11 +62,12 @@ from lepus_agent.skills.management import label
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import ReviewRelease
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
+from lepus_agent.tools.base import ApprovalCall
 from lepus_agent.tools.permissions import tool_grants
 from lepus_agent.tools.plugins.commands import plugin_command
 from lepus_agent.tools.sandbox.backend import sandbox_status
 from lepus_agent.tools.sandbox.review import review_sandbox
-from lepus_agent.tools.search import DEFAULT_SEARCH_URL, terminal_search_url
+from lepus_agent.tools.search import terminal_search_url
 from lepus_agent.tools.workflows.commands import workflow_command, workflow_preview
 
 TURN_ERRORS = (ValueError, OSError, sqlite3.Error, ProviderError, StepLimitExceeded)
@@ -194,10 +195,7 @@ async def sandbox_command(
 
 def approval_question(call: ToolCall) -> str:
     if call.name == "web_search":
-        endpoint = terminal_search_url(environment())
-        service = (
-            "DuckDuckGo Lite" if endpoint == DEFAULT_SEARCH_URL else "已配置的搜索服务"
-        )
+        service = call.target if isinstance(call, ApprovalCall) else "搜索服务"
         return f"允许向{service}发送以下公开搜索词？"
     if call.name == "sandbox_run":
         files = json.loads(call.arguments).get("files")

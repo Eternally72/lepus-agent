@@ -8,13 +8,14 @@ from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 
+from lepus_agent.shared.links import bare_links
+from lepus_agent.tools.search import RESULT_LINK
 from lepus_agent.tools.web import link_url
 
-_URL = re.compile(r"""https://[^\s<>"`，。；！？、（）【】「」]+""", re.IGNORECASE)
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
-def _links(tokens: list[Token], tui: bool):
+def _links(tokens: list[Token]):
     """Recognize bare URLs outside code and already linked Markdown text."""
     href = ""
     label = ""
@@ -23,22 +24,19 @@ def _links(tokens: list[Token], tui: bool):
             href = str(token.attrGet("href") or "")
             label = ""
         elif token.type == "link_close":
-            if href and href != label and not tui:
+            if href and href != label:
                 yield Token("text", "", 0, content=f" ({href})")
             href = ""
         elif token.type == "text" and href:
             label += token.content
         elif token.type == "text":
             start = 0
-            for match in _URL.finditer(token.content):
-                url = match.group().rstrip(".,;:!?，。")
-                if url.count(")") > url.count("("):
-                    url = url.rstrip(")")
-                yield Token("text", "", 0, content=token.content[start : match.start()])
+            for offset, url in bare_links(token.content):
+                yield Token("text", "", 0, content=token.content[start:offset])
                 yield Token("link_open", "a", 1, attrs={"href": url})
                 yield Token("text", "", 0, content=url)
                 yield Token("link_close", "a", -1)
-                start = match.start() + len(url)
+                start = offset + len(url)
             if start:
                 yield Token("text", "", 0, content=token.content[start:])
                 continue
@@ -61,7 +59,7 @@ class Answer(Markdown):
         self.tui = tui
         for block in self.parsed:
             if block.type == "inline" and block.children:
-                block.children = list(_links(block.children, tui))
+                block.children = list(_links(block.children))
 
     def __rich_console__(self, console, options):
         for segment in super().__rich_console__(console, options):
@@ -74,6 +72,6 @@ class Answer(Markdown):
 def search_output(text: str, *, tui: bool) -> Text:
     """Treat external titles and snippets as plain text, never as markup."""
     result = Text(text)
-    for match in re.finditer(r"^链接 (https://\S+)$", text, re.MULTILINE):
+    for match in RESULT_LINK.finditer(text):
         result.stylize(_style(match[1], tui), *match.span(1))
     return result

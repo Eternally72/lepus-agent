@@ -11,9 +11,10 @@ from lepus_agent.tools import (
     ToolRegistry,
     execute_tool,
 )
-from lepus_agent.tools.desktop import APPS, desktop_tools
+from lepus_agent.tools.builtins import everyday_tools
+from lepus_agent.tools.desktop import APPS
 from lepus_agent.tools.search import terminal_search_url
-from lepus_agent.tools.web import SEARCH_NOTICE, link_url, web_tools
+from lepus_agent.tools.web import SEARCH_NOTICE, link_url
 
 
 async def everyday(
@@ -25,12 +26,11 @@ async def everyday(
     argument = rest[0].strip() if rest else ""
     endpoint = terminal_search_url(environment())
     policy = ToolPolicy(grants, confirm, search_url=endpoint)
+    tools = ToolRegistry(everyday_tools(endpoint))
     if command == "/search" and argument:
         name, arguments = "web_search", {"query": argument}
-        tools = web_tools(endpoint)
     elif command == "/open":
-        tools = desktop_tools()
-        if not tools:
+        if tools.get("open_app") is None:
             return "需要 Windows 或启用 Windows 互操作的 WSL"
         if argument.lower().startswith("https://"):
             try:
@@ -54,5 +54,5 @@ async def everyday(
     if policy.optional_permission(name) == Permission.DENY:
         return f"权限拒绝：{name} 未启用"
     call = ToolCall("local", name, json.dumps(arguments, ensure_ascii=False))
-    result = await execute_tool(call, ToolRegistry(tools), policy=policy)
+    result = await execute_tool(call, tools, policy=policy)
     return result.content.removeprefix(SEARCH_NOTICE)

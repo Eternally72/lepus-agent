@@ -14,6 +14,14 @@ if TYPE_CHECKING:
 BUILTIN_TOOLS = (ECHO,)
 
 
+def everyday_tools(search_url: str | None) -> tuple[Tool, ...]:
+    """Bind the same services for direct terminal commands and model requests."""
+    from .desktop import desktop_tools
+    from .web import web_tools
+
+    return (*web_tools(search_url), *desktop_tools())
+
+
 def build_tools(
     *,
     memory: MemoryStore,
@@ -40,11 +48,9 @@ def build_tools(
     if policy and policy.overrides:
         from .browser import browser_tools
         from .clock import clock_tool
-        from .desktop import desktop_tools
         from .files import file_tools
         from .git import git_tools
         from .sandbox.tool import sandbox_tool
-        from .web import web_tools
 
         root, profile = workspace.resolve(), home.resolve()
         if policy.optional_permission("plugin_call") == Permission.ASK:
@@ -55,9 +61,8 @@ def build_tools(
             *file_tools(root, profile),
             clock_tool(now),
             *git_tools(root, profile),
-            *web_tools(policy.search_url),
+            *everyday_tools(policy.search_url),
             *browser_tools(),
-            *desktop_tools(),
             sandbox_tool(root, profile, tool_event_id),
         )
         tools.extend(
