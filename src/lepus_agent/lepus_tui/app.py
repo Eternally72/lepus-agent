@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 from typing import ClassVar
 
 from rich.text import Text
@@ -20,6 +21,7 @@ from lepus_agent.application.runtime import open_registry
 from lepus_agent.commands.actions import TUI_SKILLS
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, switch_session
+from lepus_agent.commands.maintenance import INTERVAL
 from lepus_agent.commands.registry import Request, parse
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
@@ -153,6 +155,15 @@ class LepusApp(App[None]):
         if self.animation_level == "full":
             self.set_interval(0.125, self._advance_frame)
         await self._render_session()
+        self._check_memory()
+        self.set_interval(INTERVAL, self._check_memory)
+
+    def _check_memory(self) -> None:
+        self.run_worker(
+            self.chat.memory_jobs.check(),
+            name="memory_check",
+            group="memory_background",
+        )
 
     def _advance_frame(self) -> None:
         # A queued timer tick can run after Textual removes the last screen.
@@ -200,6 +211,7 @@ class LepusApp(App[None]):
         self.push_screen(ThemePicker(previous), finish)
 
     def on_unmount(self) -> None:
+        self.chat.memory_jobs.stop()
         self.chat.maintenance.cancel()
 
     def _idle(self) -> None:
@@ -291,13 +303,23 @@ class LepusApp(App[None]):
         if request.name == "/new" or (request.name == "/sessions" and request.argument):
             switch_session(self.chat, request)
             await self._render_session()
-        elif panel:
+        elif panel and not request.argument:
             self.editor.load_text("")
             panel()
         elif request.name == "/exit":
             await self.action_quit()
         else:
-            text = describe(self.chat, request, "tui")
+            if request.name in (
+                "/memory",
+                "/episodes",
+                "/topics",
+                "/domains",
+                "/profile",
+                "/connections",
+            ):
+                text = await asyncio.to_thread(describe, self.chat, request, "tui")
+            else:
+                text = describe(self.chat, request, "tui")
             self.editor.load_text("")
             title = "任务检查点" if request.name == "/tasks" else request.name
             if request.route == "report" and request.name != "/tasks":
@@ -320,6 +342,7 @@ class LepusApp(App[None]):
             return
         prompt = request.text
         jobs = {
+            "consolidate": ("正在整理记忆…", self._consolidate),
             "workflow": ("正在处理本地工作流…", self._workflow),
             "plugin": ("正在处理本地插件…", self._plugin),
             "schedule": ("正在检查定时计划…", self._schedule),
@@ -371,6 +394,13 @@ class LepusApp(App[None]):
         name = "agent" if request.route in {"task", "prompt"} else request.route
         self.turn = self.run_worker(task, name=name)
         self.refresh_bindings()
+
+    async def _consolidate(self, _line: str) -> None:
+        try:
+            text = await self.chat.memory_jobs.run()
+        except TURN_ERRORS as exc:
+            text = str(exc)
+        await self.push_screen_wait(SkillDetails("记忆整理 · 当前项目", text))
 
     async def _workflow(self, line: str) -> None:
         try:

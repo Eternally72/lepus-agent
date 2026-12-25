@@ -20,11 +20,13 @@ from lepus_agent.provider.base import (
     TextMessage,
 )
 from lepus_agent.provider.observed import dispatch, observed
+from lepus_agent.sessions.execution import Execution
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.skills.engine import ActiveSkill, SkillChoices, SkillRevoked
 from lepus_agent.tasks.evidence import Evidence
 from lepus_agent.tasks.verification import Verification, checked_answer
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
+from lepus_agent.tools.base import ToolResult
 from lepus_agent.tools.progress import Progress
 from lepus_agent.tools.skills import skill_view_tool
 from lepus_agent.tracing import Observer, Trace, trace_for
@@ -68,13 +70,15 @@ async def run_turn(
     policy: ToolPolicy | None = None,
     references: Callable[[], Sequence[str | MemoryReference]] | None = None,
     planned_references: Sequence[dict] = (),
+    on_injected: Callable[[Sequence[MemoryReference]], None] | None = None,
     cache_history: bool = False,
     on_trace: Observer | Trace | None = None,
     summary: Callable[[int], str] | None = None,
     skill: ActiveSkill | SkillChoices | None = None,
     journal: Journal | None = None,
     verification: Callable[[], Verification] | None = None,
-    purpose: Literal["main", "subagent"] = "main",
+    purpose: Literal["main", "subagent", "memory_extraction"] = "main",
+    execution: Execution | None = None,
 ) -> TurnResult:
     """Run one turn without changing the supplied history."""
     trace = trace_for(on_trace, events.turn_id)
@@ -157,6 +161,7 @@ async def run_turn(
                     messages,
                     details=info if trace else None,
                     planned=planned_references,
+                    on_injected=on_injected,
                 )
             if active and not loaded:
                 active.check_active()
@@ -205,6 +210,8 @@ async def run_turn(
             reply = journal.reply(step) if journal else None
             if reply is None:
                 reply = await request(step)
+                if execution and reply.tool_calls:
+                    execution.message(step, reply)
             messages.append(reply)
             if (
                 selector
@@ -229,6 +236,8 @@ async def run_turn(
                     )
                     info["answer_adjusted"] = True
                     events.emit("task.answer_adjusted", step=step, detail=status)
+                if execution:
+                    execution.message(step, messages[-1])
                 return TurnResult(answer, tuple(messages), replayed, status, stalled)
             if stalled:
                 pattern = "重复" if stalled == 1 else "交替"
@@ -237,6 +246,13 @@ async def run_turn(
                 )
             if step == max_steps:
                 break
+
+            def record(result: ToolResult, step=step):
+                if execution:
+                    execution.message(step, result)
+                if journal:
+                    journal.finished(result)
+
             results = await execute_calls(
                 reply.tool_calls,
                 registry,
@@ -246,7 +262,7 @@ async def run_turn(
                 check_active=before_execution,
                 trace=trace,
                 reuse=partial(journal.reuse, step) if journal else None,
-                finished=journal.finished if journal else None,
+                finished=record,
             )
             messages.extend(results)
             if progress:

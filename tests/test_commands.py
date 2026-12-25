@@ -63,6 +63,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 0)
         self.assertIn("/topics", index)
         self.assertIn("/review", index)
+        self.assertIn("/memory changes", index)
+        self.assertIn("/memory undo", index)
         self.assertNotIn("/approve", self.cli("/help")[1])
         _, out, err = self.cli(stdin="/help\n/typo\n/memory\n/quit\n")
         self.assertIn("/memory", out)

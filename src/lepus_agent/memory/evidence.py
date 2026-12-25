@@ -12,10 +12,11 @@ def independent(
 ) -> tuple[Memory, ...]:
     # A repeated statement may have several sources. Reassign a turn when it
     # is the only source of another statement, without ever counting it twice.
-    by_text: dict[str, dict[str, Memory]] = {}
-    chosen: dict[str, str] = {}
+    type Key = tuple[str, float | None]
+    by_text: dict[Key, dict[str, Memory]] = {}
+    chosen: dict[str, Key] = {}
 
-    def assign(text: str, seen: set[str]) -> bool:
+    def assign(text: Key, seen: set[str]) -> bool:
         for turn in by_text[text]:
             if turn in seen:
                 continue
@@ -27,7 +28,10 @@ def independent(
 
     for item, turn in rows:
         text = normalize(" ".join(item.content.split()))
-        by_text.setdefault(text, {}).setdefault(turn, item)
+        when = (
+            item.occurred_at if item.kind in {"event", "experience", "plan"} else None
+        )
+        by_text.setdefault((text, when), {}).setdefault(turn, item)
     for text in by_text:
         if assign(text, set()) and len(chosen) == limit:
             break

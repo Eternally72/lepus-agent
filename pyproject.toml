@@ -14,6 +14,9 @@ dependencies = [
     "textual>=8.2.8,<9",
 ]
 
+[project.optional-dependencies]
+semantic = ["numpy>=2.3,<3", "onnxruntime>=1.24,<2", "tokenizers>=0.22,<1"]
+
 [project.scripts]
 lepus = "lepus_agent.cli:main"
 lepus-tui = "lepus_agent.lepus_tui.main:main"

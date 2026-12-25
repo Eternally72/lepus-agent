@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from lepus_agent.learning.sources import sensitive
 
+from .choices import inference_signal
 from .lifecycle import validate_ratings
 from .profiles import claim_digest
 from .store import (
@@ -216,25 +217,39 @@ def capture(
             excluded.add(item.id)
             records.pop(item.id, None)
             continue
-        if not v.declared and v.signal and claim_digest(v.signal) in denied:
+        if (
+            not v.declared
+            and v.signal
+            and (
+                claim_digest(v.signal) in denied
+                or claim_digest(inference_signal(item)) in denied
+            )
+        ):
             # Export the underlying observation without reviving a denied inference.
             v = replace(v, signal="")
         v.validate(declarations)
         records.setdefault(item.id, []).append(v)
         refs[item.rowid] = v
+    edges = edges_for(store, {k: v.ref for k, v in refs.items() if v.id in records})
+    return Snapshot(records, edges, history, shared, declarations), len(excluded)
+
+
+def edges_for(store: AtomicStore, refs: dict[int, str]) -> list[Edge]:
+    """Both endpoints must belong to the same prefiltered snapshot."""
+    if not refs:
+        return []
     edges = []
     for a, b, rel in store.db.execute(
-        """SELECT e.src,e.dst,e.relation FROM memory_edges e
-        JOIN memory_versions v ON v.id=e.src JOIN memories m ON m.id=v.memory_id
-        WHERE m.workspace=? ORDER BY e.src,e.dst,e.relation""",
-        (scope,),
+        """SELECT src,dst,relation FROM memory_edges
+        WHERE src IN (SELECT value FROM json_each(?))""",
+        (json.dumps(list(refs)),),
     ):
-        if a in refs and b in refs and refs[a].id in records and refs[b].id in records:
-            if rel in ("same_entity", "related_event") and refs[a].ref > refs[b].ref:
-                continue
-            edges.append(Edge(refs[a].ref, refs[b].ref, rel))
-    edges.sort(key=lambda e: (e.source, e.target, e.relation))
-    return Snapshot(records, edges, history, shared, declarations), len(excluded)
+        if b not in refs:
+            continue
+        if rel in ("same_entity", "related_event") and refs[a] > refs[b]:
+            continue
+        edges.append(Edge(refs[a], refs[b], rel))
+    return sorted(edges, key=lambda e: (e.source, e.target, e.relation))
 
 
 def _object(pairs: list[tuple]) -> dict:

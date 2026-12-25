@@ -48,6 +48,23 @@ def _target(text: str, anchor: str) -> str | None:
     return None
 
 
+_ASSET = re.compile(r"(?<![a-z0-9_-])[a-z]{1,8}-?\d{2,}(?![a-z0-9_-])")
+_REPAIR = re.compile(
+    r"维修|检修|修好|故障|设备编号|\b(?:repair\w*|fixed|serviced)\b", re.IGNORECASE
+)
+
+
+def asset_numbers(text: str) -> set[str]:
+    """Short equipment numbers are ambiguous outside a maintenance record."""
+    return set(_ASSET.findall(normalize(text)))
+
+
+def repair_target(query: str) -> str | None:
+    if _REPAIR.search(query) and len(numbers := asset_numbers(query)) == 1:
+        return numbers.pop()
+    return None
+
+
 def single_identifier(query: str) -> str | None:
     """Scope direct evidence only when a normalized query names one strong ID."""
     codes = set(IDENTIFIER.findall(query))

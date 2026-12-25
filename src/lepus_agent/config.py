@@ -92,6 +92,7 @@ class Settings:
         env_file: Path | None = None,
         *,
         memory_options: dict[str, str] | None = None,
+        terminal: bool = False,
         skill_activation: str | None = None,
     ) -> Settings:
         values = environment(env_file)
@@ -127,7 +128,9 @@ class Settings:
             _home(values.get("LEPUS_HOME")),
             budget,
             parameter,
-            MemoryPolicy.from_values(values | (memory_options or {})),
+            MemoryPolicy.from_values(
+                values | (memory_options or {}), terminal=terminal
+            ),
             skill_policy(values, skill_activation),
             max_steps,
             record_runs=record == "true",

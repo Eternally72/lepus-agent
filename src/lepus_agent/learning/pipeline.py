@@ -8,7 +8,9 @@ from lepus_agent.core.context import ContextBudget
 from lepus_agent.events import RunEvents
 from lepus_agent.memory.candidates import extract_candidates
 from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.memory.privacy import declined
 from lepus_agent.memory.store import AtomicStore, Clock, system_time
+from lepus_agent.memory.withdrawal import target
 from lepus_agent.provider.base import ModelProvider
 from lepus_agent.provider.observed import observed as observed_provider
 from lepus_agent.skills.monitoring import monitor_turn
@@ -21,6 +23,37 @@ from .observation import Observation
 from .sources import UserSource
 
 logger = logging.getLogger(__name__)
+
+
+def withdrawal_allowed(
+    memory: MemoryPolicy, tools: ToolPolicy | None, prompt: str
+) -> bool:
+    overrides = tools.overrides if tools else {}
+    return (
+        memory.architecture == "session"
+        and memory.read == "auto"
+        and memory.write == "auto"
+        and all(
+            overrides.get(k, "allow") == "allow"
+            for k in ("memory", "memory_write", "memory_search")
+        )
+        and bool(target(prompt))
+    )
+
+
+def queue_allowed(
+    memory: MemoryPolicy, skills: SkillPolicy, tools: ToolPolicy | None, prompt: str
+) -> bool:
+    """Gate the durable queue before the turn commits. Never backfill older sessions."""
+    return (
+        memory.collects_sessions
+        and memory.can_extract(tools.overrides if tools else {})
+        and not declined(prompt)
+        and (
+            not skills.observing
+            or Observation.read(prompt).user.route in {None, "memory"}
+        )
+    )
 
 
 async def after_turn(
@@ -46,7 +79,7 @@ async def after_turn(
     extract = completed and memory.can_extract(tools.overrides if tools else {})
     if not completed:
         info["extraction"] = "not_committed"
-    elif memory.write != "review":
+    elif memory.write not in ("review", "auto"):
         info["extraction"] = "disabled"
     elif not extract:
         info["extraction"] = "permission_denied"
@@ -75,6 +108,12 @@ async def after_turn(
                 budget,
             )
             monitor_turn(db, home, workspace, events, skills)
+        if extract and memory.architecture == "session":
+            queued = db.execute(
+                "SELECT 1 FROM memory_inbox WHERE turn_id=?", (source.turn_id,)
+            ).fetchone()
+            info["extraction"] = "queued" if queued else "ineligible"
+            return
         if extract:
             info["extraction"] = "attempted"
             await extract_candidates(

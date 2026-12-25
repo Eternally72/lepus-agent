@@ -1,7 +1,8 @@
-"""L3 declarations and human-reviewed inferences, scoped to their L0 evidence."""
+"""Explicit and evidence-backed preferences, scoped to their active L0 versions."""
 
 import hashlib
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from itertools import groupby
 from uuid import uuid4
@@ -9,8 +10,11 @@ from uuid import uuid4
 from lepus_agent.shared.lexical import normalize
 from lepus_agent.storage.transaction import new_transaction, write_transaction
 
+from .choices import enduring_change, inference_signal, personal_choice
 from .evidence import independent
 from .policy import MemoryPolicy
+from .profile_hints import verify_choices
+from .selection import pending_retractions
 from .store import (
     COLUMNS,
     TABLES,
@@ -36,6 +40,12 @@ class Profile:
     status: str
     sources: tuple[Memory, ...]
     conflict: str = ""
+    hint: str = ""
+    valid_until: float | None = None
+
+    @property
+    def valid_from(self) -> float:
+        return min(m.valid_from for m in self.sources)
 
     @property
     def key(self) -> str:
@@ -48,27 +58,75 @@ class Profile:
 
     @property
     def active(self) -> bool:
-        return self.status in ("declared", "confirmed") and not self.conflict
+        return (
+            self.status in ("declared", "confirmed", "supported", "updated")
+            and not self.conflict
+        )
 
-    def reference(self, *, show_ids: bool = True) -> str:
+    @property
+    def response_style(self) -> bool:
+        """Explicit reply preferences also apply to narrow factual answers."""
+        return self.status == "declared" and self.key in {
+            "回答语言",
+            "常用语言",
+            "回复语言",
+            "语言",
+            "答复格式",
+            "回答格式",
+            "response language",
+            "response format",
+        }
+
+    def applies(self, query: str, *, personal: bool) -> bool:
+        """Project inventories need project facts, even for a familiar field."""
+        if self.response_style:
+            return True
+        key = normalize(self.key)
+        if query.strip(" ?？") == key or self.status == "declared" and key in query:
+            return True
+        if not personal:
+            return False
+        if key in {"interest", "passion", "hobby", "兴趣", "爱好"} and re.search(
+            r"我的?(?:兴趣|爱好)|\bmy (?:interests?|hobbies|passions?)\b", query
+        ):
+            return True
+        return (
+            key in query
+            or any(m.domain and normalize(m.domain) in query for m in self.sources)
+            or bool(
+                re.fullmatch(
+                    r"(?:我的|我有哪些)(?:长期|个人)*偏好(?:有哪些)?[?？]?|what are my preferences[?]?",
+                    query,
+                )
+            )
+        )
+
+    def reference(self, *, show_ids: bool = True, level: str = "L3") -> str:
         state = {
             "declared": "明确声明",
             "confirmed": "已确认",
+            "supported": "多次提及，自动参考",
+            "updated": "本人明确改用",
             "inferred": "待核对",
             "rejected": "已拒绝",
         }[self.status]
         scope = "项目" if self.workspace else "全局"
         mark = f" · {self.conflict}" if self.conflict else ""
-        heading = f"L3 · {scope} · {state}{mark} · {self.signal}"
+        heading = f"{level} · {scope} · {state}{mark} · {self.signal}"
         if not show_ids:
             return heading
         versions = " ".join(f"[{m.id} v{m.version}]" for m in self.sources)
         return f"{heading} {versions}"
 
-    def describe(self, *, show_ids: bool = True) -> str:
+    def describe(self, *, show_ids: bool = True, level: str = "L3") -> str:
         evidence = "\n".join(m.content for m in self.sources if not m.declared)
         prefix = f"{self.id} · " if show_ids else ""
-        return f"{prefix}{self.reference(show_ids=show_ids)}\n{evidence}".rstrip()
+        reason = ""
+        if self.hint:
+            reason = f"\n{self.hint} 有相同选择，请核对是否适合长期使用。"
+        elif self.sources and not self.sources[0].signal:
+            reason = "\n依据来自不同场景下的选择。"
+        return f"{prefix}{self.reference(show_ids=show_ids, level=level)}{reason}\n{evidence}".rstrip()
 
 
 def declare(store: AtomicStore, signal: str, *, shared: bool = False) -> Memory:
@@ -108,25 +166,63 @@ def declare(store: AtomicStore, signal: str, *, shared: bool = False) -> Memory:
         return written(info, item, "merged" if previous else "created")
 
 
-def _claims(store: AtomicStore) -> list[Profile]:
+def _claims(store: AtomicStore, *, discover: bool) -> list[Profile]:
     where, params = store.view().predicate()
+    # Read-only inspection can precede the first upgrade of an older profile.
+    saved = "0"
+    if store.db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='memory_auto_saves'"
+    ).fetchone():
+        saved = "EXISTS(SELECT 1 FROM memory_auto_saves WHERE version_id=v.id)"
+    automatic = set()
+    history: dict[tuple[str, str], list[tuple[float, int, str]]] = {}
     rows = store.db.execute(
-        f"""SELECT {COLUMNS},s.turn_id FROM {TABLES}
+        f"""SELECT {COLUMNS},{saved},coalesce('session:'||c.session_id,s.turn_id) FROM {TABLES}
         JOIN memory_sources s ON s.version_id=v.id
+        LEFT JOIN {store.card_sources} c ON c.version_id=v.id
         WHERE {where} AND v.signal!='' ORDER BY v.id DESC,s.turn_id""",
         params,
     )
-    claims: list[Profile] = []
+    declarations: list[Profile] = []
+    inferred: dict[tuple[str, str], Profile] = {}
     groups: dict[tuple[str, str], list[tuple[Memory, str]]] = {}
+    aliases: dict[tuple[str, str], set[str]] = {}
     for _, versions in groupby(rows, key=lambda row: row[0]):
         first, *rest = versions
-        item = store.memory(first[:-1])
+        item = store.memory(first[:-2])
+        if first[-2]:
+            automatic.add(item.rowid)
         if item.declared:
-            claims.append(Profile(item.signal, item.workspace, "declared", (item,)))
+            declarations.append(
+                Profile(item.signal, item.workspace, "declared", (item,))
+            )
             continue
-        group = groups.setdefault((item.workspace, normalize(item.signal)), [])
+        signal = inference_signal(item)
+        if not signal:
+            continue
+        if signal != item.signal:
+            aliases.setdefault((item.workspace, claim_digest(signal)), set()).add(
+                claim_digest(item.signal)
+            )
+        # A model label must not bypass the distinct-subject choice check.
+        if personal_choice(item):
+            continue
+        if item.rowid in automatic:
+            slot = (item.workspace, normalize(signal).partition("=")[0])
+            observation = (item.valid_from, item.rowid, normalize(signal))
+            history.setdefault(slot, []).append(observation)
+        group = groups.setdefault((item.workspace, normalize(signal)), [])
         group.append((item, first[-1]))
         group.extend((item, row[-1]) for row in rest)
+    # A confirmation of the replacement does not move the old value's end date.
+    ended = {}
+    for (scope, _), points in history.items():
+        previous = None
+        for at, _, value in sorted(points):
+            if previous is not None and previous != value:
+                ended[scope, previous] = at
+            ended.pop((scope, value), None)
+            previous = value
     reviews = {
         (scope, claim): (status, a, b)
         for scope, claim, status, a, b in store.db.execute(
@@ -134,10 +230,15 @@ def _claims(store: AtomicStore) -> list[Profile]:
             (store.workspace,),
         )
     }
+    # Respect a denial recorded under a model label before reassessing its wording.
+    for key, previous in aliases.items():
+        if any(
+            reviews.get((key[0], tag), (None,))[0] == "rejected" for tag in previous
+        ):
+            reviews[key] = ("rejected", None, None)
     for (scope, signal), group in groups.items():
-        status, a, b = reviews.get(
-            (scope, claim_digest(signal)), ("inferred", None, None)
-        )
+        key = scope, claim_digest(signal)
+        status, a, b = reviews.get(key, ("inferred", None, None))
         sources = ()
         if status == "confirmed":
             sources = independent((r for r in group if r[0].rowid in (a, b)), limit=2)
@@ -145,26 +246,84 @@ def _claims(store: AtomicStore) -> list[Profile]:
             sources = independent(group, limit=2)
             if status == "confirmed":
                 status = "inferred"
-        if len(sources) == 2:
-            claims.append(Profile(sources[0].signal, scope, status, sources))
-    return claims
+        if status == "inferred" and automatic:
+            pair = independent((r for r in group if r[0].rowid in automatic), limit=2)
+            if len(pair) == 2:
+                sources, status = pair, "supported"
+            elif pair and any(
+                enduring_change(line, signal) for line in pair[0].content.splitlines()
+            ):
+                sources, status = pair, "updated"
+        if len(sources) == 2 or status == "updated":
+            conflict = ""
+            until = None
+            if status in ("supported", "updated"):
+                until = ended.get((scope, signal))
+                if until is not None:
+                    conflict = "近期偏好冲突，暂停参考"
+            inferred[key] = Profile(
+                inference_signal(sources[0]),
+                scope,
+                status,
+                sources,
+                conflict,
+                valid_until=until,
+            )
+    # Previously confirmed choices must survive changes to summary order and
+    # limits. Only their exact L0 versions can carry that confirmation.
+    pairs = [
+        (a, b)
+        for key, (status, a, b) in reviews.items()
+        if status == "confirmed"
+        and (key not in inferred or inferred[key].status != "confirmed")
+    ]
+    for hint, signal, sources in verify_choices(store, pairs, discover=discover):
+        scope = sources[0].workspace
+        key = scope, claim_digest(signal)
+        status, a, b = reviews.get(key, ("inferred", None, None))
+        if status == "confirmed" and {m.rowid for m in sources} != {a, b}:
+            status = "inferred"
+        if not hint and status != "confirmed":
+            continue
+        if key not in inferred or (status == "confirmed" and not hint):
+            inferred[key] = Profile(signal, scope, status, sources, hint=hint)
+    return declarations + list(inferred.values())
 
 
-def profiles(store: AtomicStore, user_text: str = "") -> list[Profile]:
-    """Resolve each key independently. Never guess between equally ranked values."""
-    if store.db.in_transaction:
-        claims = _claims(store)
-    else:
-        with new_transaction(store.db, write=False):
-            claims = _claims(store)
+def profiles(
+    store: AtomicStore, user_text: str = "", *, discover: bool = True
+) -> list[Profile]:
+    """Discover new patterns only during inspection, never on the chat path."""
+    db = store.db
+    with nullcontext() if db.in_transaction else new_transaction(db, write=False):
+        return resolve_profiles(store, user_text, discover=discover)
+
+
+def resolve_profiles(
+    store: AtomicStore, user_text: str, *, discover: bool = True
+) -> list[Profile]:
+    """Resolve independent keys using the same read snapshot as the given views."""
+    claims = _claims(store, discover=discover)
+    paused = pending_retractions(store, (m for p in claims for m in p.sources))
+    if paused:
+        claims = [
+            replace(p, conflict="本人选择待纠错")
+            if any((m.id, m.version) in paused for m in p.sources)
+            else p
+            for p in claims
+        ]
     handwritten = {
         normalize(m[1])
         for line in user_text.splitlines()
         if (m := re.fullmatch(r"\s*(?:[-*+]\s+)?([^=：:]{1,40})[=：:]\s*\S.*", line))
     }
 
-    def rank(item: Profile) -> tuple[bool, bool]:
-        return item.status == "declared", bool(item.workspace)
+    def rank(item: Profile) -> tuple[bool, bool, bool]:
+        return (
+            item.status == "declared",
+            item.status == "confirmed",
+            bool(item.workspace),
+        )
 
     output = []
     for key, group in groupby(sorted(claims, key=lambda p: p.key), key=lambda p: p.key):
@@ -173,10 +332,12 @@ def profiles(store: AtomicStore, user_text: str = "") -> list[Profile]:
         winners = [item for item in items if item.active and rank(item) == best]
         values = {normalize(p.signal) for p in winners}
         for item in items:
-            if item.status == "rejected":
+            if item.status == "rejected" or item.conflict:
                 output.append(item)
                 continue
-            if key in handwritten:
+            if key in handwritten or any(
+                m.signal.partition("=")[0] in handwritten for m in item.sources
+            ):
                 item = replace(item, conflict="USER.md 优先")
             elif len(values) > 1:
                 item = replace(item, conflict="同级冲突，待核对")
@@ -198,11 +359,16 @@ def review_profile(
         raise ValueError("审核画像需要开启长期记忆读取和写入")
     with write_transaction(store.db):
         item = next((p for p in profiles(store) if p.id == profile_id), None)
-        if not item or (
-            item.status != "inferred" and (approve or item.status != "confirmed")
+        if (
+            not item
+            or (approve and item.conflict == "本人选择待纠错")
+            or (
+                item.status not in ("inferred", "supported")
+                and (approve or item.status not in ("confirmed", "updated"))
+            )
         ):
             raise ValueError("画像不存在、已处理或证据已变化，请重新查看")
-        a, b = item.sources
+        a, b = item.sources if approve else (None, None)
         store.db.execute(
             """INSERT OR REPLACE INTO profile_reviews
             (workspace,claim,status,first_version,second_version) VALUES(?,?,?,?,?)""",
@@ -219,10 +385,14 @@ def review_profile(
     )
 
 
-def describe_profiles(items: list[Profile], *, rejected: bool = False) -> str:
+def describe_profiles(
+    items: list[Profile], *, rejected: bool = False, level: str = "L3"
+) -> str:
     return (
         "\n\n".join(
-            item.describe() for item in items if rejected or item.status != "rejected"
+            item.describe(level=level)
+            for item in items
+            if rejected or item.status != "rejected"
         )
         or "暂无结构化画像"
     )

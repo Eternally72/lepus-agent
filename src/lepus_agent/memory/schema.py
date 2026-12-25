@@ -111,3 +111,223 @@ MEMORY_DECISIONS = (
 MEMORY_CONTENT_LOOKUP = (
     "CREATE INDEX memory_versions_by_content ON memory_versions(content)",
 )
+
+# Only the reviewed range is reusable. Deleting either end removes the link.
+MEMORY_SPANS = (
+    """CREATE TABLE memory_spans (
+        version_id INTEGER NOT NULL REFERENCES memory_versions ON DELETE CASCADE,
+        turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+        start INTEGER NOT NULL CHECK(start>=0), stop INTEGER NOT NULL CHECK(stop>start),
+        digest TEXT NOT NULL, stated_at REAL NOT NULL,
+        parts TEXT CHECK(parts IS NULL OR json_valid(parts)),
+        PRIMARY KEY(version_id,turn_id,start,stop)
+    )""",
+    "CREATE INDEX spans_by_turn ON memory_spans(turn_id)",
+    "CREATE INDEX versions_by_occurrence ON memory_versions(occurred_at) WHERE occurred_at IS NOT NULL",
+)
+
+# Only local candidate references. Their reviewed versions are resolved via memory_sources.
+MEMORY_LINK_PROPOSALS = (
+    """CREATE TABLE memory_link_proposals (
+        id TEXT PRIMARY KEY,
+        src TEXT NOT NULL REFERENCES memory_candidates(id) ON DELETE CASCADE,
+        dst TEXT NOT NULL REFERENCES memory_candidates(id) ON DELETE CASCADE,
+        relation TEXT NOT NULL,
+        UNIQUE(src,dst,relation), CHECK(src!=dst)
+    )""",
+    "CREATE INDEX link_proposals_target ON memory_link_proposals(dst)",
+    """CREATE TRIGGER reject_candidate_links AFTER UPDATE OF status ON memory_candidates
+        WHEN new.status='rejected' BEGIN
+        DELETE FROM memory_link_proposals WHERE src=new.id OR dst=new.id;
+        END""",
+)
+
+# A queue entry grants permission for this committed turn only. Never scan old
+# transcripts for work when upgrading or enabling session memory.
+SESSION_MEMORY = (
+    """CREATE TABLE memory_inbox (
+        turn_id TEXT PRIMARY KEY REFERENCES turns(turn_id) ON DELETE CASCADE,
+        stated_at REAL NOT NULL, ready_at REAL NOT NULL DEFAULT 0, lease TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0
+    )""",
+    "CREATE INDEX inbox_ready ON memory_inbox(ready_at)",
+    """CREATE TABLE memory_cards (
+        version_id INTEGER PRIMARY KEY REFERENCES memory_versions ON DELETE CASCADE,
+        session_id TEXT NOT NULL, title TEXT NOT NULL
+    )""",
+    """CREATE TABLE memory_entities (
+        version_id INTEGER NOT NULL REFERENCES memory_cards ON DELETE CASCADE,
+        kind TEXT NOT NULL, name TEXT NOT NULL,
+        PRIMARY KEY(version_id,kind,name)
+    )""",
+    "CREATE INDEX memory_entity_lookup ON memory_entities(kind,name,version_id)",
+    """CREATE TRIGGER forget_inbox AFTER INSERT ON memory_forgotten
+        BEGIN
+          DELETE FROM memory_inbox WHERE turn_id=new.turn_id;
+          DELETE FROM memory_candidates WHERE status='pending' AND EXISTS (
+            SELECT 1 FROM json_each(proposal,'$.episode.sources')
+            WHERE json_extract(value,'$.turn')=new.turn_id);
+        END""",
+)
+
+# An explicit use of an earlier reviewed source is stronger than a co-mention.
+# Parents always predate the child. No propagation through mere entity labels.
+CARD_INPUTS = (
+    """CREATE TABLE memory_card_inputs(
+        parent INTEGER NOT NULL REFERENCES memory_cards ON DELETE CASCADE,
+        child INTEGER NOT NULL REFERENCES memory_cards ON DELETE CASCADE,
+        PRIMARY KEY(parent,child), CHECK(parent<child)
+    )""",
+    "CREATE INDEX memory_card_outputs ON memory_card_inputs(child)",
+    """CREATE TRIGGER correct_card_inputs AFTER UPDATE OF closed_by ON memory_versions
+       WHEN new.closed_by='corrected' AND old.closed_by IS NOT 'corrected'
+       BEGIN
+        UPDATE memory_versions SET closed_by='corrected' WHERE closed_by IS NOT 'corrected' AND id IN (
+          WITH RECURSIVE affected(id) AS (
+            SELECT child FROM memory_card_inputs WHERE parent=new.id
+            UNION SELECT i.child FROM memory_card_inputs i JOIN affected a ON i.parent=a.id
+          ) SELECT id FROM affected);
+        DELETE FROM memory_candidates WHERE status='pending' AND EXISTS (
+           SELECT 1 FROM json_each(proposal,'$.episode.sources') WHERE json_extract(value,'$.prior')=new.id);
+       END""",
+)
+
+COLLECTION = (
+    """CREATE TABLE memory_collection (
+        workspace TEXT NOT NULL, session_id TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK(mode IN ('off','skip')),
+        PRIMARY KEY(workspace,session_id)
+    )""",
+)
+
+CARD_CHANGES = (
+    """CREATE TABLE memory_changes(
+        previous INTEGER PRIMARY KEY REFERENCES memory_cards(version_id) ON DELETE CASCADE,
+        replacement INTEGER NOT NULL UNIQUE REFERENCES memory_cards(version_id) ON DELETE CASCADE,
+        action TEXT NOT NULL CHECK(action IN ('correct','update')),
+        CHECK(previous<replacement)
+    )""",
+)
+
+BATCH_LIMITS = (
+    "ALTER TABLE memory_inbox ADD COLUMN batch_limit INTEGER NOT NULL DEFAULT 24 CHECK(batch_limit BETWEEN 1 AND 24)",
+)
+
+CHANGE_INDEX = (
+    """CREATE INDEX memory_seeking_project ON memory_candidates(json_extract(proposal,'$.seek'))
+    WHERE status='pending' AND json_extract(proposal,'$.seek') IS NOT NULL""",
+    "CREATE INDEX memory_entity_by_name ON memory_entities(name,kind,version_id)",
+    "CREATE INDEX memory_active_signals ON memory_versions(signal,id) WHERE signal!=''",
+)
+
+# An earlier opt-in to review is not permission to publish automatically.
+AUTOMATIC = (
+    "ALTER TABLE memory_inbox ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0 CHECK(automatic IN (0,1))",
+    """CREATE TABLE memory_auto_saves (
+        version_id INTEGER PRIMARY KEY REFERENCES memory_cards ON DELETE CASCADE,
+        batch TEXT NOT NULL
+    )""",
+    "CREATE INDEX memory_auto_batch ON memory_auto_saves(batch)",
+)
+
+INBOX_PAGING = (
+    "ALTER TABLE memory_inbox ADD COLUMN position INTEGER NOT NULL DEFAULT 0 CHECK(position >= 0)",
+)
+
+EVENTS = (
+    "ALTER TABLE memory_cards ADD COLUMN event_id TEXT",
+    "ALTER TABLE memory_cards ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE memory_cards ADD COLUMN state TEXT NOT NULL DEFAULT 'unknown'",
+    "ALTER TABLE memory_cards ADD COLUMN details TEXT NOT NULL DEFAULT '{}'",
+    """CREATE TRIGGER event_revision AFTER INSERT ON memory_changes BEGIN
+        UPDATE memory_cards SET (event_id,revision)=(
+          SELECT coalesce(c.event_id,v.memory_id),c.revision+1 FROM memory_cards c
+          JOIN memory_versions v ON v.id=c.version_id WHERE c.version_id=new.previous
+        ) WHERE version_id=new.replacement;
+    END""",
+)
+
+
+def _index_titles(db):
+    from lepus_agent.shared.lexical import terms
+
+    db.executemany(
+        "UPDATE memory_fts SET aliases=aliases||' '||? WHERE rowid=?",
+        (
+            (" ".join(terms(title)), key)
+            for key, title in db.execute("SELECT version_id,title FROM memory_cards")
+        ),
+    )
+
+
+EMBEDDINGS = (
+    """CREATE TABLE memory_embeddings (
+       version_id INTEGER PRIMARY KEY REFERENCES memory_cards(version_id) ON DELETE CASCADE,
+       model TEXT NOT NULL,digest TEXT NOT NULL,vectors BLOB NOT NULL)""",
+    _index_titles,
+)
+
+RETENTION = (
+    "ALTER TABLE memory_cards ADD COLUMN last_cited REAL",
+    "ALTER TABLE memory_cards ADD COLUMN shelved_at REAL",
+    "CREATE INDEX memory_cold ON memory_cards(shelved_at) WHERE shelved_at IS NOT NULL",
+)
+
+EVENT_RANGES = (
+    "ALTER TABLE memory_cards ADD COLUMN ends_at REAL",
+    "CREATE INDEX event_end ON memory_cards(ends_at) WHERE ends_at IS NOT NULL",
+)
+
+EVIDENCE_ROLES = (
+    "ALTER TABLE memory_spans ADD COLUMN role TEXT NOT NULL DEFAULT 'context'",
+)
+
+BEHAVIOR = (
+    """CREATE TABLE memory_behavior (
+        version_id INTEGER PRIMARY KEY REFERENCES memory_cards(version_id) ON DELETE CASCADE,
+        topic TEXT NOT NULL, cue TEXT NOT NULL,
+        previous INTEGER REFERENCES memory_cards(version_id) ON DELETE SET NULL
+    )""",
+    "CREATE INDEX behavior_by_topic ON memory_behavior(topic,version_id)",
+    "CREATE INDEX behavior_by_previous ON memory_behavior(previous)",
+)
+
+# Only new, authorized inbox entries may supply raw context. Never infer consent
+# for older transcripts from their presence in the conversation store.
+RAW_RECALL = (
+    "ALTER TABLE memory_inbox ADD COLUMN raw_allowed INTEGER NOT NULL DEFAULT 0",
+    """CREATE TABLE memory_raw (
+        id INTEGER PRIMARY KEY, turn_id TEXT UNIQUE NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+        workspace TEXT NOT NULL, stated_at REAL NOT NULL, digest TEXT NOT NULL,
+        model TEXT, vectors BLOB
+    )""",
+    "CREATE INDEX raw_in_workspace ON memory_raw(workspace,stated_at)",
+    """CREATE VIRTUAL TABLE memory_raw_fts USING fts5(terms, tokenize='unicode61')""",
+    """CREATE TRIGGER raw_remove_index AFTER DELETE ON memory_raw
+       BEGIN DELETE FROM memory_raw_fts WHERE rowid=old.id; END""",
+    """CREATE TRIGGER raw_forget AFTER INSERT ON memory_forgotten
+       BEGIN DELETE FROM memory_raw WHERE turn_id=new.turn_id; END""",
+    """CREATE TRIGGER raw_replaced AFTER UPDATE OF messages, workspace, session_id ON turns
+       BEGIN DELETE FROM memory_raw WHERE turn_id=old.turn_id; END""",
+    """CREATE TRIGGER raw_superseded AFTER INSERT ON memory_sources
+       BEGIN DELETE FROM memory_raw WHERE turn_id=new.turn_id; END""",
+    """CREATE TRIGGER raw_under_review AFTER INSERT ON memory_candidates
+       BEGIN DELETE FROM memory_raw WHERE turn_id=new.turn_id; END""",
+)
+
+# A behavior version identifies one immutable pair. No transcript or inferred
+# preference is copied here. Removing either card retires its feedback target.
+PREDICTION_FEEDBACK = (
+    """CREATE TABLE memory_feedback (
+        turn_id TEXT PRIMARY KEY REFERENCES turns(turn_id) ON DELETE CASCADE,
+        version_id INTEGER NOT NULL REFERENCES memory_behavior(version_id) ON DELETE CASCADE,
+        previous INTEGER NOT NULL REFERENCES memory_cards(version_id) ON DELETE CASCADE,
+        dismissed INTEGER NOT NULL DEFAULT 0 CHECK(dismissed IN (0,1))
+    )""",
+    "CREATE INDEX feedback_by_version ON memory_feedback(version_id, dismissed)",
+    "CREATE INDEX feedback_by_previous ON memory_feedback(previous)",
+    """CREATE TRIGGER feedback_forget AFTER INSERT ON memory_forgotten
+       BEGIN DELETE FROM memory_feedback WHERE turn_id=new.turn_id; END""",
+    """CREATE TRIGGER feedback_replaced AFTER UPDATE OF messages,workspace,session_id ON turns
+       BEGIN DELETE FROM memory_feedback WHERE turn_id=old.turn_id; END""",
+)

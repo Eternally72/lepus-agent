@@ -22,6 +22,12 @@ def describe(chat: Conversation, request: Request, surface: Surface) -> str:
     show_ids = surface != "tui"
     name = request.argument or None
     match request.name:
+        case "/memory" if name:
+            if name in ("dismiss", "restore"):
+                return chat.prediction_feedback(restore=name == "restore")
+            if name not in ("changes", "undo"):
+                raise ValueError("用法 /memory [changes|undo|dismiss|restore]")
+            return chat.automatic_changes(undo=name == "undo")
         case "/help" | "/memory":
             return help_text(
                 surface, memory=request.name == "/memory", topic=request.argument
@@ -38,6 +44,12 @@ def describe(chat: Conversation, request: Request, surface: Surface) -> str:
             )
         case "/summary":
             return chat.summary()
+        case "/collection":
+            return chat.collection(name)
+        case "/connections":
+            return chat.session_details("connections", show_ids=show_ids)
+        case "/episodes":
+            return chat.episode_details(show_ids=show_ids)
         case "/topics":
             return chat.topic_details(name, show_ids=show_ids)
         case "/domains":
@@ -47,7 +59,9 @@ def describe(chat: Conversation, request: Request, surface: Surface) -> str:
         case "/profile":
             return (
                 "\n\n".join(
-                    item.describe(show_ids=show_ids)
+                    item.describe(
+                        show_ids=show_ids, level="L2" if chat.session_mode else "L3"
+                    )
                     for item in chat.profile_items()
                     if item.status != "rejected"
                 )

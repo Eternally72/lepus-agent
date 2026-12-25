@@ -153,3 +153,29 @@ class SessionHistory:
                     str(self.workspace) if self.workspace else None,
                 ),
             )
+
+
+def selected_session(home: Path, workspace: Path) -> str | None:
+    """Do not guess a last human session from task activity or legacy unscoped turns."""
+    with _reader(home) as db:
+        if (
+            db is None
+            or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='active_sessions'"
+            ).fetchone()
+        ):
+            return None
+        row = db.execute(
+            "SELECT session_id FROM active_sessions WHERE workspace=?",
+            (str(workspace.resolve()),),
+        ).fetchone()
+        return row[0] if row else None
+
+
+def select_session(db: sqlite3.Connection, workspace: Path, session_id: str) -> None:
+    with write_transaction(db):
+        db.execute(
+            """INSERT INTO active_sessions(workspace,session_id) VALUES(?,?)
+            ON CONFLICT(workspace) DO UPDATE SET session_id=excluded.session_id""",
+            (str(workspace.resolve()), session_id),
+        )

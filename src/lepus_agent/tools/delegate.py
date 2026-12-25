@@ -21,9 +21,9 @@ _READ_ONLY = frozenset(
 def delegation_tool(
     tools: tuple[Tool, ...],
     policy: ToolPolicy,
-    run: Callable[[str, tuple[Tool, ...]], Awaitable[str]],
+    run: Callable[[str, tuple[Tool, ...], str], Awaitable[str]],
 ) -> Tool:
-    async def delegate(task: str) -> str:
+    async def delegate(task: str, call_id: str) -> str:
         if not isinstance(task, str) or not task.strip() or len(task) > 4000:
             raise ValueError("请提供不超过 4000 字的独立子任务")
         if policy.optional_permission("delegate_task") != Permission.ASK:
@@ -35,7 +35,7 @@ def delegation_tool(
             if t.definition.name in _READ_ONLY
             and policy.permission_for(t) == Permission.ALLOW
         )
-        answer = await run(task, available)
+        answer = await run(task, available, call_id)
         return (
             "子代理返回的参考信息\n"
             + answer[:6000]
@@ -55,6 +55,7 @@ def delegation_tool(
         ),
         delegate,
         standalone=True,
+        include_call_id=True,
         final_answer_on_limit=True,
         effect="model",
     )

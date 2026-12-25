@@ -7,8 +7,14 @@ from uuid import uuid4
 
 from lepus_agent.events import RunEvent, RunEvents
 from lepus_agent.learning.lineage import Citation, ReplaySources, capture_replay
+from lepus_agent.learning.sources import sensitive
+from lepus_agent.memory.inbox import recent
+from lepus_agent.memory.privacy import session_collection
 from lepus_agent.provider.base import Message
+from lepus_agent.sessions.execution import Execution
 from lepus_agent.sessions.history import REPLAY_TURNS
+from lepus_agent.sessions.summary import summarize_prefix
+from lepus_agent.shared.references import MemoryReference
 from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tasks.history import current_verification
 from lepus_agent.tasks.verification import Verification
@@ -28,14 +34,23 @@ class TurnRecorder:
         session: AgentSession,
         *,
         track_sources: bool,
+        select_session: bool = False,
         on_event: Callable[[RunEvent], None] | None = None,
         turn_id: str | None = None,
     ):
         self.session = session
         self.track_sources = track_sources
+        self.select_session = select_session
         self.on_event = on_event
         self.turn_id = turn_id or uuid4().hex
         self._sources = ReplaySources()
+        self._prediction: tuple[tuple[str, int], ...] = ()
+
+    def observe_references(self, refs: Sequence[MemoryReference]) -> None:
+        """Only the final request can supply a feedback target. Keep no text."""
+        self._prediction = next(
+            (r.sources + r.requires_all for r in refs if r.key == "behavior_pair"), ()
+        )
 
     def start(
         self, *, initial_prompt: str | None = None, resume: bool = False
@@ -49,6 +64,29 @@ class TurnRecorder:
                 initial_prompt=initial_prompt,
             )
         return events
+
+    def execution(self, prompt: str, resume: bool) -> Execution | None:
+        s = self.session
+        if (
+            sensitive(prompt)
+            or session_collection(s.db, s.workspace, s.session_id) != "on"
+        ):
+            return None
+        n = s.db.execute(
+            "SELECT max(attempt) FROM execution_evidence WHERE turn_id=?",
+            (self.turn_id,),
+        ).fetchone()[0]
+        if resume and not n:
+            return None
+        log = Execution(
+            s.db, str(s.workspace), s.session_id, self.turn_id, (n or 0) + 1
+        )
+        log.add(
+            "user" if not resume else "status",
+            content=None if resume else prompt,
+            status="task.resumed" if resume else "turn.started",
+        )
+        return log
 
     def tool_event_id(self) -> int:
         """The serial executor commits tool.started before entering the handler."""
@@ -74,10 +112,30 @@ class TurnRecorder:
                 )
             return messages
 
+    def summary(
+        self, count: int, prompt: str, memory: MemoryEngine, *, allow_recent: bool
+    ) -> str:
+        digest = summarize_prefix(self.session, count)
+        if (
+            allow_recent
+            and memory.policy.architecture == "session"
+            and memory.policy.read == "auto"
+        ):
+            return recent(memory.store, self.session.session_id, prompt, count, digest)
+        return digest
+
     def verification(self) -> Verification:
         return current_verification(self.session.db, self.turn_id)
 
-    def complete(self, prompt: str, result: TurnResult, memory: MemoryEngine) -> None:
+    def complete(
+        self,
+        prompt: str,
+        result: TurnResult,
+        memory: MemoryEngine,
+        *,
+        enqueue_at: float | None = None,
+        raw_allowed: bool = False,
+    ) -> None:
         citations = (
             memory.citations(
                 prompt,
@@ -91,6 +149,10 @@ class TurnRecorder:
             RunEvent("turn.completed", self.session.session_id, self.turn_id),
             result.messages,
             citations=citations,
+            enqueue_at=enqueue_at,
+            automatic=memory.policy.write == "auto",
+            raw_allowed=raw_allowed,
+            used=memory.citations(result.answer) if memory.policy.lifecycle else (),
             repeated_turn_ids=self._sources.repeated_answers(
                 result.replayed_turns, prompt, result.answer
             ),
@@ -104,6 +166,10 @@ class TurnRecorder:
         citations: Sequence[Citation] = (),
         repeated_turn_ids: Sequence[str] = (),
         initial_prompt: str | None = None,
+        enqueue_at: float | None = None,
+        automatic: bool = False,
+        raw_allowed: bool = False,
+        used: Sequence[Citation] = (),
     ) -> None:
         if not self.session.record_event(
             event,
@@ -111,6 +177,12 @@ class TurnRecorder:
             citations=citations,
             repeated_turn_ids=repeated_turn_ids,
             initial_prompt=initial_prompt,
+            select=self.select_session,
+            automatic=automatic,
+            raw_allowed=raw_allowed,
+            used=used,
+            prediction=self._prediction if messages is not None else (),
+            enqueue_at=enqueue_at,
         ):
             return
         if self.on_event is not None:

@@ -108,7 +108,11 @@ async def interrupt(root):
 
     root.mkdir()
     with chdir(root), patch("lepus_agent.cli.openai_provider", provider):
-        chat = Conversation("daily", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        chat = Conversation(
+            "daily",
+            {},
+            {"LEPUS_MEMORY_WRITE": "review", "LEPUS_MEMORY_ARCHITECTURE": "legacy"},
+        )
         app = LepusApp(chat)
         async with app.run_test() as pilot:
             app.editor.load_text("项目使用 uv")

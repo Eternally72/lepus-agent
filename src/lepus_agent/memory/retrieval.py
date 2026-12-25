@@ -12,16 +12,21 @@ from lepus_agent.shared.lexical import match_query, normalize, query_terms
 from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tracing import Observer, trace_for
 
+from .dialogue import exploratory
 from .diversity import session_order
 from .evidence_order import group_notes
 from .graph import pagerank
-from .grounding import NamedLookup, destination
-from .identifiers import references
-from .lexical import weak_overlap
+from .grounding import DetailRequest, NamedLookup, destination
+from .identifiers import IDENTIFIER, references
+from .lexical import card_ranks, prioritize_subjects, topic_words, weak_overlap
 from .lifecycle import Signals, assess
+from .personal import PersonalLookup
 from .policy import DEFAULT_POLICY, RetrievalConfig, graph_mode
-from .query import GraphPlan, plan_graph
+from .query import GraphPlan, is_relational, plan_graph
+from .routes import mismatched_types
+from .semantic import fuse
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
+from .temporal import EventWindow, time_label
 
 
 @dataclass(frozen=True)
@@ -41,12 +46,21 @@ class Hit:
     def score(self) -> float:
         return self.base_score * (self.signals.multiplier if self.signals else 1.0)
 
-    def reference(self, *, show_id: bool = True) -> str:
+    def reference(
+        self,
+        *,
+        show_id: bool = True,
+        quote: str | None = None,
+        stated_at: float | None = None,
+    ) -> str:
         item = self.memory
         identity = f"{item.id} " if show_id else ""
         warning = self.signals.warning if self.signals else ""
         via = " 编号引用" if "identifier_reference" in self.path[1::2] else ""
-        return f"[{identity}v{item.version} {item.kind}{warning}{via}] {item.content}"
+        dates = time_label(item.kind, item.occurred_at, stated_at)
+        stamp = f" · {dates}" if dates else ""
+        body = f"已批准原话「{quote}」" if quote else item.content
+        return f"[{identity}v{item.version} {item.kind}{warning}{via}{stamp}] {body}"
 
 
 @dataclass(frozen=True)
@@ -57,6 +71,8 @@ class Recall:
     lookup: NamedLookup | None = None
     # Search-only predecessors must still be visible when context is assembled.
     bridges: tuple[Memory, ...] = ()
+    personal_intent: str | None = None
+    relation_rows: frozenset[int] = frozenset()
 
 
 def focus_property(
@@ -120,10 +136,31 @@ def focus_property(
     return ordered[: config.candidate_limit], replace(lookup, target=target)
 
 
-def _lexical(store: AtomicStore, query: str, view: View, limit: int) -> list[Memory]:
+def _lexical(
+    store: AtomicStore,
+    query: str,
+    view: View,
+    limit: int,
+    personal: PersonalLookup | None = None,
+    topic: set[str] | None = None,
+) -> list[Memory]:
     where, params = view.predicate()
     db = store.db
-    match = match_query(query)
+    if view.events:
+        query = view.events.subject
+        if not query_terms(query):
+            return [
+                store.memory(row)
+                for row in db.execute(
+                    f"SELECT {COLUMNS} FROM {TABLES} WHERE {where} ORDER BY v.occurred_at DESC,v.id DESC LIMIT ?",
+                    (*params, limit),
+                )
+            ]
+    match = (
+        personal.match
+        if personal
+        else match_query(" ".join(sorted(topic)) if topic else query)
+    )
     # Exact aliases also cover identifiers with punctuation, e.g. CI-17.
     rows = db.execute(
         f"""SELECT {COLUMNS} FROM {TABLES}
@@ -150,6 +187,50 @@ def _lexical(store: AtomicStore, query: str, view: View, limit: int) -> list[Mem
             )
         )
     return list({row[0]: store.memory(row) for row in rows}.values())[:limit]
+
+
+def card_pool(
+    store, query, view, config, dense, *, advice, personal=None, details=None
+):
+    """Use the same visible shortlist before scoring and at the final read."""
+    topic = topic_words(set(query_terms(query))) if advice else None
+    direct = _lexical(
+        store, query.strip(), view, config.candidate_limit, personal, topic
+    )
+    lexical = {m.rowid: i for i, m in enumerate(direct, 1)}
+    if details is not None:
+        details["pruned"] = []
+        if topic:
+            details["topic_term_count"] = len(topic)
+    semantic = {}
+    if config.semantic and dense:
+        direct, semantic = fuse(
+            store,
+            view,
+            direct,
+            lexical,
+            dense,
+            config,
+            details,
+            advice=advice,
+        )
+    return direct, lexical, semantic
+
+
+def _cause_seeds(
+    store: AtomicStore, view: View, lookup: PersonalLookup, limit: int
+) -> list[Memory]:
+    """An explicit cause edge may carry the reason instead of the action's text."""
+    where, params = view.predicate()
+    rows = store.db.execute(
+        f"""SELECT {COLUMNS} FROM {TABLES}
+        JOIN memory_fts ON memory_fts.rowid=v.id
+        WHERE {where} AND memory_fts MATCH ?
+          AND EXISTS(SELECT 1 FROM memory_edges e WHERE e.src=v.id AND e.relation='caused_by')
+        ORDER BY bm25(memory_fts),v.id DESC LIMIT ?""",
+        (*params, lookup.subject_match, limit),
+    )
+    return [store.memory(row) for row in rows]
 
 
 def _expand(
@@ -269,17 +350,23 @@ def recall(
     graph: bool | str = True,
     lifecycle: bool = True,
     automatic: bool = False,
+    architecture: str = "legacy",
     limit: int | None = None,
     graph_timeout: float | None = None,
     config: RetrievalConfig = DEFAULT_POLICY.retrieval,
     source_sessions: Mapping[str, str] | None = None,
     on_trace: Observer | None = None,
+    events: EventWindow | None = None,
+    dense: dict[int, float] | None = None,
+    reranked: Mapping[int, float] | None = None,
 ) -> Recall:
     """One consistent read, including visibility filtering before both Top-K steps."""
     if not isinstance(query, str) or not 0 < len(query.strip()) <= 4000:
         raise ValueError("检索词须为 1～4000 个字符")
     if type(history) is not bool or (history and at is not None):
         raise ValueError("history 和 at 不能同时指定")
+    if architecture not in ("session", "legacy"):
+        raise ValueError("未知记忆架构")
     mode = graph_mode(graph)
     limit = config.recall_limit if limit is None else limit
     if type(limit) is not int or not 1 <= limit <= 100:
@@ -296,29 +383,126 @@ def recall(
         raise ValueError("graph_timeout 必须为非负有限秒数")
     now = store.now()
     view = store.view(history, now if at is None and not history else at)
+    current_prompt = automatic and not history and at is None
+    if events:
+        if not current_prompt:
+            raise ValueError("活动时间窗口限自动召回当前事件")
+        view = replace(view, events=events)
     trace = store.trace if on_trace is None else trace_for(on_trace, store.turn_id)
     if store.db.in_transaction:
         trace = trace_for(None)
     with trace.span("memory.recall") as details, new_transaction(store.db, write=False):
         if trace:
             start = perf_counter_ns()
-        direct = _lexical(store, query.strip(), view, config.candidate_limit)
+        # Only the legacy atom index relies on fixed sentence templates.
+        # Session cards contain the speaker's own wording.
+        personal = (
+            PersonalLookup.parse(normalize(query))
+            if architecture == "legacy" and current_prompt and not events
+            else None
+        )
+        advice = (
+            current_prompt
+            and not personal
+            and not events
+            and not IDENTIFIER.search(query)
+            and exploratory(query)
+        )
+        direct, lexical_ranks, semantic_ranks = card_pool(
+            store,
+            query,
+            view,
+            config,
+            dense if not history and at is None else None,
+            advice=advice,
+            personal=personal,
+            details=details if trace else None,
+        )
         initial = direct
-        if automatic and not history and at is None:
+        if personal:
+            direct = [m for m in direct if personal.accepts(m)]
+            details["personal_intent"] = personal.intent
+            if (
+                not direct
+                and personal.intent == "reason"
+                and mode != "off"
+                and config.graph_weight
+                and config.graph_max_sources
+                and graph_timeout
+            ):
+                if trace:
+                    details["pruned"].extend(
+                        card_ranks(
+                            m,
+                            lexical_ranks,
+                            semantic_ranks.get(m.rowid),
+                            "personal_mismatch",
+                        )
+                        for m in initial
+                    )
+                initial = _cause_seeds(store, view, personal, config.candidate_limit)
+                direct = [m for m in initial if personal.accepts(m, linked=True)]
+                details["cause_probe"] = True
+        elif current_prompt:
             words = set(query_terms(query))
             direct = [
-                m for m in direct if not weak_overlap(words, m.content, m.aliases)
+                m
+                for m in direct
+                if m.rowid in semantic_ranks
+                or not weak_overlap(words, m.content, m.aliases)
             ]
+            if not events:
+                prioritize_subjects(normalize(query), direct)
+        mismatches = (
+            mismatched_types(store, normalize(query), direct)
+            if automatic and not history
+            else set()
+        )
+        if mismatches:
+            direct = [m for m in direct if m.rowid not in mismatches]
         if trace:
             plan_start = perf_counter_ns()
             lexical_ms = (plan_start - start) / 1e6
-            weak_filtered = len(initial) - len(direct)
-        plan = plan_graph(query, direct, mode, history, config)
+            weak_filtered = len(initial) - len(direct) - len(mismatches)
+        if personal and personal.intent != "reason":
+            plan = GraphPlan(skipped="personal_lookup")
+        else:
+            plan = plan_graph(query, direct, mode, history, config)
+            if personal and plan.seeds:
+                plan = replace(plan, relations=("caused_by",))
+        relation_detail = False
+        if (
+            automatic
+            and mode == "auto"
+            and plan.intent in {"cause", "dependency", "evidence"}
+            and plan.seeds
+            and (detail := DetailRequest.parse(normalize(query)))
+            and any(is_relational(field) for field in detail.fields)
+        ):
+            # Validate the action before allowing its linked evidence to omit it.
+            matched = tuple(m for m in plan.seeds if detail.matches_action(m))
+            plan = replace(
+                plan, seeds=matched, skipped=None if matched else "weak_seeds"
+            )
+            relation_detail = True
         if plan.ignored:
             direct = [m for m in direct if m.rowid not in plan.ignored]
         ranks = {item.rowid: rank for rank, item in enumerate(direct, 1)}
         if trace:
             planning_ms = (perf_counter_ns() - plan_start) / 1e6
+
+            def exclusion(rowid):
+                if rowid in mismatches:
+                    return "entity_type"
+                if rowid in plan.mismatched:
+                    return "identifier_mismatch"
+                if rowid in plan.ignored:
+                    return "intent_only"
+                if rowid not in ranks:
+                    return "personal_mismatch" if personal else "weak_overlap"
+                return None
+
+            normalized = normalize(query)
             details.update(
                 automatic=automatic,
                 history=history,
@@ -333,17 +517,14 @@ def recall(
                 terms=[sha256(t.encode()).hexdigest() for t in query_terms(query)],
                 candidates=[
                     {
-                        "id": m.id,
-                        "version": m.version,
+                        **card_ranks(
+                            m,
+                            lexical_ranks,
+                            semantic_ranks.get(m.rowid),
+                            exclusion(m.rowid),
+                        ),
                         "rank": i,
-                        "alias": normalize(query) in m.aliases,
-                        "filtered": "identifier_mismatch"
-                        if m.rowid in plan.mismatched
-                        else "intent_only"
-                        if m.rowid in plan.ignored
-                        else None
-                        if m.rowid in ranks
-                        else "weak_overlap",
+                        "alias": normalized in m.aliases,
                     }
                     for i, m in enumerate(initial, 1)
                 ],
@@ -464,6 +645,24 @@ def recall(
             )
 
         hits.sort(key=lambda hit: ranking_key(hit, best, hit.score))
+        # Reserve one slot for the leading semantic match if age alone
+        # would leave the window entirely to more recent lexical matches.
+        if (
+            automatic
+            and semantic_ranks
+            and limit > 1
+            and not (personal or events or connected or config.diversity_enabled)
+        ):
+            strongest = next(iter(semantic_ranks))
+            for i, hit in enumerate(hits[limit:], limit):
+                if (
+                    hit.direct
+                    and hit.memory.rowid == strongest
+                    and hit.memory.confidence is None
+                ):
+                    hits.insert(limit - 1, hits.pop(i))
+                    details["semantic_rescued"] = True
+                    break
         if trace:
             rank_ms = (perf_counter_ns() - rank_start) / 1e6
             lifecycle_ranks = {h.memory.rowid: i for i, h in enumerate(hits, 1)}
@@ -493,6 +692,19 @@ def recall(
             hits = [lexical[next(order)] if h.lexical_rank else h for h in hits]
             if trace:
                 diversity["elapsed_ms"] = (perf_counter_ns() - diversity_start) / 1e6
+        if (
+            reranked
+            and current_prompt
+            and architecture == "session"
+            and all(h.direct for h in hits)
+        ):
+            hits.sort(
+                key=lambda hit: (
+                    exact not in hit.memory.aliases,
+                    -reranked.get(hit.memory.rowid, float("-inf")),
+                )
+            )
+            details["reranked"] = sum(h.memory.rowid in reranked for h in hits)
         lookup = None
         if automatic and not history and at is None:
             hits, lookup = focus_property(
@@ -554,7 +766,15 @@ def recall(
                 ],
                 returned=[(h.memory.id, h.memory.version) for h in hits[:limit]],
             )
-        return Recall(tuple(hits[:limit]), fallback, at, lookup)
+        return Recall(
+            tuple(hits[:limit]),
+            fallback,
+            at,
+            lookup,
+            personal_intent=personal.intent if personal else None,
+            # Both ends can be direct lexical hits, with no hop in either path.
+            relation_rows=frozenset(connected) if relation_detail else frozenset(),
+        )
 
 
 def _rank_detail(

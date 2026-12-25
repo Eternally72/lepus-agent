@@ -7,6 +7,7 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from lepus_agent.application.delegation import with_delegation
+from lepus_agent.application.memory_review import review
 from lepus_agent.application.resume import bind_context
 from lepus_agent.application.runtime import open_session
 from lepus_agent.application.turns import TurnRecorder
@@ -14,7 +15,7 @@ from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.core.loop import run_turn
 from lepus_agent.core.prompt import build_system_prompt
 from lepus_agent.events import RunEvent
-from lepus_agent.learning.pipeline import after_turn
+from lepus_agent.learning.pipeline import after_turn, queue_allowed, withdrawal_allowed
 from lepus_agent.memory.dialogue_index import DialogueIndex
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
@@ -25,7 +26,6 @@ from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.observability.scope import scope_key
 from lepus_agent.provider.base import ModelProvider
 from lepus_agent.provider.observed import LimitedProvider
-from lepus_agent.sessions.summary import summarize_prefix
 from lepus_agent.skills.engine import activate, parse_invocation, suggest
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.skills.store import SkillRegistry
@@ -53,6 +53,7 @@ async def run_agent(
     home: Path,
     workspace: Path,
     session_id: str | None = None,
+    select_session: bool = False,
     budget: ContextBudget = DEFAULT_BUDGET,
     on_event: Callable[[RunEvent], None] | None = None,
     on_answer: Callable[[str], None] | None = None,
@@ -115,6 +116,7 @@ async def run_agent(
             recorder = TurnRecorder(
                 session,
                 turn_id=journal.turn_id if journal else None,
+                select_session=select_session,
                 track_sources=(
                     skill_policy.learning != "off" and skill_policy.activation != "off"
                 ),
@@ -124,6 +126,12 @@ async def run_agent(
         events = recorder.start(
             initial_prompt=prompt if resumable else None, resume=journal is not None
         )
+        collecting = queue_allowed(memory_policy, skill_policy, policy, prompt)
+        execution = (
+            recorder.execution(prompt, journal is not None) if collecting else None
+        )
+        if execution:
+            events = execution.observe(events)
         if resumable and journal is None:
             journal = Journal(session.db, recorder.turn_id)
         if journal:
@@ -151,6 +159,7 @@ async def run_agent(
                 workspace,
                 events.turn_id,
                 memory_policy,
+                session_id=session_id,
                 now=now,
                 on_trace=trace,
             )
@@ -172,6 +181,7 @@ async def run_agent(
                 max_steps=max_steps,
                 detect_loops=detect_loops,
                 trace=trace,
+                execution=execution,
             )
             ref, prompt = parse_invocation(prompt, skill_policy)
             skill = None
@@ -198,10 +208,18 @@ async def run_agent(
                 else:
                     skill = suggest(prompt, registry, tools, tool_policy, events=events)
             with trace.span("memory.prepare"):
-                memory.prepare(prompt, dialogue=dialogue)
+                await memory.prepare_turn(prompt, dialogue=dialogue)
+                if not journal and len(memory.paths) > 1:
+                    await review(memory, prompt, tool_policy, provider, budget, trace)
             with trace.span("history.load"):
                 history = recorder.history()
-            system = build_system_prompt(home, workspace)
+            system = build_system_prompt(
+                home,
+                workspace,
+                automatic_memory=memory_policy.write == "auto"
+                and memory_policy.read != "off"
+                and memory_policy.can_extract(policy.overrides if policy else {}),
+            )
             if journal:
                 await bind_context(
                     journal,
@@ -226,15 +244,40 @@ async def run_agent(
                 references=memory.context_references,
                 cache_history=memory_policy.cache_history,
                 planned_references=memory.planned,
-                summary=lambda count: summarize_prefix(session, count),
+                on_injected=recorder.observe_references
+                if collecting and execution
+                else None,
+                summary=lambda count: recorder.summary(
+                    count,
+                    prompt,
+                    memory,
+                    allow_recent=memory_policy.can_extract(
+                        policy.overrides if policy else {}
+                    ),
+                ),
                 budget=budget,
                 events=events,
                 policy=tool_policy,
                 journal=journal,
                 verification=recorder.verification,
+                execution=execution,
             )
             with trace.span("turn.commit"):
-                recorder.complete(prompt, result, memory)
+                # A tool attempt (including a refusal) owns its outcome. A
+                # withdrawal never enables execution capture or LLM extraction.
+                withdraw = len(result.messages) == 2 and withdrawal_allowed(
+                    memory_policy, policy, prompt
+                )
+                recorder.complete(
+                    prompt,
+                    result,
+                    memory,
+                    enqueue_at=now() if collecting or withdraw else None,
+                    raw_allowed=collecting
+                    and memory_policy.can_index_questions(
+                        policy.overrides if policy else {}
+                    ),
+                )
             completed = True
             total["committed"] = True
             if trace:

@@ -7,6 +7,10 @@ from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 
 # Task-local so adapters can honor this optional hint through provider
 # decorators without changing the complete() protocol of existing integrations.
+# None selects plain text, an empty mapping requests JSON, a schema constrains JSON.
+response_schema: ContextVar[dict | None] = ContextVar(
+    "lepus_response_schema", default=None
+)
 economy_request = ContextVar("lepus_economy_request", default=False)
 
 

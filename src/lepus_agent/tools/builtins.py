@@ -35,7 +35,11 @@ def build_tools(
     from .memory import atomic_tools, memory_tool
 
     tools = [*BUILTIN_TOOLS, read_file_tool(workspace, home)]
-    if engine is None or engine.policy.write == "explicit":
+    if (
+        engine is None
+        or engine.policy.write == "explicit"
+        or (engine.policy.write == "auto" and engine.policy.collects_sessions)
+    ):
         tools.append(memory_tool(memory))
     if engine is not None:
         tools.extend(atomic_tools(engine))

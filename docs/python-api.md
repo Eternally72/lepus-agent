@@ -342,12 +342,143 @@ answer = await api.run_agent(
 
 排序沿用 `graph_seeds`、`graph_neighbors`、`graph_hops` 和 `graph_max_sources`，只处理本轮已召回的笔记，不扩大候选池，不创建持久关系。已启用会话多样性、已找到图路径、精确别名查询、历史查询和显式搜索都跳过这一步。
 
+直接调用 `api.recall(..., automatic=True, architecture="session")` 时，会话检索按原话查找个人经历。省略 `architecture` 时保留 `legacy` 的个人问句模板。要验证会话笔记是否补齐另一条来源，可通过 `api.run_agent` 启用 `MemoryPolicy(architecture="session", graph="auto")` 并观察 `context.prepare.injected` 中的 `note_reference` 或 `note_chain`。这一步发生在召回之后。
+
+### 可选的会话重排
+
+安装[本地重排模型](session-memory.md#本地重排)后，把下列策略传给 `await api.run_agent(..., memory_policy=policy)`。直接操作引擎时使用 `await engine.prepare_turn(question)` 再读取 `engine.context_references()`。同步的 `api.recall()` 和 `engine.prepare()` 不会启动模型推理。
+
+```python
+from lepus_agent import api
+
+policy = api.MemoryPolicy(
+    architecture="session",
+    graph="auto",
+    retrieval=api.RetrievalConfig(rerank=True, wide_recall=False, candidate_limit=20),
+)
+```
+
+`rerank` 和 `wide_recall` 独立配置，均默认关闭。通过 `on_trace` 查看 `memory.rerank`。核对实际答案依据时，卡片使用 `sources` 中的版本，用户原话使用 `turn_id`。排序与最终预算筛选是两个步骤。
+
+### 检查三层会话记忆
+
+终端默认使用[三层会话记忆](session-memory.md)。为了让旧实验继续复现，直接调用 `api.run_agent`、`api.MemoryPolicy()` 和 `api.Settings.load()` 仍沿用旧版默认值，未指定会话时创建独立会话。程序需显式选择 `architecture="session"`。默认不启动定时器，调用方决定何时使用模型整理队列。
+
+导入有标题的资料时，调用方可把已授权的发言 ID 集合传给 `api.consolidate_memory(..., note_turn_ids={turn_id})`。用 `run_agent(..., on_event=...)` 的完成事件获取 `turn_id`。第一行是标题，后续是正文。标记只对本次领取的自动写入发言生效，分批、分段或重试时需再次传入。其他 ID 不会触发历史扫描。原文仍走同一整理请求、租约和来源校验。自动保存时，笔记保留逐字引文，模型不能将其改为个人偏好。普通聊天无需传入此参数。
+
+```python
+import asyncio
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, Mock
+
+from lepus_agent import api
+
+
+async def example():
+    policy = api.MemoryPolicy(architecture="session", write="auto", graph="auto")
+    reply = {
+        "episodes": [
+            {
+                "title": "周末安排",
+                "summary": "周六计划回杭州。",
+                "kind": "plan",
+                "sources": [1, 2],
+                "entities": [{"type": "place", "name": "杭州"}],
+            }
+        ]
+    }
+    provider = Mock(
+        complete=AsyncMock(
+            side_effect=[
+                api.AssistantMessage("好的"),
+                api.AssistantMessage("了解"),
+                api.AssistantMessage(json.dumps(reply, ensure_ascii=False)),
+            ]
+        )
+    )
+    with TemporaryDirectory() as temp:
+        work = Path(temp)
+        scope = {"home": work / "profile", "workspace": work}
+        for prompt in ("我家在杭州。", "周六打算回去。"):
+            await api.run_agent(
+                prompt, provider, session_id="demo", memory_policy=policy, **scope
+            )
+        stats = {}
+        count = await api.consolidate_memory(provider, policy=policy, stats=stats, **scope)
+        assert count == 1 and stats == {"saved": 1, "pending": 0}
+        with api.open_local_memory(**scope) as store:
+            print(api.automatic_changes(store, policy))
+        state = await api.session_memory(policy=policy, **scope)
+        assert len(state.sessions[0].cards[0].evidence) == 2
+        print(state.describe("episodes", show_ids=False))
+
+
+asyncio.run(example())
+```
+
+`api.session_memory` 只读重建当前投影。`sessions[].cards` 给出 L0 内容与原话，`sessions[].links` 是会话内同名线索，`connections` 是 L1 跨会话线索，`profiles` 含待核对、有效和有冲突的画像，使用前检查 `active`。`user` 保留限长的手写内容，`notes` 列出无会话归属的独立记录。检查结果可能含私人资料。
+
+每张卡的 `event_id` 标识同一事项，`revision` 记录修订顺序，`state`、`draft`、`details` 分别给出状态、能否按草稿处理及有原话支持的字段。用 `state.supporting_cards(profile)` 定位当前画像的原始卡片。用 `api.read_execution(turn_id, home=home, workspace=work)` 只读查询已授权的执行记录。敏感内容行的 `redacted` 为真，调用参数与正文均为空。
+
+正常问答会自动尝试[本地语义检索](session-memory.md#本地-minilm)。在隔离的资料库中可单独检查选入的证据，下面的函数接收启用会话架构的策略与已解析的工作区路径。
+
+```python
+async def inspect(home, workspace, policy, query):
+    with api.open_state(home) as db:
+        engine = api.MemoryEngine(db, home, workspace, "inspect", policy)
+        added = await engine.build_index(limit=64)
+        dense = await engine.semantic_scores(query)
+        engine.prepare(query, dense=dense)
+        return added, engine.context_references()
+```
+
+建索引会写入向量缓存，需要自动读取和允许写入。单批上限可设为 1 至 1,024，返回本批新增数量。大库可重复构建，返回零时停止。缺少模型或索引被禁用也可能返回零。直接同步调用 `prepare(query)` 不会执行向量编码。
+
+`api.consolidate_memory` 每次至多处理一个批次。返回值是自动保存和新增候选的合计，传入 `stats` 可分别读取 `saved` 和 `pending`。发生自动归档时 `stats` 另含 `archived`，归档数不计入返回值。返回零也可能表示无需留存。可传 `min_age=300`，只处理最近一条排队发言已过去五分钟的会话。查看 `state.unprocessed` 了解还在排队的轮数。生产调用需传入对应的 `budget`、`limits`、`permissions` 和观测配置。用户或模型等待期间不要持有事务。
+
+自动整理为提问建索引时，`stats.get("raw_indexed", 0)` 提供新增的索引条数，不计入返回值。仅为提问建索引的批次可以返回零。使用 `api.RetrievalConfig(raw_recall=False)` 可禁用这条通道。设为只读时，自动读取仍可引用之前建立的索引。调用 `api.run_agent` 可从 `context.prepare.injected` 中读取实际引用的 `turn_id`。详见[提问索引与撤回](session-memory.md#提问索引与撤回)。
+
+使用 `api.session_collection(db, work, session_id)` 查询当前会话的整理限制。第四个位置参数可传入 `"skip"`、`"off"` 或 `"on"`。它不提升全局权限。会话提取可通过 `api.ExtractionConfig(format="json_schema")` 指定结构化格式，需服务支持。
+
+本地用 `api.automatic_changes(store, policy)` 查看本项目最近一批自动保存。需要撤销时，调用 `api.undo_automatic(store, policy)`，事务由该方法管理。两者都不调用模型。
+
+若用户指出上轮的需求推断不合适，在上述 `AtomicStore` 上调用 `api.prediction_feedback(store, policy, session_id)`。传入 `restore=True` 可恢复该会话最近停用的一组证据。返回值为状态文本，命令自行管理写事务。要求启用会话记忆读写。客户端应绑定用户当前选中的工作区和会话，详见[纠正需求推断](session-memory.md#纠正需求推断)。
+
+对仍需人工处理的变更或 `write="review"` 下生成的候选，先显示 `candidate.details()`。当 `candidate.requires_choice` 为真时，从 `candidate.targets` 选择用户同意的目标版本，调用 `api.decide(db, work, policy, candidate.id, approve=True, action=candidate.action, target_memory_id=target.id, target_version=target.version)`。没有目标或 `candidate.stale` 为真时不能批准变更。普通新增在 `candidate.can_align` 为真且用户同意更换实体类型时可传 `action="align"`。详见[审核说明](session-memory.md#如何纠错和遗忘)。
+
+### 检查四层记忆
+
+在已有事件循环中调用 `api.memory_layers`。示例只输出计数，`state.atoms`、摘录和画像来源会包含原文。
+
+```python
+from pathlib import Path
+from lepus_agent import api
+
+async def inspect(home: Path, workspace: Path):
+    state = await api.memory_layers(home=home, workspace=workspace, include_links=True)
+    print(state.as_of, len(state.atoms), len(state.topics), len(state.domains))
+    print(len(state.evidence), len(state.episodes), len(state.links))
+    print(sum(p.active for p in state.profiles))
+    return state
+```
+
+- `home` 指向资料目录，`workspace` 指定当前项目。使用独立只读连接，不创建会话、不自动迁移、不写回摘要。资料库不存在时返回空快照。可传入 `now` 固定时钟，`policy.read="off"` 时拒绝读取。手写资料在读取数据库前单独读取一次。
+- `atoms` 包含当前项目和全局的有效版本。每个 `Topic` 和 `Domain` 的 `members` 最多 8 条，快照本身没有终端默认的 20 组上限。`Domain.patterns` 给出共同记录、主体和支持版本。通过 `(m.id, m.version)` 将 `sources` 回连至 `atoms`。
+- `include_links` 默认关闭，`state.links` 为空元组。开启后只返回两端都在本次快照中的 `api.Edge`。用 `f"{m.id}/{m.version}"` 对照 `source`、`target`。对称边仅出现一次。`supports` 从结论指向依据。未批准的建议不会作为边返回。
+- `state.evidence` 中的 `Evidence` 通过 `(memory_id, version)` 关联当前原子，含来源轮次、会话、提取开始时刻 `stated_at`、获批引文 `quote` 和可选属性 `claim`。只返回能核验的本项目片段。引文可能包含私人信息，避免将对象序列化到日志。
+- `state.episodes` 按最近发言排列。`Episode.members` 是该段经历的原子，`evidence` 是其获批证据。同轮授权的原话可按当前版本的有效关系归组，与 `include_links` 是否返回边清单无关。只有全组均有同一个发生日时才填写 `occurred_on`，各项日期仍看 `member.occurred_at`。手工事件可单独显示，缺少原始会话时 `session_id` 为空。`api.episodes(store)` 默认返回前 20 组，`episode.describe(show_ids=False)` 可隐藏记忆编号。
+- `Domain.findings` 在该领域的独立证据中查找共同记录。`Pattern.exceptions` 给出同属性的其他取值。`Domain.patterns` 只保留完整证据落在摘录内的结果，`changes` 返回实际发生过版本切换的当前记录。
+- `state.topics` 合并同范围且全部成员版本相同的标签。用 `(topic.label, *topic.aliases)` 查看组内名称。`api.topics(store, label)` 仍支持逐个标签查询。若领域与一个主题完全重合且没有共同记录，`domain.index_topics` 给出主题名，`domain.describe(expand_index=True)` 可展开摘录。
+- `profiles` 包含待核对、已拒绝和冲突项。查看画像时直接核验 L0 的不同选择。`hint` 可为 `L0`、`L1` 或 `L2`，说明证据是否也在同一主题或领域，生效状态只看 `active`。快照反映读取时的状态，变更后应重新读取。详见[分层验收](memory-layers.md)。
+
 ## 选择入口
 
 | 评测范围 | 公共入口 | 行为 |
 | --- | --- | --- |
 | L0 写入、检索与排序 | `open_local_memory`、`AtomicStore`、`recall`、`assess` | 无需模型。`Recall.hits` 按排名给出 `Hit`，含 `memory`、路径、词法名次、图概率和分数 |
-| 上层记忆 | `topics`、`domains`、`profiles`、`declare`、`review_profile` | 基于可见证据计算主题、领域、画像。`profiles` 含未生效条目，使用 `active` 判断 |
+| 上层记忆 | `memory_layers`、`episodes`、`topics`、`domains`、`profiles`、`declare`、`review_profile` | 基于可见证据计算情境、主题、领域、画像。`profiles` 含未生效条目，使用 `active` 判断 |
 | 自动选择 | `MemoryEngine(db, home, workspace, turn_id, policy, now=..., on_trace=...)` | 每轮创建实例。调用 `prepare(prompt)` 后读取 `snapshot`、`context_references()`。此处还没有做上下文预算筛选 |
 | 独立循环 | `await run_turn(prompt, provider, ...)` | 返回 `TurnResult`，不写会话。可传 `tools`、`history`、`system_prompt`、`references` 和 `policy`。引用回调可返回 `MemoryReference` 或纯文本 |
 | 完整问答 | `await run_agent(prompt, provider, home=..., workspace=..., ...)` | 返回字符串并提交成功轮次。默认新会话，传相同 `session_id` 续聊。`tool_policy` 与旧参数 `policy` 二选一 |
@@ -355,7 +486,7 @@ answer = await api.run_agent(
 | 用量限制 | `run_agent(..., limits=api.TokenLimits(run=100000, session=500000, project=2000000))` | 可分别省略。主回答超限时抛出 `TokenLimitExceeded`。`token_balance(home=..., workspace=..., session_id=...)` 可查累计结算与预留，详见[配额说明](usage.md#可选-token-配额) |
 | 自备分词器 | `ContextBudget(window=32768, output=2048, count_tokens=lambda text: len(tokenizer.encode(text)))` | 传入与模型匹配、无网络请求的同步计数函数。非空文本应返回正整数，失败时停止发送。默认按 UTF-8 字节估算，封装仍有固定余量。见[计量字段](observability.md) |
 | 本地管理 | `open_session`、`open_registry`、`open_state` | 打开指定会话、技能库或初始化后的 SQLite 连接。`open_state(None)` 使用随连接释放的内存库 |
-| 待审记忆 | `pending`、`decide` | 在 `write="review"` 的轮次完成后读取队列。对已有候选逐条提交预定的审批决定 |
+| 待审记忆 | `pending`、`decide` | 查看未自动生效的变更，或在 `write="review"` 下逐条决定 |
 
 `api.__all__` 是受支持的导入清单。请使用公开参数、返回对象的业务字段和 [TraceEvent](observability.md)。内部模块路径、SQL 表、SQLite `rowid`、提示文本、排序常量和工具展示文本可能变动。
 
@@ -422,6 +553,8 @@ with api.open_state(None) as db:
 ## 为 Benchmark 处理待审变更
 
 对比各版本时请分别使用独立的临时资料库。V1.2 首次打开旧资料库时会将其升级到 v28，V1.1 无法直接打开升级后的资料库。
+
+`Candidate.supplemented` 标识本地补提。`Candidate.adjustment` 默认为空字符串，`completed` 表示补齐同一句的限定或从句，`joined` 表示将依附前句的内容合并审核。请展示完整 `candidate.evidence`，一次审核覆盖整段原话。两端获批后，重新调用 `api.pending_links(db, workspace, policy)` 获取当前可审的 `LinkProposal`，向用户展示 `proposal.details(show_ids=False)`。用户作出决定后调用 `api.decide_link(db, workspace, policy, proposal.id, approve=approved)`，其中 `approved` 必须为布尔值。审核时重新校验项目、可见版本及原话。关系审核独立于候选审核，拒绝关系不会删除原子。参见[协议与验收](memory-semantics.md)。
 
 `Candidate.claim` 是可选的 `Claim(entity, attribute, value)`。`candidate.action` 是本地建议，`candidate.targets` 是待比对的可见旧版本。`stale=True` 时仅允许拒绝。`requires_choice=True` 表示不能只传 `approve=True`。下例中的 `old` 为先前批准并保留的 `Memory`，场景策略预先指定这次用户陈述属于状态更新。生产界面中这一步由审核人选择。
 

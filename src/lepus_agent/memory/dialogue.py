@@ -76,6 +76,17 @@ def asks_for_suggestions(query: str) -> bool:
     return bool(_RECOMMEND.search(text) and not _REPLY.search(text))
 
 
+def exploratory(query: str) -> bool:
+    """Open-ended advice can use a nearby paraphrase. Looking up a prior answer cannot."""
+    text = normalize(query)
+    return not _REPLY.search(text) and bool(
+        _RECOMMEND.search(text)
+        or re.search(
+            r"\b(?:ways|how (?:can|could) i|what are some)\b|有哪些|有什么|怎么做", text
+        )
+    )
+
+
 def _stem(word: str) -> str:
     # Only stem English words. Keep identifiers, dates and short names intact.
     if len(word) > 4 and word.isascii() and word.isalpha():

@@ -2,8 +2,10 @@
 
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.core.loop import StepLimitExceeded, run_turn
+from lepus_agent.events import RunEvents
 from lepus_agent.observability.limits import TokenLimitExceeded
 from lepus_agent.provider.base import ModelProvider, ProviderError
+from lepus_agent.sessions.execution import Execution
 from lepus_agent.tools import Permission, Tool, ToolPolicy
 from lepus_agent.tools.base import ToolExecutionError
 from lepus_agent.tools.delegate import delegation_tool
@@ -19,11 +21,13 @@ def with_delegation(
     max_steps: int,
     detect_loops: bool,
     trace: Trace,
+    execution: Execution | None = None,
 ) -> tuple[Tool, ...]:
     if policy.optional_permission("delegate_task") != Permission.ASK:
         return tools
 
-    async def run(task: str, allowed: tuple[Tool, ...]) -> str:
+    async def run(task: str, allowed: tuple[Tool, ...], call_id: str) -> str:
+        child = execution.child(call_id, task) if execution else None
         try:
             # A direct await shares the parent's cancellation. Only the aggregate
             # tool receipt belongs in its journal, never the child's step numbers.
@@ -37,6 +41,8 @@ def with_delegation(
                 ),
                 on_trace=trace,
                 purpose="subagent",
+                execution=child,
+                events=child.observe(RunEvents()) if child else RunEvents(),
                 budget=budget,
                 max_steps=min(max_steps, 3),
                 detect_loops=detect_loops,

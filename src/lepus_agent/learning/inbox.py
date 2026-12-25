@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from lepus_agent.memory import candidates
 from lepus_agent.memory.policy import MemoryPolicy
+from lepus_agent.memory.reviews import pending_reviews
 from lepus_agent.skills.management import plain
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.proposals import proposals
@@ -38,7 +38,7 @@ def describe_inbox(
 ) -> str:
     """Only show entries visible through the corresponding host-side review."""
     pending = (
-        candidates.pending(registry.db, Path(registry.workspace), memory)
+        pending_reviews(registry.db, Path(registry.workspace), memory)
         if memory.read != "off"
         else []
     )

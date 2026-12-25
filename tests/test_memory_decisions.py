@@ -89,6 +89,165 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
             target_version=item.target_version,
         )
 
+    async def test_team_requirement_retracts_only_the_reviewed_personal_choice(self):
+        first, target = [
+            self.decide(
+                await self.extract(
+                    f"我在{name}选择 uv 作为依赖管理工具。",
+                    kind="decision",
+                    topics=[name, "依赖管理"],
+                )
+            )
+            for name in ("青禾", "白鹭")
+        ]
+        [proposal] = api.profiles(self.store)
+        api.review_profile(self.store, REVIEW, proposal.id, approve=True)
+        self.assertTrue(api.profiles(self.store)[0].active)
+        self.day = 1
+        text = "更正，我在白鹭使用 uv 是团队要求，不代表我的个人偏好。"
+        change = await self.extract(text, topics=["白鹭", "uv", "团队要求"])
+        self.assertEqual(change.action, "correct")
+        self.assertEqual(change.targets, (target,))
+        with self.assertRaises(ValueError):
+            self.decide(change)
+        self.assertEqual(self.store.get(target.id), target)
+        amended = self.revise(change, "correct")
+        self.assertEqual(
+            (amended.id, amended.version, amended.content), (target.id, 2, text)
+        )
+        self.assertEqual(self.store.get(first.id), first)
+        self.assertFalse(api.profiles(self.store))
+        engine = api.MemoryEngine(
+            self.db, self.home, self.workspace, "after", REVIEW, now=self.now
+        )
+        engine.prepare("白鹭使用 uv")
+        self.assertNotIn(target.content, str(engine.references()))
+        self.assertIn(text, str(engine.references()))
+
+    async def test_correction_needs_original_speaker_exact_choice_and_unique_target(
+        self,
+    ):
+        text = "Correction: I used uv for Cedar because my team required it, not by choice."
+        old = self.store.record(
+            "I chose uv as my package manager for Cedar.",
+            aliases=["Cedar"],
+            kind="decision",
+            signal="package manager=uv",
+        )
+        self.store.record(
+            "I chose uvicorn as my server for Cedar.",
+            aliases=["Cedar"],
+            kind="decision",
+        )
+        self.store.record(
+            "I chose uv as my package manager for Cedar2.",
+            aliases=["Cedar2"],
+            kind="decision",
+        )
+        other = await self.extract(
+            "My colleague wrote: " + text, evidence=text, content=text
+        )
+        self.assertFalse(other.targets)
+        self.decide(other, approve=False)
+        item = await self.extract(text)
+        self.assertEqual((item.action, item.targets), ("correct", (old,)))
+        self.decide(item, approve=False)
+        second = self.store.record(
+            "I chose uv as my runner for Cedar.", aliases=["Cedar"], kind="decision"
+        )
+        ambiguous = await self.extract(text)
+        self.assertEqual(ambiguous.action, "conflict")
+        self.assertCountEqual(ambiguous.targets, [old, second])
+        with self.assertRaises(ValueError):
+            self.decide(ambiguous)
+
+    async def test_changed_recipe_with_implicit_update_is_held_for_review(self):
+        a = "I've been experimenting with my pour over and found 1 scoop of grounds for every 8 cups of water is my favorite ratio."
+        b = "I've got my pour over ratio dialed in: 1 scoop of grounds for every 7 cups of water."
+        old = self.decide(
+            await self.extract(a, kind="preference", topics=["coffee", "pour over"])
+        )
+        self.day = 1
+        item = await self.extract(
+            b,
+            kind="preference",
+            topics=["pour over", "recipe"],
+            entity="pour over",
+            attribute="ratio",
+            value="1 scoop of grounds for every 7 cups of water",
+        )
+        self.assertEqual((item.action, item.targets), ("conflict", (old,)))
+        with self.assertRaises(ValueError):
+            self.decide(item)
+        engine = api.MemoryEngine(
+            self.db, self.home, self.workspace, "probe", REVIEW, now=self.now
+        )
+        engine.prepare("What is my current pour over ratio?")
+        self.assertIn("冲突", str(engine.references()))
+        self.assertNotIn("8 cups", str(engine.references()))
+        self.assertNotIn("7 cups", str(engine.references()))
+        changed = self.revise(item, "update")
+        self.assertEqual((changed.id, changed.version), (old.id, 2))
+        self.assertEqual(self.store.get(old.id, at=0).content, a)
+        engine.prepare("What is my current pour over ratio?")
+        self.assertIn("7 cups", str(engine.references()))
+        self.assertNotIn("8 cups", str(engine.references()))
+
+    async def test_activity_frequency_survives_a_change_of_kind_and_one_off_plan(self):
+        old = self.decide(
+            await self.extract(
+                "Seeing a match reminds me of my own weekly squash sessions with friends.",
+                topics=["squash", "friends"],
+                kind="experience",
+            )
+        )
+        self.day = 1
+        other = await self.extract(
+            "I play golf every other week.", kind="fact", topics=["golf", "squash"]
+        )
+        self.assertEqual(other.action, "add")
+        self.decide(other, approve=False)
+        temporary = await self.extract(
+            "I plan to play squash every morning on vacation.",
+            kind="plan",
+            topics=["squash"],
+        )
+        self.assertFalse(temporary.targets)
+        self.decide(temporary, approve=False)
+        change = await self.extract(
+            "I'm planning to play squash this Sunday, like we do every other week.",
+            topics=["squash"],
+            kind="plan",
+        )
+        self.assertEqual((change.action, change.targets), ("conflict", (old,)))
+        self.assertEqual(change.claim.value, "every other week")
+        self.decide(change, approve=False)
+        update = await self.extract(
+            "I now play squash twice a month.", kind="fact", topics=["squash"]
+        )
+        self.assertEqual(update.action, "update")
+        second = self.revise(update, "update")
+        self.assertEqual((second.id, second.version), (old.id, 2))
+        self.assertEqual(
+            self.store.get(old.id, at=0),
+            self.store.get(old.id, history=True, version=1),
+        )
+
+    async def test_review_can_match_a_preexisting_routine_without_saved_claim(self):
+        old = self.store.record("我每周打网球。", kind="experience", aliases=["网球"])
+        other = self.store.record("我每周打篮球。", kind="experience", aliases=["篮球"])
+        change = await self.extract("我每两周打网球。", kind="plan", topics=["网球"])
+        self.assertEqual(change.action, "conflict")
+        self.assertEqual(change.targets, (old,))
+        self.assertNotIn(other, change.targets)
+        engine = api.MemoryEngine(
+            self.db, self.home, self.workspace, "inspect", REVIEW, now=self.now
+        )
+        engine.prepare("我打网球的频率？")
+        self.assertNotIn(old.content, str(engine.references()))
+        self.decide(change, approve=False)
+        self.assertIn(old.content, str(engine.references()))
+
     async def test_rename_then_correction_preserve_timeline_and_provenance(self):
         first = await self.extract(OLD, topics=["银杏流水线"])
         self.assertEqual(first.action, "add")
@@ -131,6 +290,53 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(text, trace)
         self.assertEqual(self.events[-1].data["action"], "correct")
         self.assertEqual(self.events[-1].data["targets"], ((old.id, 2),))
+
+    async def test_reviewed_merge_can_supply_a_missing_domain_without_rewriting_a_fact(
+        self,
+    ):
+        stored = []
+        for project, domain in [("青禾", "测试"), ("白鹭", "software testing")]:
+            text = f"{project}的测试框架是 pytest。"
+            old = self.store.record(text, aliases=[project], confidence=0.75)
+            item = await self.extract(text, domain=domain, topics=[project, "pytest"])
+            self.assertEqual(item.action, "merge")
+            self.assertEqual(item.domain, "软件测试")
+            self.assertIn("合并时补全领域 软件测试", item.details())
+            self.assertEqual(self.store.get(old.id).domain, "")
+            current = self.decide(item)
+            self.assertEqual(current, replace(old, domain="软件测试"))
+            self.assertEqual(self.store.get(old.id), current)
+            stored.append(current)
+        [group] = api.domains(self.store, "软件测试")
+        self.assertEqual(set(group.members), set(stored))
+        self.assertEqual(group.patterns[0].statement, "测试框架=pytest")
+        self.assertEqual(len(self.store.recent(history=True)), 2)
+
+    async def test_category_follows_the_statement_and_survives_a_change_of_motivation(
+        self,
+    ):
+        choice = "我在河谷选择 uv 作为依赖管理工具。"
+        item = await self.extract(
+            choice, kind="decision", topics=["河谷"], domain="Python"
+        )
+        self.assertEqual(self.decide(item).domain, "依赖管理")
+        change = await self.extract(
+            "更正，我在河谷使用 uv 是团队要求，不代表我的个人偏好。", domain="tooling"
+        )
+        self.assertEqual(change.domain, "依赖管理")
+        self.assertEqual(self.revise(change, "correct").domain, "依赖管理")
+        for text, name, expected in [
+            ("新的包管理器是 pnpm。", "", "依赖管理"),
+            ("项目使用 Python 编写脚本。", "Python", "python"),
+            ("软件测试框架选型结束了。", "项目治理", "项目治理"),
+            ("单元测试和依赖管理都已交接。", "", ""),
+        ]:
+            self.assertEqual((await self.extract(text, domain=name)).domain, expected)
+
+        old = self.store.record("松柏的测试框架是 pytest。", domain="测试")
+        again = await self.extract(old.content, domain="software testing")
+        self.assertIn("保留原领域 测试", again.details())
+        self.assertEqual(self.decide(again), old)
 
     async def test_same_text_attaches_evidence_without_replacing_metadata(self):
         original = self.store.record(

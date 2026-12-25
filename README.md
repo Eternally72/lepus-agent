@@ -46,7 +46,7 @@ LEPUS_MODEL=your-model
 LEPUS_API_KEY=your-api-key
 ```
 
-单次提问时，标准输出只包含最终回答。默认每次启动新建会话。
+单次提问时，标准输出只包含最终回答。CLI 和 TUI 默认续接当前工作区上次使用的会话。用 `--new` 新开，或用 `--session 名称` 指定会话。
 
 ```bash
 uv run lepus "用一句话介绍天兔座。"
@@ -87,9 +87,17 @@ uv run lepus "用一句话介绍天兔座。"
 | [开始和恢复长任务](docs/usage.md#暂停和恢复长任务) | `/task start 问题`、`/task resume 编号` | 同 CLI，`/task` 查看用法 |
 | [定时执行](docs/usage.md#定时执行) | `/schedule` 查看用法，`/schedule watch` 前台调度 | 同 CLI，`Esc` 停止调度 |
 | [查看重复调用和执行结果](docs/usage.md#循环检测与结果核对) | `/tasks 编号` 查看当前状态 | 同 CLI，已开启诊断时可用 `/runs 编号` 回看当时的判断 |
-| [复核记忆和用户画像](docs/memory.md) | `/memory`、`/stale`、`/profile` | `/memory` 或 `Ctrl+R` |
+| [查看或撤销最近一批自动保存](docs/session-memory.md#自动保存与撤销) | `/memory changes`、`/memory undo` | 同左 |
+| [纠正或恢复上一轮的需求推断](docs/session-memory.md#纠正需求推断) | `/memory dismiss`、`/memory restore` | 同左 |
+| [查看三层记忆](docs/session-memory.md) | `/episodes`、`/connections`、`/profile` | `Ctrl+R`，按 `2` 看情境、`4` 看关联、`5` 看画像 |
 | [浏览技能库](docs/skills.md#查看和停用技能) | `/skills list` | `Ctrl+K` |
 | [审核技能提案](docs/skill-learning.md#集中审核技能提案) | `/learn review` | `Ctrl+P` |
+
+终端默认在后台整理允许记录的会话，合格的新记忆自动生效。整理时会另外向模型发送同一会话的发言、预算能容纳的回答和工具状态。模型可按需查阅本批工具参数与结果，单批最多三次模型请求，可能产生费用。用 `/collection skip` 跳过下一轮，`/collection off` 暂停本会话。只希望显式写入时，启动时加 `--memory-write explicit`。
+
+自动整理还能为漏选的提问建立本地索引。跨会话提问时，Lepus 可能将最多两条相关的用户原话作为背景发送给回答模型。它们不会自动变成个人偏好。设置 `LEPUS_MEMORY_RAW_RECALL=false` 可关闭这条通道。详见[提问索引与撤回](docs/session-memory.md#提问索引与撤回)。
+
+**本地语义检索。** 安装可选的 `semantic` 依赖并放好指定版本的 [MiniLM](docs/session-memory.md#本地-minilm) 后，Lepus 会合并语义候选和关键词检索结果。缺少模型时仍可使用关键词检索。另可试用[本地重排](docs/session-memory.md#本地重排)，让卡片和用户原话竞争同一份来源预算。默认关闭。
 
 **数据存在哪里？** 从源码运行时，Lepus 默认把会话、记忆和技能保存在项目内的 `.lepus/`，主要使用 SQLite。提问时，你配置的模型服务会收到问题和选入上下文的项目说明、历史、记忆、技能及工具结果。请妥善保管 `.env` 和 `.lepus/`。
 
