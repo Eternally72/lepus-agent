@@ -101,6 +101,27 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(key, out + err + str(errors.output))
         self.provider.assert_not_called()
 
+    def test_overriding_only_the_endpoint_cannot_redirect_a_saved_key(self):
+        self.config.parent.mkdir()
+        self.config.write_text(
+            "LEPUS_BASE_URL=https://original.test/v1/\n"
+            "LEPUS_MODEL=one\nLEPUS_API_KEY=original-secret\n"
+        )
+        os.environ["LEPUS_BASE_URL"] = "https://other.test/v1"
+        with self.assertRaisesRegex(ValueError, "LEPUS_API_KEY"):
+            api.Settings.load()
+        self.assertEqual(self.cli("/help")[0], 0)
+        with self.assertLogs("lepus", level="ERROR") as error:
+            self.assertEqual(self.cli("hello", tty=False)[0], 1)
+        self.assertNotIn("original-secret", str(error.output))
+        self.provider.assert_not_called()
+        with patch.dict(os.environ, LEPUS_API_KEY="temporary"):
+            self.assertEqual(api.Settings.load().api_key, "temporary")
+        os.environ["LEPUS_BASE_URL"] = "https://original.test/v1/chat/completions/"
+        settings = api.Settings.load()
+        self.assertEqual(settings.base_url, "https://original.test/v1")
+        self.assertEqual(settings.api_key, "original-secret")
+
     def test_pipe_and_local_help_do_not_start_setup_or_consume_credentials(self):
         for args in [("/help",), ("/sessions",)]:
             status, _, _, prompt = self.cli(*args)

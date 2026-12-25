@@ -4,7 +4,8 @@ import getpass
 import sys
 import warnings
 
-from lepus_agent.commands.setup import BASE, KEY, MODEL, ModelSetup, service_url
+from lepus_agent.commands.setup import BASE, KEY, MODEL, ModelSetup
+from lepus_agent.config import service_url
 
 
 def interactive() -> bool:
@@ -25,8 +26,8 @@ def configure(form: ModelSetup) -> bool:
         raise ValueError(
             "请在交互式终端运行 lepus setup，或设置三个 LEPUS 模型环境变量"
         )
-    if form.blocked:
-        raise ValueError("请先修正或取消环境变量 " + "、".join(form.blocked))
+    if form.error:
+        raise ValueError(form.error)
     print(f"✦ Lepus · 模型配置    {form.path}", file=sys.stderr)
     print(
         "使用兼容 Chat Completions 的服务。仅保存到本机，Ctrl+C 取消。", file=sys.stderr
@@ -53,7 +54,7 @@ def configure(form: ModelSetup) -> bool:
                 model = _line("请输入模型 ID")
         key = ""
         if KEY not in form.locked:
-            keep = form.has_key and base == form.base.rstrip("/")
+            keep = form.has_key and base == form.base
             hint = "（回车保留）" if keep else "（输入隐藏）"
             with warnings.catch_warnings():
                 warnings.simplefilter("error", getpass.GetPassWarning)

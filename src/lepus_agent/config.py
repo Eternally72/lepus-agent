@@ -28,10 +28,54 @@ def config_file() -> Path:
 def environment(
     env_file: Path | None = None, *, expected_home: Path | None = None
 ) -> dict[str, str | None]:
-    values = dotenv_values(env_file or config_file()) | os.environ
+    values, _ = model_environment(env_file)
     if expected_home is not None and _home(values.get("LEPUS_HOME")) != expected_home:
         raise ValueError("资料目录已变更，请重新打开终端")
     return values
+
+
+def service_url(text: str) -> str:
+    value = text.strip().rstrip("/").removesuffix("/chat/completions")
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme in {"http", "https"}
+            and url.hostname
+            and url.port != 0
+            and url.username is None
+            and not url.query
+            and not url.fragment
+            and not any(c.isspace() or c in "\\?#" for c in value)
+            and value.isprintable()
+        ):
+            return value
+    except ValueError:
+        pass
+    raise ValueError(
+        "LEPUS_BASE_URL 请填写完整的 HTTP 或 HTTPS 服务地址，不含凭据、参数或片段"
+    )
+
+
+def model_environment(
+    env_file: Path | None = None,
+) -> tuple[dict[str, str | None], str | None]:
+    """Pair each file key with its own endpoint, even under shell overrides."""
+    stored = dotenv_values(env_file or config_file())
+    values = stored | os.environ
+    if "LEPUS_BASE_URL" in os.environ and "LEPUS_API_KEY" not in os.environ:
+        try:
+            same = service_url(stored.get("LEPUS_BASE_URL") or "") == service_url(
+                os.environ["LEPUS_BASE_URL"]
+            )
+        except ValueError:
+            same = False
+        if not same:
+            values.pop("LEPUS_API_KEY", None)
+            return values, (
+                "请同时设置 LEPUS_BASE_URL 和 LEPUS_API_KEY，"
+                "或取消地址覆盖后运行 lepus setup"
+            )
+    return values, None
 
 
 def _home(value: str | None) -> Path:
@@ -102,7 +146,9 @@ class Settings:
         terminal: bool = False,
         skill_activation: str | None = None,
     ) -> Settings:
-        values = environment(env_file)
+        values, error = model_environment(env_file)
+        if error:
+            raise ValueError(error)
 
         def required(name: str) -> str:
             value = (values.get(name) or "").strip()
@@ -110,10 +156,7 @@ class Settings:
                 raise ValueError(f"缺少 {name}，请运行 lepus setup 或设置环境变量")
             return value
 
-        base_url = required("LEPUS_BASE_URL")
-        url = urlsplit(base_url)
-        if url.scheme not in {"http", "https"} or not url.hostname:
-            raise ValueError("LEPUS_BASE_URL 需要填写完整的 HTTP 或 HTTPS 地址")
+        base_url = service_url(required("LEPUS_BASE_URL"))
         budget = context_budget(values)
         try:
             max_steps = int(values.get("LEPUS_MAX_STEPS") or "3")

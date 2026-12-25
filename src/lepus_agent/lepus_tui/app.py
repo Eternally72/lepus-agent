@@ -169,8 +169,8 @@ class LepusApp(App[None]):
         form = ModelSetup()
         if form.home != self.chat.home:
             raise ValueError("资料目录已变更，请重新打开终端")
-        if form.blocked:
-            self.status.update("请先修正或取消环境变量 " + "、".join(form.blocked))
+        if form.error:
+            self.status.update(form.error)
             return
         if first_run and not form.needed:
             return

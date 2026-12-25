@@ -3,37 +3,22 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
 
 from dotenv import dotenv_values, set_key
 
-from lepus_agent.config import Settings, config_file, environment, profile_home
+from lepus_agent.config import (
+    Settings,
+    config_file,
+    model_environment,
+    profile_home,
+    service_url,
+)
 from lepus_agent.storage.locks import exclusive_lock
 
 BASE = "LEPUS_BASE_URL"
 MODEL = "LEPUS_MODEL"
 KEY = "LEPUS_API_KEY"
 FIELDS = (BASE, MODEL, KEY)
-
-
-def service_url(text: str) -> str:
-    value = text.strip().rstrip("/").removesuffix("/chat/completions")
-    try:
-        url = urlsplit(value)
-        if (
-            url.scheme in {"http", "https"}
-            and url.hostname
-            and url.port != 0
-            and url.username is None
-            and not url.query
-            and not url.fragment
-            and not any(c.isspace() or c in "\\?#" for c in value)
-            and value.isprintable()
-        ):
-            return value
-    except ValueError:
-        pass
-    raise ValueError("请填写完整的 HTTP 或 HTTPS 服务地址，不含凭据、参数或片段")
 
 
 def _revision(path: Path) -> tuple[int, ...] | None:
@@ -51,24 +36,31 @@ class ModelSetup:
         self.path = config_file()
         self.revision = _revision(self.path)
         self.home = profile_home()
-        values = environment(expected_home=self.home)
+        values, error = model_environment(self.path)
         self.locked = {key for key in FIELDS if key in os.environ}
         self.base = (values.get(BASE) or "").strip()
         self.model = (values.get(MODEL) or "").strip()
         self.has_key = bool((values.get(KEY) or "").strip())
-        self.blocked = [key for key in self.locked if not (values[key] or "").strip()]
+        invalid = [
+            key
+            for key in FIELDS
+            if key in self.locked and not (values[key] or "").strip()
+        ]
         try:
-            service_url(self.base)
+            self.base = service_url(self.base)
         except ValueError:
             if BASE in self.locked and self.base:
-                self.blocked.append(BASE)
+                invalid.append(BASE)
             self.base = ""
+        self.error = (
+            ("请先修正或取消环境变量 " + "、".join(invalid)) if invalid else error
+        )
         if not self.model.isprintable():
             self.model = ""
 
     @property
     def needed(self) -> bool:
-        return not self.blocked and not (self.base and self.model and self.has_key)
+        return not self.error and not (self.base and self.model and self.has_key)
 
     def save(self, base: str, model: str, key: str) -> None:
         base = service_url(self.base if BASE in self.locked else base)
@@ -78,7 +70,7 @@ class ModelSetup:
             raise ValueError("请填写单行模型 ID")
         if not key and not self.has_key:
             raise ValueError("请填写 API Key")
-        if KEY not in self.locked and not key and base != self.base.rstrip("/"):
+        if KEY not in self.locked and not key and base != self.base:
             raise ValueError("服务地址已变更，请重新输入对应的 API Key")
         if key and (
             not key.isascii() or not key.isprintable() or any(c.isspace() for c in key)
@@ -102,10 +94,13 @@ class ModelSetup:
             # A temporary environment override must not leave a mismatched pair
             # on disk when the user starts a new shell.
             stored = dotenv_values(self.path)
-            old_base = (stored.get(BASE) or "").strip().rstrip("/")
+            try:
+                old_base = service_url(stored.get(BASE) or "")
+            except ValueError:
+                old_base = ""
             if old_base != base and (
                 (KEY in self.locked and BASE in changes and stored.get(KEY))
-                or (BASE in self.locked and KEY in changes and old_base)
+                or (BASE in self.locked and KEY in changes)
             ):
                 raise ValueError(
                     "服务地址和密钥来自不同配置，请先取消对应的环境变量，再用 /setup 一起修改"
