@@ -27,7 +27,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/Eternally72/lepus-agent"
 Repository = "https://github.com/Eternally72/lepus-agent"
-Documentation = "https://github.com/Eternally72/lepus-agent/blob/main/docs/usage.md"
+Documentation = "https://github.com/Eternally72/lepus-agent/tree/main/docs"
 Changelog = "https://github.com/Eternally72/lepus-agent/blob/main/CHANGELOG.md"
 Issues = "https://github.com/Eternally72/lepus-agent/issues"
 

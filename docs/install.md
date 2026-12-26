@@ -1,57 +1,66 @@
-# Lepus Agent
+# 安装与配置
 
-Lepus 是一款本地优先的个人 AI 助手，提供命令行和全屏终端两种界面。你可以在终端里提问、查询公开资料、阅读项目文件，或把重复的操作整理成技能。
+[文档](README.md) · [终端命令](usage.md) · [从源码运行](development.md)
 
-当前提供 GitHub 源码安装和本地 wheel 安装。首个 PyPI 版本仍在准备中。未来从包索引安装前，请确认项目页指向 [Eternally72/lepus-agent](https://github.com/Eternally72/lepus-agent)。
+## 从 GitHub 安装
 
-## 直接从 GitHub 安装
-
-准备好 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 [Git](https://git-scm.com/downloads)。在任意目录运行以下命令，uv 会从[公开仓库](https://github.com/Eternally72/lepus-agent)的默认分支安装，自动准备 Python 和独立环境。
+安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 [Git](https://git-scm.com/downloads) 后运行以下命令。uv 会下载所需的 Python 和依赖，并为 Lepus 创建独立环境。
 
 ```sh
 uv tool install --python 3.14.6 git+https://github.com/Eternally72/lepus-agent.git
+lepus /help
 ```
 
-安装后用 `lepus /help` 验证，无需密钥。需要固定版本时，在地址末尾追加 `@` 和完整的 Git 提交哈希。安装包不含模型权重、个人数据或 API Key。首次安装需要联网下载依赖。
+看到命令列表即表示安装成功。这一步无需模型密钥。默认安装仓库主分支，若要固定版本，可在地址末尾追加 `@` 和完整的提交哈希。
 
-## 已有 wheel 文件
+## 从 wheel 安装
 
-在 `lepus_agent-0.1.0-py3-none-any.whl` 所在目录打开终端，使用 uv 安装，无需 Git。
+如果已有 wheel 文件，进入文件所在目录后用 uv 安装，无需 Git。
 
 ```sh
 uv tool install --python 3.14.6 ./lepus_agent-0.1.0-py3-none-any.whl
 ```
 
-已有 Python 3.14.6 或更高版本的用户也可以在自己的虚拟环境中用 pip 安装，选一种方式即可。
+也可以在 Python 3.14.6 或更高版本的虚拟环境中使用 pip。
 
 ```sh
 python -m pip install ./lepus_agent-0.1.0-py3-none-any.whl
 ```
 
-## PyPI 正式上架后
-
-上架后只需运行 `uv tool install lepus-agent`，无需 Git。若 uv 选中的 Python 版本过低，可加上 `--python 3.14.6`。在已有的 Python 3.14.6 或更高版本虚拟环境中也可以使用 `pip install lepus-agent`。更新 PyPI 版使用 `uv tool upgrade lepus-agent` 或 `python -m pip install --upgrade lepus-agent`。
-
 ## 第一次使用
 
-运行 `lepus` 进入命令行，或运行 `lepus-tui` 进入全屏界面。首次启动会引导你填写同一个 Chat Completions 兼容服务的三项信息。
+在你信任的项目目录运行 `lepus` 或 `lepus-tui`。首次交互启动时，填写同一个模型服务的三项配置。两个界面共用这些设置。
 
 | 字段 | 填写内容 |
 | --- | --- |
-| Base URL | 服务商给的 API 根地址。若包含版本路径，请保留，例如 `https://api.example.com/v1` |
-| Model | 服务商提供的模型 ID。使用工具需要模型支持工具调用 |
-| API Key | 自己的密钥。输入时隐藏，请勿在普通聊天框或命令行参数里粘贴 |
+| Base URL | 兼容 OpenAI Chat Completions 的 API 根地址，如 `https://api.example.com/v1`。保留服务商指定的版本路径 |
+| Model | 服务商给出的模型 ID。读取文件等操作需要模型支持工具调用 |
+| API Key | 该服务的个人密钥。向导会隐藏输入，请勿粘贴进聊天框或命令行参数 |
 
-保存时只检查格式。用 `lepus "你好"` 发送第一条真实请求，费用按你的模型服务计收。想稍后配置时，CLI 用 Ctrl+C，TUI 用 Esc。之后输入 `/setup` 或在终端运行 `lepus setup`，可以修改配置。换服务地址时请重新填写对应的密钥。
+保存时只检查格式。第一次提问时才会请求服务，费用由服务商收取。按 `Ctrl+C`（CLI）或 `Esc`（TUI）可跳过配置，稍后在终端运行 `lepus setup`，或在对话中输入 `/setup`。换地址时需重新提供密钥。
 
-两种界面共享用户目录下的 `~/.lepus/.env`，默认资料库为 `~/.lepus/state.db`。模型配置保存在本地明文文件中，POSIX 下向导保存的文件权限为 `0600`。请勿分享该目录。已有的 `LEPUS_BASE_URL`、`LEPUS_MODEL`、`LEPUS_API_KEY` 进程环境变量优先，向导不会将它们复制进配置文件。在环境变量中指定新服务地址时，需同时设置对应的 `LEPUS_API_KEY`。
+## 配置与数据目录
 
-当前目录是工作区。Lepus 会将问题、项目说明和选中的历史、记忆与工具结果发送给你配置的服务，默认还会在后台整理允许记录的对话。只在信任的目录启动。需要显式写入记忆时使用 `lepus --memory-write explicit`。
+| 启动方式 | 模型配置 | 会话与记忆 |
+| --- | --- | --- |
+| uv tool 或 pip 安装 | `~/.lepus/.env` | `~/.lepus/state.db` |
+| 在源码仓库运行 | 仓库根目录的 `.env` | 仓库内的 `.lepus/state.db` |
 
-## 常用操作
+启动目录决定文件工具和会话的工作区。安装版不会读取其他项目的 `.env`。密钥以明文保存在本地，向导在 POSIX 系统上以 `0600` 权限保存配置文件。请勿提交或分享资料目录。
 
-- 输入 `/` 查看命令，按 Tab 补全，输入 `/help` 查看说明。
-- `lepus --new` 新建会话。默认续接当前工作区上次使用的会话。
-- `lepus /help` 无需模型即可检查安装。全屏界面需要交互式终端。
-- 如果用 uv 安装后找不到命令，运行 `uv tool update-shell`，重新打开终端。
-- 卸载时使用 `uv tool uninstall lepus-agent` 或 `python -m pip uninstall lepus-agent`。本地配置与会话仍保留在用户目录。
+- 进程环境变量优先于文件配置。向导不会将环境变量的值复制到文件里。使用 `LEPUS_BASE_URL` 切换服务时，请同时设置相应的 `LEPUS_API_KEY`。`LEPUS_MODEL` 指定模型 ID。
+- 使用 `LEPUS_HOME` 指定资料目录。安装版使用用户主目录下的子目录，源码版使用仓库中的子目录。安装版自定义目录时，在启动前设置该环境变量。更换目录不会迁移旧资料。
+- 模型服务会收到问题和选入上下文的项目说明、历史、记忆、技能与工具结果。自动整理也可能产生费用。运行 `lepus --memory-write explicit` 可改为显式写入。详见[记忆设置](session-memory.md)。
+
+## 常见问题
+
+| 现象 | 处理方式 |
+| --- | --- |
+| 找不到 `lepus` | 用 uv 安装后运行 `uv tool update-shell` 并重开终端。用 pip 安装时先激活对应的虚拟环境 |
+| 能打开帮助，提问时却报鉴权错误 | 用 `lepus setup` 核对服务地址和密钥，检查终端里是否设置了同名环境变量 |
+| 切换目录后找不到之前的对话 | 回到原工作区，输入 `/sessions`。检查是否切换过安装方式或 `LEPUS_HOME` |
+| 终端无法显示全屏界面 | 在交互式终端运行 `lepus-tui`。脚本可用 `lepus "问题"` 获取单次回答 |
+
+## 卸载
+
+按安装方式运行 `uv tool uninstall lepus-agent` 或 `python -m pip uninstall lepus-agent`。卸载会保留本地配置、会话、记忆和技能。

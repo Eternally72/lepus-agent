@@ -1,4 +1,4 @@
-# 结构化观测
+# 运行追踪与用量统计
 
 `on_trace` 默认关闭。将同步回调传给 [Python API](python-api.md) 的 `run_agent`、`run_turn`、`MemoryEngine`、`AtomicStore`、`open_local_memory`、`recall` 或 `decide` 即可订阅。`recall` 默认沿用 Store 的回调，显式传入会覆盖这一次检索的订阅。示例中的 `events.append` 只把事件留在内存中。
 
@@ -82,7 +82,7 @@ for run in api.list_runs(**scope):
 5. **发送**。以 `context.prepare.data.injected` 统计本次准备发送的自动引用，`dropped` 表示超出预算。必需消息已用完空间时，`skipped_for_budget` 为真，`not_evaluated` 只列出尚未复核的结构化候选。模型是否成功响应以同一步的 `model.request` 为准。两次请求间可能发生纠错、遗忘或工具结果裁剪。
 6. **显式搜索**。`tool.execute` 记录 `name`、`call_id`、`outcome` 和可选原因。成功的 `memory.search` 子阶段提供 `level` 和 `sources`。用调用 ID 匹配之后各步 `context.prepare.tool_results` 中的本轮工具输出。`truncated_tool_calls` 包含本轮及历史回放被裁剪的工具 ID。已截断的搜索结果应标记为部分可见，不能把原始搜索的全部证据算成完整注入。
 
-### M31 如何定位缺失的 L0 来源
+### 定位缺失的记忆来源
 
 通过 `on_trace` 核对同一次请求的成功事件。卡片用 `(id, version)` 跟踪，提问原话用 `turn_id` 跟踪。以下字段只包含标识、名次、阈值和原因，未加入正文。运行摘要不会持久化候选明细。
 
@@ -92,7 +92,7 @@ for run in api.list_runs(**scope):
 | `memory.rerank.skipped` | `protected_query` 和 `too_few` 分别表示查询走专用通道或候选不足两条。`model_missing`、`unavailable`、`timeout`、`invalid_scores`、`changed` 分别表示缺文件目录、模型不可用、超时、分数无效、数据库已变化。关闭功能时没有此阶段。 |
 | `memory.references` | 统一排序时 `rank_limit` 表示超出共享排序或来源名额。最终送入模型的 `note_reference` 带 `requires_all` 记录前置版本，`note_chain` 把复合字段的三条笔记合并引用。 |
 | `memory.recall.candidates[]` | `lexical_rank`、`semantic_rank` 是参与融合的通道名次，从 1 起算，缺席为 `None`。`rank` 是融合后、意图筛选前的位置。`filtered` 说明该轮筛选原因。旧字段 `ranked[].lexical_rank` 表示直接候选的排序位置，混合检索时也可能来自向量。 |
-| `memory.recall.pruned[]` | 两路可见候选合并后超过上限记为 `candidate_limit`。M37 起取消了 `semantic_limit`、`semantic_margin` 两种提前淘汰。旧架构查询本人原因改用关系探查时，原候选可记为 `personal_mismatch`。 |
+| `memory.recall.pruned[]` | 两路可见候选合并后超过上限记为 `candidate_limit`。早期记录还可能出现 `semantic_limit` 或 `semantic_margin`。旧架构查询本人原因改用关系探查时，原候选可记为 `personal_mismatch`。 |
 | `memory.recall.ranked[]` | `rank` 是最终截断前的名次。`recall_limit` 表示候选已经排过序，但未进入返回集合。 |
 | `memory.references.raw` | `skipped` 区分停用、无有效词、拒绝使用、受保护的上下文及索引不可用。`semantic_floor` 是向量独立入选的门槛，关闭语义检索时为 `None`，配置了门槛也可能没有本地模型。词法匹配后的复核另有门槛。 |
 | `memory.references.raw.candidates[]` | `rank` 是原话融合顺序。`recent_history`、`duplicate`、`invalidated`、`requires_context`、`weak_overlap`、`low_similarity` 分别表示近期历史、重复、复核失败、缺少前文、词法不足、相似度不足。`candidate_limit` 和 `raw_limit` 表示到达检查或引用上限，未继续读正文。紧邻追问记录 `requires_turn`，通过相邻关系补入时可没有检索名次。 |
