@@ -2,7 +2,15 @@
 name = "lepus-agent"
 version = "0.1.0"
 description = "A local-first personal AI agent with a CLI, a full-screen terminal UI and persistent memory"
-readme = "docs/install.md"
+readme = "docs/pypi.md"
+authors = [{ name = "Eternally72" }]
+keywords = ["agent", "terminal", "cli", "tui", "memory", "skills"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.14.6"
 dependencies = [
     "filelock>=4.2.4",
@@ -17,6 +25,7 @@ dependencies = [
 ]
 
 [project.urls]
+Homepage = "https://github.com/Eternally72/lepus-agent"
 Repository = "https://github.com/Eternally72/lepus-agent"
 Documentation = "https://github.com/Eternally72/lepus-agent/blob/main/docs/usage.md"
 Changelog = "https://github.com/Eternally72/lepus-agent/blob/main/CHANGELOG.md"

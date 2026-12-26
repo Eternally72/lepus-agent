@@ -43,6 +43,8 @@
 uv tool install --python 3.14.6 git+https://github.com/Eternally72/lepus-agent.git
 ```
 
+**PyPI 首发准备中。** 目前请用上方命令。正式上架后即可使用 `uv tool install lepus-agent`，届时请核对项目页链接指向本仓库。[安装与版本说明](docs/install.md)
+
 | 想做什么 | 在系统终端运行 |
 | --- | --- |
 | 打开全屏界面 | `lepus-tui` |

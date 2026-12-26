@@ -42,6 +42,8 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Git](
 uv tool install --python 3.14.6 git+https://github.com/Eternally72/lepus-agent.git
 ```
 
+**The first PyPI release is in preparation.** Use the Git command above for now. Once the package is published, check that its project page links to this repository before running `uv tool install lepus-agent`.
+
 | Command | What it does |
 | --- | --- |
 | `lepus-tui` | Open the full-screen chat |
