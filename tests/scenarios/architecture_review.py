@@ -1,4 +1,4 @@
-"""Offline diagnostics for docs/architecture-review-2026-12-18.md.
+"""Offline diagnostics for the architecture scenarios in docs/development-plan.md.
 
 Assertions cover fixed regressions. Timings are diagnostic and machine dependent.
 """

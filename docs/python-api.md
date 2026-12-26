@@ -1,16 +1,16 @@
 # Python 调用指南
 
-外部项目通过 `from lepus_agent import api` 使用 Lepus。入口见 [api.py](../src/lepus_agent/api.py)。调用方负责数据集、样本 ID、实验分组、指标和报告。Lepus 负责对话执行、记忆操作、权限检查和[结构化观测](observability.md)。
+外部项目通过 `from lepus_agent import api` 使用 Lepus。入口见 [api.py](../src/lepus_agent/api.py)。Lepus 负责对话执行、记忆操作、权限检查和[结构化观测](observability.md)。
 
 ## 从另一个项目运行
 
-使用 Python 3.14.6 和 uv。假设两个仓库位于同一父目录，在外部项目内执行以下命令即可运行示例。`--with-editable` 仅在这次运行中引用本地源码。复现实验时记录 Lepus 的 Git 提交、配置和数据版本。
+使用 Python 3.14.6 和 uv。将 `example.py` 保存到与 `lepus-agent` 平级的项目中，在该项目根目录运行以下命令。`--with-editable` 仅在这次运行中引用本地源码。复现实验时记录 Lepus 的 Git 提交、配置和数据版本。
 
 ```bash
 uv run --with-editable ../lepus-agent python example.py
 ```
 
-把下面的代码保存为 `example.py`。它只使用临时目录和模拟模型，用同一条计划验证直接检索、真实的提示组装和有效期边界。
+下面的代码使用临时数据库和固定响应，检查一条交付计划能否被检索、写入模型请求并按时失效。
 
 ```python
 import asyncio
@@ -371,7 +371,7 @@ policy = api.MemoryPolicy(
 
 ### 检查三层会话记忆
 
-终端默认使用[三层会话记忆](session-memory.md)。为了让旧实验继续复现，直接调用 `api.run_agent`、`api.MemoryPolicy()` 和 `api.Settings.load()` 仍沿用旧版默认值，未指定会话时创建独立会话。程序需显式选择 `architecture="session"`。默认不启动定时器，调用方决定何时使用模型整理队列。
+终端默认使用[三层会话记忆](session-memory.md)。为兼容已有应用，直接调用 `api.run_agent`、`api.MemoryPolicy()` 和 `api.Settings.load()` 仍沿用旧版默认值，未指定会话时创建独立会话。程序需显式选择 `architecture="session"`。默认不启动定时器，调用方决定何时使用模型整理队列。
 
 导入有标题的资料时，调用方可把已授权的发言 ID 集合传给 `api.consolidate_memory(..., note_turn_ids={turn_id})`。用 `run_agent(..., on_event=...)` 的完成事件获取 `turn_id`。第一行是标题，后续是正文。标记只对本次领取的自动写入发言生效，分批、分段或重试时需再次传入。其他 ID 不会触发历史扫描。原文仍走同一整理请求、租约和来源校验。自动保存时，笔记保留逐字引文，模型不能将其改为个人偏好。普通聊天无需传入此参数。
 
@@ -412,7 +412,7 @@ async def example():
         scope = {"home": work / "profile", "workspace": work}
         for prompt in ("我家在杭州。", "周六打算回去。"):
             await api.run_agent(
-                prompt, provider, session_id="demo", memory_policy=policy, **scope
+                prompt, provider, session_id="travel", memory_policy=policy, **scope
             )
         stats = {}
         count = await api.consolidate_memory(provider, policy=policy, stats=stats, **scope)
@@ -480,7 +480,7 @@ async def inspect(home: Path, workspace: Path):
 - `state.episodes` 按最近发言排列。`Episode.members` 是该段经历的原子，`evidence` 是其获批证据。同轮授权的原话可按当前版本的有效关系归组，与 `include_links` 是否返回边清单无关。只有全组均有同一个发生日时才填写 `occurred_on`，各项日期仍看 `member.occurred_at`。手工事件可单独显示，缺少原始会话时 `session_id` 为空。`api.episodes(store)` 默认返回前 20 组，`episode.describe(show_ids=False)` 可隐藏记忆编号。
 - `Domain.findings` 在该领域的独立证据中查找共同记录。`Pattern.exceptions` 给出同属性的其他取值。`Domain.patterns` 只保留完整证据落在摘录内的结果，`changes` 返回实际发生过版本切换的当前记录。
 - `state.topics` 合并同范围且全部成员版本相同的标签。用 `(topic.label, *topic.aliases)` 查看组内名称。`api.topics(store, label)` 仍支持逐个标签查询。若领域与一个主题完全重合且没有共同记录，`domain.index_topics` 给出主题名，`domain.describe(expand_index=True)` 可展开摘录。
-- `profiles` 包含待核对、已拒绝和冲突项。查看画像时直接核验 L0 的不同选择。`hint` 可为 `L0`、`L1` 或 `L2`，说明证据是否也在同一主题或领域，生效状态只看 `active`。快照反映读取时的状态，变更后应重新读取。详见[分层验收](memory-layers.md)。
+- `profiles` 包含待核对、已拒绝和冲突项。查看画像时直接核验 L0 的不同选择。`hint` 可为 `L0`、`L1` 或 `L2`，说明证据是否也在同一主题或领域，生效状态只看 `active`。快照反映读取时的状态，变更后应重新读取。
 
 ## 选择入口
 
@@ -561,9 +561,9 @@ with api.open_state(None) as db:
 
 ## 为 Benchmark 处理待审变更
 
-对比各版本时请分别使用独立的临时资料库。V1.2 首次打开旧资料库时会将其升级到 v28，V1.1 无法直接打开升级后的资料库。
+对比各版本时请分别使用独立的临时资料库。打开旧资料库会触发迁移。需要切回旧版本时，请恢复升级前的副本。
 
-`Candidate.supplemented` 标识本地补提。`Candidate.adjustment` 默认为空字符串，`completed` 表示补齐同一句的限定或从句，`joined` 表示将依附前句的内容合并审核。请展示完整 `candidate.evidence`，一次审核覆盖整段原话。两端获批后，重新调用 `api.pending_links(db, workspace, policy)` 获取当前可审的 `LinkProposal`，向用户展示 `proposal.details(show_ids=False)`。用户作出决定后调用 `api.decide_link(db, workspace, policy, proposal.id, approve=approved)`，其中 `approved` 必须为布尔值。审核时重新校验项目、可见版本及原话。关系审核独立于候选审核，拒绝关系不会删除原子。参见[协议与验收](memory-semantics.md)。
+`Candidate.supplemented` 标识本地补提。`Candidate.adjustment` 默认为空字符串，`completed` 表示补齐同一句的限定或从句，`joined` 表示将依附前句的内容合并审核。请展示完整 `candidate.evidence`，一次审核覆盖整段原话。两端获批后，重新调用 `api.pending_links(db, workspace, policy)` 获取当前可审的 `LinkProposal`，向用户展示 `proposal.details(show_ids=False)`。用户作出决定后调用 `api.decide_link(db, workspace, policy, proposal.id, approve=approved)`，其中 `approved` 必须为布尔值。审核时重新校验项目、可见版本及原话。关系审核独立于候选审核，拒绝关系不会删除原子。参见[旧版提取记录](development-plan.md#记忆实验)。
 
 `Candidate.claim` 是可选的 `Claim(entity, attribute, value)`。`candidate.action` 是本地建议，`candidate.targets` 是待比对的可见旧版本。`stale=True` 时仅允许拒绝。`requires_choice=True` 表示不能只传 `approve=True`。下例中的 `old` 为先前批准并保留的 `Memory`，场景策略预先指定这次用户陈述属于状态更新。生产界面中这一步由审核人选择。
 
@@ -606,5 +606,3 @@ experiment = api.MemoryPolicy(
 选定编号后，通过 `api.preview_skill_release(registry, "draft/编号")` 查看即将发布的内容。
 只有用户确认该预览后才调用 `api.publish_skill(registry, preview.request, preview.confirmation)`。
 发布后仍需单独核对并启用版本。创建、预览和发布都接受 `policy=`，调用者应传入同一份技能策略。
-
-配套的 B01 至 B04 离线评测（[实验范围与回放记录](engineering.md#q01-版本与评测基线)） 使用临时资料库、模拟审核和模拟模型，不改变终端默认策略。

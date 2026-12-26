@@ -1,25 +1,16 @@
 # 终端使用指南
 
-[项目首页](../README.md) · **终端** · [记忆](memory.md) · [技能](skills.md) · [学习与审核](skill-learning.md) · [开发](development.md)
-
-[命令补全](#命令补全) · [CLI](#cli) · [TUI 快捷键](#tui) · [上下文预算](#上下文预算) · [工具权限与追踪](#工具权限和运行事件)
+[文档](README.md) · [命令补全](#命令补全) · [CLI](#cli) · [TUI 快捷键](#tui) · [任务](#任务状态与检查点) · [工具权限](#工具权限和运行事件)
 
 ## 启动 Lepus
 
-可按[安装指南](install.md)从 GitHub 或本地 wheel 安装，之后在目标工作区运行 `lepus` 或 `lepus-tui`。从源码启动时，在仓库根目录运行 `uv sync --locked` 安装依赖，然后选择一个入口。
-
-| 界面 | 启动脚本 | 通过 uv 启动 |
-| --- | --- | --- |
-| CLI 行式对话 | `./start_cli.sh` | `uv run lepus` |
-| TUI 全屏对话 | `./start_tui.sh` | `uv run lepus-tui` |
+[安装](install.md)后，在项目目录运行 `lepus` 进入命令行，或运行 `lepus-tui` 打开全屏对话。直接运行仓库源码请参阅[开发指南](development.md)。
 
 ### 配置模型
 
-首次交互启动时，向导会询问服务地址、模型 ID 和 API Key。服务需兼容 Chat Completions，工具调用还需模型支持。粘贴完整的 `/chat/completions` 地址时向导会去掉结尾的接口路径。请优先使用可信的 HTTPS 服务。保存不会试发请求。单次提问会在配置完成后继续发送原问题。
+首次交互时，向导会询问兼容 Chat Completions 的服务地址、模型 ID 和 API Key。地址末尾的 `/chat/completions` 会自动移除。保存时只检查格式。若启动时已经输入问题，配置完成后会继续发送。
 
-- CLI 按 Ctrl+C、TUI 按 Esc 可跳过。随时输入 `/setup` 重新打开，或在系统终端运行 `lepus setup`。修改同一服务的模型时，密钥留空即可保留。切换服务地址需要填写对应密钥。
-- 安装版默认使用 `~/.lepus/.env`，源码版使用项目根目录的 `.env`。配置为本地明文，向导隐藏密钥输入，POSIX 下保存的文件权限为 `0600`。个人资料不会随 wheel 分发。
-- 进程环境变量优先，向导不会把受环境变量控制的字段写入文件。自动化运行时可提前设置 `LEPUS_BASE_URL`、`LEPUS_MODEL` 和 `LEPUS_API_KEY`。通过环境变量改用其他服务地址时，需同时指定 `LEPUS_API_KEY`，以免将本地密钥发给其他服务。管道输入不会被当成密钥。其余选项见 [`.env.example`](../.env.example)。
+输入 `/setup` 可以换模型。同一服务可以保留原密钥，更换服务地址时请提供对应的密钥。自动化配置和优先级见[配置与数据目录](install.md#配置与数据目录)。
 
 两个界面均可在未配置模型时浏览本地会话、[预览技能包](skills.md#预览技能包)、[导入文本技能](skills.md#导入文本技能)、[管理技能版本](skills.md#管理技能版本)和[创建技能草稿](skills.md#创建技能草稿)。
 
@@ -35,9 +26,11 @@ CLI 和 TUI 默认续接本工作区上次选中的会话。用 `--new` 新建�
 | `Tab` / `Shift+Tab` | 补全选中项，继续按可按原始前缀向后或向前循环 |
 | 空格 | 确认选择并进入下一段。参数和自由文本可直接输入 |
 | `Enter` | 补齐尚未输完的命令名，完整命令才会执行。参数以实际输入为准 |
-| `Esc` | 收起候选列表。循环选择时恢复补全前的草稿 |
+| `Esc` | 收起候选列表，循环选择时恢复补全前的草稿 |
 
-例如，键入 `/task `，再输入 `res`，可以用 `Tab` 在 `resume` 与 `resolve` 之间切换。选中 `resume` 后按空格，终端会从当前项目最近 40 条任务中提示可恢复的编号。按 `Tab` 填入编号，核对后再按回车。恢复任务可能调用模型。
+在系统终端运行带参数的斜杠命令时，将命令和参数放在同一对引号内，如 `lepus "/memory changes"`。在对话中直接输入 `/memory changes`。
+
+键入 `/task `，再输入 `res`，可以用 `Tab` 在 `resume` 与 `resolve` 之间切换。选中 `resume` 后按空格，终端会从当前项目最近 40 条任务中提示可恢复的编号。按 `Tab` 填入编号，核对后再按回车。恢复任务可能调用模型。
 
 - `/help` 显示本界面的命令。`/help task`、`/help skills` 等列出子命令。标准输出重定向到管道或文件时保留纯文本。
 - `/search 关键词` 搜索并列出链接。`/open ` 后可按 Tab 选择 Windows 应用。两个命令都可以在没有模型密钥时使用，详见[搜索与桌面启动](#搜索与桌面启动)。
@@ -57,21 +50,21 @@ CLI 和 TUI 默认续接本工作区上次选中的会话。用 `--new` 新建�
 
 直接输入问题并回车。输入 `/help` 查看命令，`/new [名称]` 新建会话，`/sessions` 列出会话，`/sessions 名称或 ID` 续聊，`/history` 查看对话，`/tools` 查看工具参数和结果，`/exit` 退出。等待模型时按 `Ctrl+C` 中断当前轮次。工具需要授权时，输入 `y` 并回车允许本次调用，直接回车拒绝。
 
-`uv run lepus` 也能进入 CLI。传入问题时仅执行一次问答，最终回答写到标准输出，会话 ID 写到标准错误。
+在系统终端把问题作为参数传给 `lepus` 可执行单次问答。最终回答写入标准输出，会话 ID 写入标准错误。
 
 ```bash
-uv run lepus --help
-uv run lepus "用一句话介绍一下月球。"
-./start_cli.sh --session design "请调用 echo 回显 Lepus，然后告诉我工具返回了什么。"
+lepus --help
+lepus "今天是几号？"
+lepus --session design "请阅读 README.md，列出项目依赖。"
 ```
 
 ### TUI
 
-运行 `./start_tui.sh` 打开全屏对话。底部直接展示常用快捷键，也可以用鼠标点击。窄窗口下分两排显示，`^` 代表 `Ctrl`。按 `Ctrl+S` 查看按最近使用时间排序的会话，`●` 标出当前会话。标题和列表都隐藏会话 ID。
+底部直接展示常用快捷键，也可以用鼠标点击。窄窗口下分两排显示，`^` 代表 `Ctrl`。按 `Ctrl+S` 查看按最近使用时间排序的会话，`●` 标出当前会话。标题和列表都隐藏会话 ID。
 
-欢迎页的星点在空闲时轻微闪烁，输入消息或打开弹窗时暂停。光标在空白处和行尾旋转闪烁，移动到文字上时改用闪烁高亮，保持原字可读。输入框随内容增高，超过五行后滚动，矮窗口最多显示三行。需要静态界面时运行 `TEXTUAL_ANIMATIONS=none ./start_tui.sh`。
+输入框随内容增高，超过五行后滚动，矮窗口最多显示三行。关闭动画请运行 `TEXTUAL_ANIMATIONS=none lepus-tui`。
 
-默认主题为**雾蓝**。按 `F2` 或点击右上角的主题名，在**雾蓝、薄荷、暖砂、石墨**之间选择。用 `↑` / `↓` 预览，`Enter` 保存，`Esc` 取消。切换时保留当前会话和输入草稿。选择保存在当前资料目录的 `tui-theme` 文件中，默认路径为 `.lepus/tui-theme`。预览和保存均在本地完成。
+默认主题为**雾蓝**。按 `F2` 或点击右上角的主题名，在**雾蓝、薄荷、暖砂、石墨**之间选择。用 `↑` / `↓` 预览，`Enter` 保存，`Esc` 取消。切换时保留当前会话和输入草稿。选择保存在当前资料目录的 `tui-theme` 文件中，安装版默认路径为 `~/.lepus/tui-theme`。预览和保存均在本地完成。
 
 | 快捷键 | 操作 |
 | --- | --- |
@@ -83,18 +76,18 @@ uv run lepus "用一句话介绍一下月球。"
 | `Ctrl+T` | 查看工具参数、执行状态和结果 |
 | `Ctrl+K` | 打开技能库，`/` 搜索，`V` 预览，`H` 查看历史，`E` 启用，`D` 停用 |
 | `Ctrl+P` | [集中审核技能提案](skill-learning.md#集中审核技能提案)，左右切换，`A` 采纳，`R` 拒绝。`Tab` 查看已采纳项，`G` [生成候选](skill-learning.md#生成局部候选) |
-| `Ctrl+R` | 打开记忆面板。按 `1` [审核候选及处理冲突](memory.md#审核变更和冲突)，`2` 查看会话情境，`3` 查看会话摘要，`4` 查看跨会话线索，`5` 查看或调整画像，`6` 查看待复核记忆，`7` 查看三层概览 |
+| `Ctrl+R` | 打开记忆面板。按 `1` [审核候选及处理冲突](session-memory.md#如何纠错和遗忘)，`2` 查看会话情境，`3` 查看会话摘要，`4` 查看跨会话线索，`5` 查看或调整画像，`6` 查看待复核记忆，`7` 查看三层概览 |
 | `Y` / `N` | 在工具审批窗口允许一次 / 拒绝 |
 | `Esc` | 关闭弹窗、拒绝待审批的工具，或在等待模型时中断本轮 |
 | `Ctrl+Q` | 退出 |
 
 主回答提交后会立即显示。回答前中断会停止本轮，已执行的工具操作会保留，未完成的问答不会进入续聊历史。回答已显示后，在附加学习期间按 CLI 的 `Ctrl+C` 或 TUI 的 `Esc` 仅中止学习，已保存的问答可继续使用。
 
-主循环每次模型请求计一步，单个问题默认最多 3 步，每次请求超时为 30 秒。如果模型在最后一步仍要求调用工具，Lepus 会立即结束，将错误写到标准错误并返回退出码 1。可选的纠正定位和记忆提取另计。终端默认自动保存合格的新记忆。交互终端在启动及每两小时检查队列，自动模式只整理空闲至少 5 分钟的会话。`/consolidate` 可立即处理一批。整理时会把发言和精简回答发送给配置的模型，可能额外计费。要禁用自动整理可指定 `--memory-write explicit`。用 `/collection skip` 跳过下一轮整理，`/collection off` 关闭本会话整理并撤销未处理队列。查看[发送内容与自动整理流程](session-memory.md)。
+主循环每次模型请求计一步。默认每个问题最多 3 步，每次请求超时为 30 秒。如果模型在最后一步仍要求调用工具，Lepus 会立即结束，将错误写到标准错误并返回退出码 1。可选的纠正定位和记忆提取另计。后台整理会向配置的模型发送获准的对话，可能额外计费。详见[整理时间与发送范围](session-memory.md#何时调用模型)。
 
 ## 任务状态与检查点
 
-命令执行后断线，先用 `/tasks` 找到刚才的任务，再用 `/tasks 3` 查看编号 3 的检查点。CLI 和 TUI 共用当前工作区的记录。也可以直接运行 `./start_cli.sh "/tasks"`。查询无需模型凭据，不发送请求，也不会触发任何工具。
+命令执行后断线，先用 `/tasks` 找到刚才的任务，再用 `/tasks 3` 查看编号 3 的检查点。CLI 和 TUI 共用当前工作区的记录。也可以直接运行 `lepus "/tasks"`。查询无需模型凭据，不发送请求，也不会触发任何工具。
 
 | 看到的状态 | 接下来怎么做 |
 | --- | --- |
@@ -119,7 +112,7 @@ uv run lepus "用一句话介绍一下月球。"
 /task resume 3
 ```
 
-把 `3` 换成 `/tasks` 列出的任务编号。运行期间可以在同一项目的另一个终端执行 `./start_cli.sh "/task pause 3"`。暂停请求会等待当前模型请求或工具结束，若正在审批，返回后会在执行前检查暂停请求。需要立即打断时，CLI 按 `Ctrl+C`，TUI 按 `Esc`。强制中断可能留下结果未知的操作。
+把 `3` 换成 `/tasks` 列出的任务编号。运行期间可以在同一项目的另一个终端执行 `lepus "/task pause 3"`。暂停请求会等待当前模型请求或工具结束，若正在审批，返回后会在执行前检查暂停请求。需要立即打断时，CLI 按 `Ctrl+C`，TUI 按 `Esc`。强制中断可能留下结果未知的操作。
 
 | 当前情况 | 处理方式 |
 | --- | --- |
@@ -141,7 +134,7 @@ uv run lepus "用一句话介绍一下月球。"
 
 检测发生在拿到结果后，已经发生的操作不会自动撤销。最后的纯文本请求占用原有步骤和 Token 额度，模型继续要求工具时本次尝试停止。默认 3 步足以识别连续重复，交替循环至少需要 5 步。恢复任务会用暂存的调用及结果重新判断。
 
-有意轮询时可用 `./start_cli.sh --no-loop-detection` 或 `./start_tui.sh --no-loop-detection`。该参数只关闭本次启动的循环检测，审批、结果核对和预算仍生效。
+有意轮询时可用 `lepus --no-loop-detection` 或 `lepus-tui --no-loop-detection`。该参数只关闭本次启动的循环检测，审批、结果核对和预算仍生效。
 
 **回答已保存** 表示问答已进入会话。用 `/tasks 编号` 查看各项工具是否执行、被拒、失败或仍需核对。沙箱生成的变更需要在 `/sandbox diff` 预览，确认后用 `/sandbox apply` 写回，或用 `/sandbox discard` 放弃。审核或撤回后，重新查看任务可见最新状态。开启运行诊断后，`/runs 编号` 保留这次尝试当时的判断。
 
@@ -152,9 +145,9 @@ Lepus 根据执行事件和本地沙箱记录核对结果。对“已保存”�
 在需要检查的项目目录里创建计划。下面的例子按固定间隔汇总本地改动，第一次触发时间为创建后一小时。
 
 ```sh
-./start_cli.sh "/schedule every 1h 汇总当前工作区未提交的改动"
-./start_cli.sh "/schedule list"
-./start_cli.sh "/schedule watch"
+lepus "/schedule every 1h 汇总当前工作区未提交的改动"
+lepus "/schedule list"
+lepus "/schedule watch"
 ```
 
 **只有显式运行调度器才会执行计划并可能消耗模型额度。** `watch` 在前台每轮结束后等待 5 秒再检查。CLI 按 `Ctrl+C`，TUI 按 `Esc` 停止。想继续聊天时，可以用独立终端运行 `watch`。普通启动、浏览列表和创建计划都不会开启后台服务。
@@ -190,14 +183,14 @@ Lepus 根据执行事件和本地沙箱记录核对结果。对“已保存”�
 | `/runs 3` | 查看编号 3 的阶段树、模型请求、工具结果及审批耗时 |
 | `/usage` | 按主回答、记忆提取和技能观察汇总当前项目记录中的实报用量 |
 | `/usage 3` | 只统计编号 3 的请求 |
-| `/budget` | 查看单轮上限及当前会话、项目已结算和预留的 Token。独立运行可用 `uv run lepus --session demo '/budget'` |
+| `/budget` | 查看单轮上限及当前会话、项目已结算和预留的 Token。独立运行可用 `lepus --session design '/budget'` |
 | `/context [编号]` | 查看主模型每一步的输入、输出预留、剩余空间、历史与记忆占用。交互模式默认当前会话的最近记录，单次命令未指定会话时查看当前项目最近记录 |
 
-也可直接运行 `uv run lepus '/runs'`。查询不需要密钥，不调用模型或工具。每个工作区最多保留最近 1000 次运行。当前只统计问答及其后续学习，单独的管理命令和评测不计入。程序异常退出、锁冲突或服务未报告用量都会影响完整性。详见[记录边界](observability.md#本地运行记录)。
+也可直接运行 `lepus '/runs'`。查询不需要密钥，不调用模型或工具。每个工作区最多保留最近 1000 次运行。当前只统计问答及其后续学习，单独的管理命令和评测不计入。程序异常退出、锁冲突或服务未报告用量都会影响完整性。详见[记录边界](observability.md#本地运行记录)。
 
 ### 可选费用估算
 
-开启运行记录后，可配置 `LEPUS_PRICES_CNY`，按模型名精确匹配每百万 Token 的人民币单价。以下示例使用虚构价格。
+开启运行记录后，可配置 `LEPUS_PRICES_CNY`，按模型名精确匹配每百万 Token 的人民币单价。请将下面的 `example-model` 和三项价格换成实际模型 ID 与服务商报价。
 
 ```dotenv
 LEPUS_PRICES_CNY='{"example-model":{"input":2,"cached":0.5,"output":6}}'
@@ -228,11 +221,11 @@ Lepus 按 UTF-8 字节数及消息封装开销保守估算输入，实际 token 
 CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工具。选择工具时只检查本地仓库标记、程序和用户会话路径，不读取项目正文、不启动沙箱、不执行 Git、不发起网络请求。首次提问时仍会按原有规则加载项目说明。
 
 ```bash
-./start_cli.sh "查找启动说明和测试入口，用文件名和行号回答。"
-./start_tui.sh
-./start_cli.sh "阅读 https://docs.python.org/3/ 的首页，列出入门资料。"
-./start_tui.sh --tool-permission git_diff=ask
-./start_tui.sh --tools none
+lepus "查找启动说明和测试入口，用文件名和行号回答。"
+lepus-tui
+lepus "阅读 https://docs.python.org/3/ 的首页，列出入门资料。"
+lepus-tui --tool-permission git_diff=ask
+lepus-tui --tools none
 ```
 
 | 组 | 启用的工具 | 默认授权与用途 |
@@ -253,13 +246,13 @@ CLI 和 TUI 默认使用 `auto`。直接提问，模型就能选择合适的工�
 
 最多遍历 4,096 项、向下 8 层，最多返回 100 条。正文检索最多检查 256 个文件，每个文件限 2 MiB，累计限 8 MiB，只读 UTF-8。遇到截断提示时可以指定更窄的目录或文件名模式。`current_time` 默认使用本地时区，也接受 `UTC` 和 `Asia/Shanghai` 等 IANA 时区名。
 
-**Git。** 需要本机安装 Git，当前目录下有普通的 `.git` 目录。不会向上找仓库。链接工作树暂不支持。执行前再次核对仓库，拒绝附加配置文件和外部过滤器。每次查询限制 5 秒，原始输出超过 512 KiB 时停止。差异只接受具体的相对文件名，不能传目录、通配范围或 Git 选项。只读 Git 工具在宿主执行，沙箱仅隔离 `sandbox_run`。需要收窄范围时用 `--tools workspace` 排除 Git、网页和沙箱工具。
+**Git** 工具需要本机安装 Git，且启动目录下有普通的 `.git` 目录。它不会向上查找仓库，也不支持链接工作树。执行前再次核对仓库，拒绝附加配置文件和外部过滤器。每次查询限制 5 秒，原始输出超过 512 KiB 时停止。差异只接受具体的相对文件名，不能传目录、通配范围或 Git 选项。只读 Git 工具在宿主执行，沙箱仅隔离 `sandbox_run`。需要收窄范围时用 `--tools workspace` 排除 Git、网页和沙箱工具。
 
 ### 搜索与桌面启动
 
 CLI 和 TUI 里都可以直接说「帮我查一下 Python 的异步编程教程，附上链接」或「打开计算器」。模型调用工具时，参数和结果会随成功轮次进入会话。模型漏掉全部搜索链接时，Lepus 会从本轮结果中补上最多三条，标为「搜索链接」。看到搜索摘要不代表已经读过原文。
 
-想直接操作时用下面的命令。它们本身不请求模型，也不写入会话历史。单次命令也可在命令行运行，例如 `./start_cli.sh "/search Python asyncio 中文文档"`。
+想直接操作时用下面的命令。它们本身不请求模型，也不写入会话历史。单次命令也可在命令行运行，例如 `lepus "/search Python asyncio 中文文档"`。
 
 ```text
 /search Python asyncio 中文文档
@@ -269,20 +262,26 @@ CLI 和 TUI 里都可以直接说「帮我查一下 Python 的异步编程教程
 /open
 ```
 
-**搜索。** 默认使用 [DuckDuckGo Lite](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，无需搜索密钥。先核对搜索词，确认后才发送，默认显示最多五条结果。遇到验证或限流时会提示，搜索词不会自动转交其他服务。只提交可公开的内容。
+**搜索**
+
+默认使用 [DuckDuckGo Lite](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，无需搜索密钥。先核对搜索词，确认后才发送，默认显示最多五条结果。遇到验证或限流时会提示，搜索词不会自动转交其他服务。只提交可公开的内容。
 
 - 设置 `LEPUS_SEARCH_URL=off` 关闭关键词搜索，保留按网址读取。也可设置为受信任的公网 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，如 `https://search.example.org/search`。请替换示例域名并启用 JSON 输出，查询参数为 `q` 和 `format=json`。
 - 搜索与 `web_fetch` 只使用 HTTPS 443，不带模型密钥或浏览器 Cookie，不跟随重定向。仅内置搜索可使用进程环境中的 `https_proxy` 或 `HTTPS_PROXY`。直连时检查所有解析地址并固定公网 IP。只接收未压缩的 UTF-8 数据，下载上限 512 KiB，总超时 10 秒。网页支持 HTML、纯文本和 Markdown，正文最多 8,000 字符。
 
-**链接。** CLI 和 TUI 都会显示 Markdown 链接的目标地址，方便复制。在 Windows 或启用互操作的 WSL 中点击 TUI 链接，确认后交给 Windows 默认浏览器打开。在支持 OSC 8 的终端里，CLI 通常可用 Ctrl 加单击跳转。终端自行处理的点击不经过 Lepus 审批。也可使用 `/open https://…`。只接受无凭据的 HTTPS 443 地址，拒绝显式的内网 IP。实际解析、重定向和登录状态由浏览器处理。需要隔离阅读时可用[文本浏览器](#隔离文本浏览器)。
+**链接**
 
-**应用。** 输入 `/open` 查看名单，支持中文名和英文标识。默认浏览器（`browser`，打开 DuckDuckGo 首页）、文件资源管理器（`explorer`）、记事本（`notepad`）、计算器（`calculator`）、设置（`settings`）和 VS Code（`vscode`，新窗口）。WSL 需启用 [Windows 互操作](https://learn.microsoft.com/windows/wsl/filesystems#run-windows-tools-from-linux)，Windows 目录应可从 `/mnt/c/Windows` 访问。VS Code 支持系统标准安装目录或 Windows 用户安装目录，后者在 WSL 中需要标准的 `bin` 目录已加入 PATH。
+CLI 和 TUI 都会显示 Markdown 链接的目标地址，方便复制。在 Windows 或启用互操作的 WSL 中点击 TUI 链接，确认后交给 Windows 默认浏览器打开。在支持 OSC 8 的终端里，CLI 通常可用 Ctrl 加单击跳转。终端自行处理的点击不经过 Lepus 审批。也可使用 `/open https://…`。只接受无凭据的 HTTPS 443 地址，拒绝显式的内网 IP。实际解析、重定向和登录状态由浏览器处理。需要隔离阅读时可用[文本浏览器](#隔离文本浏览器)。
+
+**应用**
+
+输入 `/open` 查看名单，支持中文名和英文标识。默认浏览器（`browser`，打开 DuckDuckGo 首页）、文件资源管理器（`explorer`）、记事本（`notepad`）、计算器（`calculator`）、设置（`settings`）和 VS Code（`vscode`，新窗口）。WSL 需启用 [Windows 互操作](https://learn.microsoft.com/windows/wsl/filesystems#run-windows-tools-from-linux)，Windows 目录应可从 `/mnt/c/Windows` 访问。VS Code 支持系统标准安装目录或 Windows 用户安装目录，后者在 WSL 中需要标准的 `bin` 目录已加入 PATH。
 
 Lepus 仅提交启动请求，无法确认窗口是否出现，不读取屏幕或操控键鼠。不能指定可执行路径、额外参数或脚本。桌面启动和内置搜索即使设为 `allow` 也要逐次确认，无交互确认时拒绝。用 `--tools workspace,git,web` 可只保留这三组附加工具，也可单独传 `--tool-permission open_url=deny` 禁止 Lepus 打开网址。
 
 ## 工具学习
 
-如果经常让 Lepus 用同一组步骤检查文件，可以从已经完成的任务中提取一个项目专用工具。CLI 和 TUI 均可用 `/workflow` 管理。先用 `/tasks` 找到自己愿意提供的示例。以下编号仅作示范。
+如果经常用相同的步骤检查文件，可以把这些操作保存为项目专用工具。先用 `/tasks` 找到两个已完成的任务。将下面的 `12` 和 `17` 换成任务编号，再用 `/workflow list` 查到的候选编号替换 `1`。
 
 ```text
 /tasks
@@ -325,7 +324,7 @@ Lepus 仅提交启动请求，无法确认窗口是否出现，不读取屏幕�
 
 ## 本地隔离插件
 
-在仓库根目录运行 `./start_cli.sh` 或 `./start_tui.sh`，逐行输入以下命令。把 1 换成安装后显示的编号。也可以直接运行 `./start_cli.sh "/plugin list"`，管理命令无需模型密钥。
+在 Lepus 源码仓库中运行 `lepus` 或 `lepus-tui`，逐行输入以下命令。把 1 换成安装后显示的编号。也可以直接运行 `lepus "/plugin list"`，管理命令无需模型密钥。
 
 ```text
 /plugin add docs/examples/double.py
@@ -350,7 +349,7 @@ CLI 与 TUI 均可直接提问“打开这个 HTTPS 文档，沿页面列出的�
 
 ## 断网沙箱
 
-先在 CLI 或 TUI 输入 `/sandbox`。也可以直接运行 `./start_cli.sh "/sandbox"` 检查隔离与资源限制，无需模型凭据。环境就绪后，可以提问“只复制 main.py 和 test_main.py，在沙箱中用 python3 -m unittest test_main 运行测试，说明失败原因”。想关闭这项能力时，启动时传 `--tool-permission sandbox_run=deny`。
+先在 CLI 或 TUI 输入 `/sandbox`。也可以直接运行 `lepus "/sandbox"` 检查隔离与资源限制，无需模型凭据。环境就绪后，可以提问“只复制 main.py 和 test_main.py，在沙箱中用 python3 -m unittest test_main 运行测试，说明失败原因”。想关闭这项能力时，启动时传 `--tool-permission sandbox_run=deny`。
 
 1. 终端先显示参数与输入范围。只有本次确认后，工具才会读取输入和执行命令。即使设置 `sandbox_run=allow` 也要逐次确认。CLI 需要标准输入和标准错误都连接交互终端。
 2. 命令在一次性副本中运行。`argv` 为参数列表，默认不经 shell。可用系统 `python3` 和标准库，宿主的 `.venv`、用户目录、环境变量与网络连接都不带入。`files` 省略时复制筛选后的工作区文本，传相对文件名列表可缩小范围，传 `[]` 使用空目录。
@@ -378,8 +377,8 @@ CLI 与 TUI 均可直接提问“打开这个 HTTPS 文档，沿页面列出的�
 ## 工具权限和运行事件
 
 ```bash
-uv run lepus --trace --session repo "请阅读 README.md，告诉我如何运行测试，并引用行号。"
-uv run lepus --tool-permission memory=deny "我有哪些工作习惯？"
+lepus --trace --session repo "请阅读 README.md，告诉我如何运行测试，并引用行号。"
+lepus --tool-permission memory=deny "我有哪些工作习惯？"
 ```
 
 `echo` 和 `read_file` 默认允许。`read_file` 接受相对路径和从 1 开始的起止行号，默认 80 行，最多 200 行。文件须为工作目录内不超过 2 MiB 的 UTF-8 文本，每次摘录最多 12000 字符加截断提示。工具会拒绝目录外的符号链接、Git 内部数据、`.env` 凭据文件和 Lepus 的私有会话数据。

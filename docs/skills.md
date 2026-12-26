@@ -1,64 +1,59 @@
-# 技能使用指南
+# 使用技能
 
-[项目首页](../README.md) · [终端](usage.md) · [记忆](memory.md) · **技能** · [学习与审核](skill-learning.md) · [开发](development.md)
+[文档](README.md) · [创建草稿](#创建技能草稿) · [从文件导入](#预览技能包) · [启用和回滚](#管理技能版本) · [学习与审核](skill-learning.md)
 
-- 使用已有技能时，可先[预览](#预览技能包)和[导入](#导入文本技能)，再[启用](#管理技能版本)并[点名调用](#在对话中点名使用技能)。也可以开启[自动匹配](#自动匹配技能)。
-- 创建自己的技能时，从[草稿](#创建技能草稿)开始，按需[修改规则](#编辑技能规则)、[发布或回滚](#发布技能与回滚)，并查看[使用反馈](#技能使用记录与反馈)。
-- 开发接入见[文档解析](#skills-文档解析)和[本地注册](#skills-本地注册)。后续维护见[技能学习与审核](skill-learning.md)。
+技能是一份可以反复使用的操作说明。把它放在项目技能库中，或存入全局库供多个项目使用。技能可以指定需要的工具，调用时仍受当前任务的权限约束。
 
-## Skills 文档解析
+## 创建第一个技能
 
-V2.0 的 S01 已提供本地文本解析接口。以下示例在项目根目录运行，读取[示例技能](../tests/fixtures/skills/project-guide/SKILL.md)，无需配置模型。
+在交互式 CLI 或 TUI 输入 `/learn` 和要保存的步骤。记下返回的草稿编号，用它替换第二行中的 `1`。
 
-```python
-from pathlib import Path
-from lepus_agent.skills import load_skill
-
-doc = load_skill(Path("tests/fixtures/skills/project-guide/SKILL.md"))
-print(doc.name, doc.description)
-for rule in doc.rules:
-    print(rule.kind, rule.start_line, rule.end_line, rule.text.strip())
+```text
+/learn --name repo-notes 阅读项目 README，按顺序列出安装、启动和测试命令，每条附文件名和行号。
+/learn show 1
 ```
 
-`load_skill()` 校验文件名和所属目录名。`parse_skill(text)` 可直接解析内存中的文本。格式错误抛出 `SkillFormatError`。
+输入 `/learn publish draft/1` 核对正文并确认发布。发布到本地技能库后，用实际的技能名和版本号启用它。
 
-## Skills 本地注册
-
-S02 提供 `SkillRegistry`。在项目根目录用 `uv run python` 运行以下示例，可在项目资料目录下的临时库中试用。示例退出后自动清理，不影响已有会话或技能。
-
-```python
-from pathlib import Path
-from shutil import copytree
-from tempfile import TemporaryDirectory
-
-from lepus_agent.application.runtime import open_registry
-from lepus_agent.config import profile_home
-
-root = profile_home()
-root.mkdir(parents=True, exist_ok=True, mode=0o700)
-with TemporaryDirectory(dir=root) as tmp, open_registry(Path(tmp)) as registry:
-    copytree("tests/fixtures/skills/project-guide", registry.project_dir / "project-guide")
-    for issue in registry.scan():
-        print(issue.ref, issue.reason)
-    item = registry.get("project/project-guide")
-    print(item.ref, item.version, item.enabled)  # project/project-guide 1 False
-    print(registry.snapshot(item.ref).document.source)
-    registry.set_enabled(item.ref, True, version=item.version)
-    print(registry.resolve(item.ref).document.name)  # project-guide
+```text
+/skills enable project/repo-notes 1
+$repo-notes 请阅读 README.md
 ```
 
-实际使用时用 `open_registry(profile_home())` 打开当前项目的技能库。把可信文本放在 `registry.project_dir / "<name>" / "SKILL.md"`，跨项目共用的文件放在 `registry.global_dir` 下的同名结构中。手动修改后调用 `scan()`。新发现的技能与新版本默认停用，确认版本后才进入索引。用 `snapshot(ref, version=1)` 可查看旧版。
+最后一行会把问题和技能正文送给模型。以后在输入框键入 `$`，即可补全已启用的技能。使用 `/skills list` 查看项目和全局库中的全部技能。
 
-项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。用[独立命令或终端面板](#管理技能版本)即可完成启停和版本管理。
+## 从文件准备技能
+
+在工作区内创建 `project-guide/SKILL.md`，目录名与 `name` 一致。下面的内容可直接保存到文件。
+
+```markdown
+---
+name: project-guide
+description: 阅读项目文档，说明项目用途并提取有据可查的启动步骤。
+---
+
+## 适用条件
+用户希望了解一个已有项目的用途或如何运行它。
+
+## 步骤
+1. 使用 read_file 阅读用户指定的说明文档。
+2. 根据文档说明项目用途，按原文列出启动步骤。
+
+## 约束
+- 找不到命令时说明缺失，禁止自行补造。
+
+## 验收
+- 每条启动命令附带文件名和行号。
+```
 
 ## 预览技能包
 
-在 CLI 或 TUI 输入 `/skills preview tests/fixtures/skills/project-guide` 即可试用。预览和安装接受相同的来源及参数。预览只在本地显示，不调用模型，不注册技能，也不写入对话或安装记录。预览 GitHub 来源仍需联网下载。
+在 CLI 或 TUI 输入 `/skills preview project-guide` 查看待导入的技能。预览和安装接受相同的来源及参数。预览只在本地显示，不调用模型，不注册技能，也不写入对话或安装记录。预览 GitHub 来源仍需联网下载。
 
 ```bash
-./start_cli.sh '/skills preview tests/fixtures/skills/project-guide'
-./start_cli.sh '/skills preview "downloads/demo skills.zip" --subdir skills/demo'
-./start_cli.sh '/skills preview https://github.com/OWNER/REPO --ref v1.0 --subdir skills/demo'
+lepus '/skills preview project-guide'
+lepus '/skills preview "downloads/team skills.zip" --subdir skills/project-guide'
+lepus '/skills preview https://github.com/OWNER/REPO --ref v1.0 --subdir skills/project-guide'
 ```
 
 预览会列出目标范围、来源、实际提交 SHA（GitHub）、所选子目录、文档 SHA-256、文件统计、工具声明、脚本清单、简介和正文摘录。TUI 可用方向键滚动，按 `Esc` 返回。仅预览时按 `Y` 不会安装。
@@ -70,38 +65,38 @@ with TemporaryDirectory(dir=root) as tmp, open_registry(Path(tmp)) as registry:
 
 ## 导入文本技能
 
-在 CLI 或 TUI 输入框使用 `/skills install`。也可在 shell 直接运行下面的命令。第一条会将项目自带的测试示例安装到当前项目的技能库，第二条演示以单文件重复导入。其余示例请替换为实际路径、仓库与版本。
+交互界面中输入 `/skills install` 并指定来源。也可以从系统终端导入。以下四种来源任选其一。
 
 ```bash
-./start_cli.sh '/skills install tests/fixtures/skills/project-guide'
-./start_cli.sh '/skills install tests/fixtures/skills/project-guide/SKILL.md'
-./start_cli.sh '/skills install "downloads/demo skills.zip" --subdir skills/demo'
-./start_cli.sh '/skills install https://github.com/OWNER/REPO --ref v1.0 --subdir skills/demo'
+lepus '/skills install project-guide'
+lepus '/skills install project-guide/SKILL.md'
+lepus '/skills install "downloads/team skills.zip" --subdir skills/project-guide'
+lepus '/skills install https://github.com/OWNER/REPO --ref v1.0 --subdir skills/project-guide'
 ```
 
 **新安装的技能默认停用。** 交互式 CLI 和 TUI 会先展示本次检查结果。按 `Y` 安装所见版本，按 `N` 取消，CLI 直接回车或 TUI 按 `Esc` 也会取消。非交互环境下，直接通过命令行参数指定的单次安装仍可导入停用的文本，管道输入不能修改技能库。
 
-安装后不会自动进入 `/skills` 列表、检索索引或模型提示。用 `uv run lepus-skill show project/project-guide` 查看完整快照。确认原文和所需工具后，用 `uv run lepus-skill enable project/project-guide 1` 启用，范围、名称和版本以安装回执为准。
+安装后不会自动进入 `/skills` 列表、检索索引或模型提示。用 `lepus-skill show project/project-guide` 查看完整快照。确认原文和所需工具后，用 `lepus-skill enable project/project-guide 1` 启用，范围、名称和版本以安装回执为准。
 
 - 本地来源使用当前工作区内的相对路径。支持目录、名为 `SKILL.md` 的单份文件和 ZIP。路径有空格时用双引号。ZIP 中有多份技能时，用 `--subdir` 指向所需文件的父目录。
 - GitHub 仅支持公开仓库。可传入分支、标签或完整提交 SHA，省略 `--ref` 时取 `HEAD`。Lepus 记录实际下载的提交 SHA，`--subdir` 从仓库根目录算起。需要复现时请使用回执中的 SHA。
 - 安装只保留 `SKILL.md` 原文，附带的脚本和其他资源不会安装或执行。单独的预览命令与后续安装会分别取件，需要固定远程版本时请用预览中的完整 SHA。
 - 默认范围为 `project`。显式加 `--scope global` 才会安装到全局库。相同范围内重复导入同名同内容的外部技能会保留启用状态和版本。内容不同、文件漂移或与用户手写技能同名时拒绝覆盖。
 
-也可以在交互终端告诉 Agent “请安装 `tests/fixtures/skills/project-guide` 里的技能”。识别为安装请求后，模型本轮仅可调用 `skill_install`。先确认是否允许读取或下载，再看本地预览决定是否写入技能库。模型只收到操作结果，预览内容不会随工具回执发送。即使配置 `skill_install=allow` 也需确认。拒绝、缺少审批入口、`--skills off` 或 `skill_install=deny` 都会阻止模型安装。
+也可以在交互终端告诉 Agent “请安装 `project-guide` 里的技能”。识别为安装请求后，模型本轮仅可调用 `skill_install`。先确认是否允许读取或下载，再看本地预览决定是否写入技能库。模型只收到操作结果，预览内容不会随工具回执发送。即使配置 `skill_install=allow` 也需确认。拒绝、缺少审批入口、`--skills off` 或 `skill_install=deny` 都会阻止模型安装。
 
 ## 管理技能版本
 
-在项目根目录运行 `uv run lepus-skill --help`。管理本地文件无需模型凭据，不调用模型，也不写入对话历史。以下示例使用自带的测试技能，假设首次安装得到 v1。
+在项目根目录运行 `lepus-skill --help`。管理本地文件无需模型凭据，不调用模型，也不写入对话历史。以下命令使用前面的 `project-guide`，首次安装的版本为 v1。
 
 ```bash
-uv run lepus-skill preview tests/fixtures/skills/project-guide
-uv run lepus-skill install tests/fixtures/skills/project-guide
-uv run lepus-skill list
-uv run lepus-skill list guide
-uv run lepus-skill show project/project-guide
-uv run lepus-skill enable project/project-guide 1
-uv run lepus-skill disable project/project-guide 1
+lepus-skill preview project-guide
+lepus-skill install project-guide
+lepus-skill list
+lepus-skill list guide
+lepus-skill show project/project-guide
+lepus-skill enable project/project-guide 1
+lepus-skill disable project/project-guide 1
 ```
 
 - `list` 包含未启用项。可按范围、名称、别名、简介、分类或来源类型搜索。多个关键词用引号括起。
@@ -112,14 +107,14 @@ uv run lepus-skill disable project/project-guide 1
 如果手动修改了托管副本 `project-guide/SKILL.md`，扫描后得到 v2，可以先比较再决定是否恢复。
 
 ```bash
-uv run lepus-skill scan
-uv run lepus-skill history project/project-guide
-uv run lepus-skill show project/project-guide --version 1
-uv run lepus-skill diff project/project-guide 1 2
-uv run lepus-skill rollback project/project-guide 1 --version 2
+lepus-skill scan
+lepus-skill history project/project-guide
+lepus-skill show project/project-guide --version 1
+lepus-skill diff project/project-guide 1 2
+lepus-skill rollback project/project-guide 1 --version 2
 ```
 
-`diff` 省略第二个版本时与当前版比较。最后一条命令将 v1 恢复为**停用的 v3**，保留 v1、v2、原始来源和本地别名。重新核对后可用 `uv run lepus-skill enable project/project-guide 3` 启用。当前版本不符、文件存在未登记改动或快照校验失败时，回滚会拒绝覆盖。
+`diff` 省略第二个版本时与当前版比较。最后一条命令将 v1 恢复为**停用的 v3**，保留 v1、v2、原始来源和本地别名。重新核对后可用 `lepus-skill enable project/project-guide 3` 启用。当前版本不符、文件存在未登记改动或快照校验失败时，回滚会拒绝覆盖。
 
 ## 更新外部技能与中断恢复
 
@@ -128,8 +123,8 @@ uv run lepus-skill rollback project/project-guide 1 --version 2
 假设 `project/project-guide` 当前是 v1，且上游已经修改了原文。可先查看再决定是否发布。
 
 ```bash
-uv run lepus-skill update project/project-guide --version 1
-uv run lepus-skill pending project/project-guide
+lepus-skill update project/project-guide --version 1
+lepus-skill pending project/project-guide
 ```
 
 第一条命令使用最近一次发布的上游来源。GitHub 来源可以追加 `--ref 分支或标签或提交`，实际下载仍锁定到完整提交 SHA。来自本地路径的全局技能需回到原导入项目更新。内容未变化时不生成待发布记录。
@@ -137,8 +132,8 @@ uv run lepus-skill pending project/project-guide
 如果显示更新编号 `#2`，从以下两条命令中选择一条。编号和当前版本以实际输出为准。发布只使用已检查的快照，源文件后续变化不会影响本次结果。
 
 ```bash
-uv run lepus-skill apply project/project-guide 2 --version 1
-uv run lepus-skill discard project/project-guide 2
+lepus-skill apply project/project-guide 2 --version 1
+lepus-skill discard project/project-guide 2
 ```
 
 - 发布会创建默认停用的新版本。通过 `show` 查看原文、来源和本地覆盖，确认后再 `enable`。取消只丢弃对应的待发布内容。一个技能同时只保留一份待处理更新。
@@ -149,7 +144,7 @@ uv run lepus-skill discard project/project-guide 2
 
 ## 查看和停用技能
 
-在 CLI 或 TUI 输入 `/skills`，或运行 `./start_cli.sh '/skills'` 查看已启用的技能。文件已变化或所需工具不可用时会标出原因。用 `/skills list [关键词]` 查看全部登记项。用 `/skills show project/project-guide` 查看快照，也可简写为 `/skills project/project-guide`。用 `/skills history project/project-guide` 查看历史，`/skills diff project/project-guide 1` 对比 v1 与当前版。
+在 CLI 或 TUI 输入 `/skills`，或运行 `lepus '/skills'` 查看已启用的技能。文件已变化或所需工具不可用时会标出原因。用 `/skills list [关键词]` 查看全部登记项。用 `/skills show project/project-guide` 查看快照，也可简写为 `/skills project/project-guide`。用 `/skills history project/project-guide` 查看历史，`/skills diff project/project-guide 1` 对比 v1 与当前版。
 
 CLI 可在 `/skills` 后使用上述独立命令的子命令，例如 `/skills enable project/project-guide 1`。管道输入只能执行只读操作。TUI 在输入框中支持预览包、安装、更新和只读查询，启停与回滚通过面板确认，扫描使用独立命令。
 
@@ -161,7 +156,7 @@ CLI 可在 `/skills` 后使用上述独立命令的子命令，例如 `/skills e
 | 启用或停用 | 在技能列表按 `E` 启用或 `D` 停用。启停和回滚都要核对范围与版本，按 `Y` 确认或 `N` 取消 |
 | 选用已启用项 | 列表中按 `Enter` 填入带范围的技能名，保留多行草稿，替换已有点名前缀。再按一次 `Enter` 发送 |
 
-本次启动关闭全部技能可用 `./start_cli.sh --skills off` 或 `./start_tui.sh --skills off`。也可指定 `explicit` 或 `auto`，仅覆盖本进程的 `LEPUS_SKILL_ACTIVATION`。停用保留原文件、快照和使用记录。
+本次启动关闭全部技能可用 `lepus --skills off` 或 `lepus-tui --skills off`。也可指定 `explicit` 或 `auto`，仅覆盖本进程的 `LEPUS_SKILL_ACTIVATION`。停用保留原文件、快照和使用记录。
 
 ## 创建技能草稿
 
@@ -181,7 +176,7 @@ CLI 可在 `/skills` 后使用上述独立命令的子命令，例如 `/skills e
 | 本地文本 | `/learn --file "notes/release steps.md"` 读取当前项目内的 UTF-8 文本。支持完整的 `SKILL.md`。拒绝链接、凭据路径和资料目录，禁用 `read_file` 后不可用 |
 | 当前会话 | `/learn turns` 列出最近 20 轮的编号。`/learn --turns 1,3-4` 选择最多 8 轮，`/learn --turns last` 选择最后一轮。每轮只取用户问题和最终回答，排除中间工具消息和推理字段 |
 
-单次命令要用 `--session` 定位已有会话，例如 `./start_cli.sh --session design '/learn --turns last'`。命令本身不增加对话轮次。删除未发布草稿用 `/learn discard 1`，会同时删除该草稿的所有补丁。CLI 直接删除，TUI 会先展示原文并请求确认。通过管道输入交互式 CLI 时只允许查询。
+单次命令要用 `--session` 定位已有会话，例如 `lepus --session design '/learn --turns last'`。命令本身不增加对话轮次。删除未发布草稿用 `/learn discard 1`，会同时删除该草稿的所有补丁。CLI 直接删除，TUI 会先展示原文并请求确认。通过管道输入交互式 CLI 时只允许查询。
 
 创建前会查找已有技能和草稿。命中同名技能或明确匹配时会建议复用，并给出查看原文的命令。如果只有关键词相似且确实需要独立技能，可用不同的 `--name` 区分。同名草稿或同一份材料再次提交会返回已有草稿。需要重新生成时，先核对并删除旧草稿。
 
@@ -238,7 +233,7 @@ CLI 可在 `/skills` 后使用上述独立命令的子命令，例如 `/skills e
 /skills enable project/project-guide 1
 ```
 
-单次运行 `./start_cli.sh '/learn publish patch/2'` 只显示预览。确认内容后，将预览最后一行的完整命令作为单个参数传给 `./start_cli.sh`，其中包含 `--confirm` 和本次确认码。资料库、目标版本、候选内容或授权状态发生变化时需重新核对。重复提交已成功的确认命令只返回原发布记录。
+单次运行 `lepus '/learn publish patch/2'` 只显示预览。确认内容后，将预览最后一行的完整命令作为单个参数传给 `lepus`，其中包含 `--confirm` 和本次确认码。资料库、目标版本、候选内容或授权状态发生变化时需重新核对。重复提交已成功的确认命令只返回原发布记录。
 
 **每次发布后都需要单独启用。** 新草稿发布为当前项目的 `learned` 技能，由用户维护。原草稿从 `/learn list` 移到存档，可用 `/learn show 1` 查看。已发布的补丁可用 `/learn patch 2` 查看当时的差异。以后请用完整技能名继续编辑。
 
@@ -251,9 +246,9 @@ CLI 可在 `/skills` 后使用上述独立命令的子命令，例如 `/skills e
 默认 `LEPUS_SKILL_ACTIVATION=explicit`。在当前项目或全局库中登记并启用技能后，可以在 CLI 或 TUI 输入框键入 `$project-guide 请阅读 README.md`。单次命令使用单引号，避免 shell 展开 `$`。上面的临时库示例退出后不会留下可用技能。
 
 ```bash
-uv run lepus '$project-guide 请阅读 README.md'
-uv run lepus '$project/project-guide 请阅读 README.md'
-uv run lepus '$global/project-guide 请阅读 README.md'
+lepus '$project-guide 请阅读 README.md'
+lepus '$project/project-guide 请阅读 README.md'
+lepus '$global/project-guide 请阅读 README.md'
 ```
 
 - 仅识别输入开头的一个技能名，用空格或换行分隔任务。普通提问不扫描技能库。输入中间的 `$project-guide`、`$HOME` 和金额 `$10` 保持原样。纯数字名称请写全范围，例如 `$project/123`。
@@ -279,7 +274,7 @@ uv run lepus '$global/project-guide 请阅读 README.md'
 
 检索只使用本轮问题，范围为当前项目和全局库中已启用的技能。名称、别名、描述、适用条件、正文和分类均可用于匹配。索引和排序在本地完成。开启自动模式后，候选名称与简介可能发给模型，只有选中的技能会发送正文。自动选择受工具权限和上下文预算约束，空间不足时跳过。
 
-可给英文技能单独维护中文触发短语。以下代码接续[注册示例](#skills-本地注册)，放在同一个 `with` 块内运行。
+可给英文技能单独维护中文触发短语。将下面的代码放在[本地注册](#本地注册)示例的 `with` 块内。
 
 ```python
 from lepus_agent.skills.retrieval import search_skills
@@ -295,7 +290,7 @@ for hit in search_skills(registry, "请整理项目启动指南"):
 
 ## 技能使用记录与反馈
 
-已登记并启用技能后，可以用 `uv run lepus --trace --session repo '$project-guide 请阅读 README.md'` 查看本轮事件。每个事件都带有 `turn_id`，方便将模型请求、工具操作和轮次结果对应起来。
+已登记并启用技能后，可以用 `lepus --trace --session repo '$project-guide 请阅读 README.md'` 查看本轮事件。每个事件都带有 `turn_id`，方便将模型请求、工具操作和轮次结果对应起来。
 
 | 事件 | 含义 |
 | --- | --- |
@@ -326,3 +321,48 @@ with open_registry(profile_home()) as registry:
 在 CLI 或 TUI 中，`/learn feedback last helpful` 评价本会话最后一轮已完成的回答。如果该轮没有加载技能，命令会报错。也可以用 `/learn turns` 查编号，再用 `/learn feedback 2 unhelpful` 或 `/learn feedback 2 clear` 修改或撤销第 2 轮的评价。
 
 工具成功仅表示对应调用完成，`skill_view` 本身不计入工作工具。即使轮次为 `completed`，没有明确反馈时技能效果仍未知。模型超时、执行失败、取消和未观察到结束事件分别记作 `timeout`、`failed`、`cancelled` 和 `unknown`。
+
+## 解析技能文件
+
+在 Lepus 源码仓库根目录用 `uv run python` 运行以下代码，读取[示例技能](../tests/fixtures/skills/project-guide/SKILL.md)，无需配置模型。
+
+```python
+from pathlib import Path
+from lepus_agent.skills import load_skill
+
+doc = load_skill(Path("tests/fixtures/skills/project-guide/SKILL.md"))
+print(doc.name, doc.description)
+for rule in doc.rules:
+    print(rule.kind, rule.start_line, rule.end_line, rule.text.strip())
+```
+
+`load_skill()` 校验文件名和所属目录名。`parse_skill(text)` 可直接解析内存中的文本。格式错误抛出 `SkillFormatError`。
+
+## 本地注册
+
+以下代码在源码仓库中创建独立的技能库。退出 `with` 块时自动清理该目录。
+
+```python
+from pathlib import Path
+from shutil import copytree
+from tempfile import TemporaryDirectory
+
+from lepus_agent.application.runtime import open_registry
+from lepus_agent.config import profile_home
+
+root = profile_home()
+root.mkdir(parents=True, exist_ok=True, mode=0o700)
+with TemporaryDirectory(dir=root) as tmp, open_registry(Path(tmp)) as registry:
+    copytree("tests/fixtures/skills/project-guide", registry.project_dir / "project-guide")
+    for issue in registry.scan():
+        print(issue.ref, issue.reason)
+    item = registry.get("project/project-guide")
+    print(item.ref, item.version, item.enabled)  # project/project-guide 1 False
+    print(registry.snapshot(item.ref).document.source)
+    registry.set_enabled(item.ref, True, version=item.version)
+    print(registry.resolve(item.ref).document.name)  # project-guide
+```
+
+实际使用时用 `open_registry(profile_home())` 打开当前项目的技能库。把可信文本放在 `registry.project_dir / "<name>" / "SKILL.md"`，跨项目共用的文件放在 `registry.global_dir` 下的同名结构中。手动修改后调用 `scan()`。新发现的技能与新版本默认停用，确认版本后才进入索引。用 `snapshot(ref, version=1)` 可查看旧版。
+
+项目和全局重名时用 `project/<name>` 或 `global/<name>` 指定。用[独立命令或终端面板](#管理技能版本)即可完成启停和版本管理。

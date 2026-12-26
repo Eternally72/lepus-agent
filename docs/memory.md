@@ -1,21 +1,17 @@
-# 记忆使用指南
+# 记忆配置与管理命令
 
-[项目首页](../README.md) · [终端](usage.md) · **记忆** · [技能](skills.md) · [学习与审核](skill-learning.md) · [开发](development.md)
-
-[配置](#长期记忆开关) · [会话与主题](#会话摘要候选审核与主题) · [领域与画像](#领域与画像) · [复核](#复核记忆与查看排序依据) · [迁移](#在本地迁移记忆) · [管理命令](#离线管理原子记忆)
+[文档](README.md) · [查看和更正记忆](session-memory.md) · [检索参数](#检索参数与层级开关) · [迁移数据](#在本地迁移记忆) · [管理命令](#离线管理原子记忆)
 
 ## 会话和长期记忆
 
-终端默认续接当前工作区的上次会话。使用 `--new` 强制新开。在 CLI 或 TUI 内连续提问时，Lepus 沿用当前会话。两种界面共用同一个会话库，例如在 CLI 中运行 `/new design` 并完成一次对话后，运行 `./start_tui.sh --session design` 就能继续。单次问答也可以通过 `--session` 指定名称或已有 ID。
+命令行和全屏终端默认续接当前工作区上次选中的会话。`--session` 指定会话名或已有 ID，`--new` 新建会话。两种方式都沿用当前的记忆读写设置。
 
-```bash
-uv run lepus --session design "这个项目叫 Lepus，请列出两个设计目标。"
-uv run lepus --session design "把刚才第二个目标展开。"
-uv run lepus "请记住，我希望你用中文回答。"
-uv run lepus "我偏好哪种回答语言？"
+```sh
+lepus --session design "这个项目叫青禾，整理一下启动步骤。"
+lepus-tui --session design
 ```
 
-从源码运行时，配置与资料始终定位到 Lepus 项目根目录。默认资料目录为 `lepus-agent/.lepus/`，已加入 Git 忽略规则。旧的用户主目录资料不会被自动读取或搬迁。可通过 `LEPUS_HOME=.lepus/另一个名称` 隔离资料，路径必须在项目内。独立安装的 wheel 以启动目录为根目录。
+安装版的资料目录默认为 `~/.lepus/`，源码版为仓库中的 `.lepus/`。工作目录决定项目范围。更换资料目录时请先退出正在使用的终端，参见[配置与数据目录](install.md#配置与数据目录)。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -32,36 +28,36 @@ CLI 和 TUI 在每轮开始时重新读取模型与学习配置，本轮沿用�
 
 终端默认使用[三层会话记忆](session-memory.md)。`/episodes` 看 L0 原文依据，`/connections` 看 L1 跨会话线索，`/profile` 看 L2 画像。`/consolidate` 只处理已获授权的待整理记录，会向配置的模型发起请求。
 
-### 长期记忆开关
+## 长期记忆开关
 
 | 环境变量 | CLI 与 TUI 启动参数 | 默认行为 |
 | --- | --- | --- |
 | `LEPUS_MEMORY_ARCHITECTURE` | 环境配置 | 终端默认 `session`，可用 `legacy` 切回旧版四层 |
 | `LEPUS_MEMORY_READ` | `--memory-read auto\|manual\|off` | `auto` 自动读取。选 `manual` 时每次模型检索都要求批准，选 `off` 时跳过长期记忆读取 |
 | `LEPUS_MEMORY_WRITE` | `--memory-write auto\|review\|explicit\|off` | 终端 `session` 默认 `auto`，后台整理并自动保存。`review` 逐条核对。`explicit` 通过工具显式写入，仍是旧版架构与 Python 默认值。`off` 关闭长期写入、提取和审批 |
-| `LEPUS_MEMORY_GRAPH` | `--memory-graph` 或 `--no-memory-graph` | `false` 使用 BM25 和别名匹配。开启后 session 按实体查找跨会话线索，legacy 做 PPR 扩散 |
+| `LEPUS_MEMORY_GRAPH` | `--memory-graph` 或 `--no-memory-graph` | 关闭时不扩展图关系。开启后 `session` 按实体查找跨会话线索，`legacy` 使用 PPR 扩散 |
 | `LEPUS_MEMORY_GRAPH_MODE` | `--memory-graph-mode off\|on\|auto` | session 默认 `auto`，只用明确名称。legacy 默认关闭，`auto` 按问题选择关系与深度 |
 | `LEPUS_MEMORY_LIFECYCLE` | `--memory-lifecycle` 或 `--no-memory-lifecycle` | `true` 按时效、重要性和可信度调整当前检索顺序，标注待复核证据 |
 
 ```bash
-./start_cli.sh --memory-graph --memory-write off
-./start_tui.sh --memory-read manual
-uv run lepus --memory-read off --memory-write off "解释一下 SQLite"
+lepus --memory-graph --memory-write off
+lepus-tui --memory-read manual
+lepus --memory-read off --memory-write off "解释一下 SQLite"
 ```
 
 **关闭长期记忆仍会保存和回放会话历史。** 既有聊天里的工具结果、引用和原始对话可能包含旧记忆。需要隔离整套资料时，使用新的 `LEPUS_HOME` 并新开会话。自动召回的资料会随请求发送给选定的模型服务。
 
-### 自适应图检索
+## 自适应图检索
 
 下文中的 PPR、旧 L1 主题、旧 L2 领域、旧 L3 画像和逐轮提取属于 `LEPUS_MEMORY_ARCHITECTURE=legacy`。三层模式仍共用会话摘要、版本、手写笔记和审核入口。
 
 `off` 只做词法检索，`on` 使用固定范围的图扩散。`auto` 先查词法候选，再用本地中英文规则判断关系，不增加模型请求。CLI 和 TUI 的命令行参数优先于环境配置。新旧开关同时写入环境时以 `LEPUS_MEMORY_GRAPH_MODE` 为准，同一条命令上只选一种开关。
 
 ```sh
-./start_cli.sh --memory-graph-mode auto
-./start_tui.sh --memory-graph-mode auto
-uv run lepus-memory search "青栎站为何调整接驳" --graph-mode auto
-uv run lepus-memory evaluate --k 3
+lepus --memory-graph-mode auto
+lepus-tui --memory-graph-mode auto
+lepus-memory search "青栎站为何调整接驳" --graph-mode auto
+lepus-memory evaluate --k 3
 ```
 
 `evaluate` 在独立的内存库使用虚构数据。对比结果里的 `auto+life`、`auto+ppr+life`、`auto+adaptive+life` 分别使用词法、固定图和自适应图。三组都启用自动召回的弱匹配过滤和生命周期排序。
@@ -86,9 +82,9 @@ uv run lepus-memory evaluate --k 3
 
 通过 Python API 批量导入的[对话原文](python-api.md#读取带发言人和会话边界的原始对话)还可以使用发言人和会话信息做二次检索。普通 CLI 和 TUI 的 L0 检索直接使用已有关系，无需构建额外索引。
 
-**按本人经历检索。** 终端默认的会话记忆按问题和原话的相关性找证据。问“我去过哪些城市？”时，除了到访记录，相关计划也可能出现，回答时要区分计划与已经发生的经历。参见 [M37 放宽 L0 召回](session-memory.md#m37-放宽-l0-召回)。旧版原子记忆的自动召回仍会针对到访、在读书目、理想特征和行为原因匹配部分中英文句式，见 [L0 的补提和复核](memory-l0.md)。
+按本人经历检索时，默认的会话模式按问题与原话的相关性选择证据。查询去过的城市也可能命中出行计划。可通过[追踪字段](observability.md#定位缺失的记忆来源)核对出处。旧版原子记忆的检索还会匹配到访、在读书目、理想特征和行为原因等中英文句式。
 
-**回答前核对证据。** 自动注入时，问“巡演 PQ-784 的开幕会场在哪里？”不会把 PQ-784 的临时仓库或 PQ-7840 的会场当成依据。这个筛选也适用于默认的词法模式。它只处理明确指向一个编号、一项属性的直接查询和能解析的单条陈述。涉及多个编号、明确关系、图路径或已匹配的历史版本时，保留相应的资料。主动查询临时仓库仍可看到原记录。显式搜索、存储、版本审核和手写笔记不受此筛选影响。
+自动注入时，问“巡演 PQ-784 的开幕会场在哪里？”不会把 PQ-784 的临时仓库或 PQ-7840 的会场当成依据。这个筛选也适用于默认的词法模式。它只处理明确指向一个编号、一项属性的直接查询和能解析的单条陈述。涉及多个编号、明确关系、图路径或已匹配的历史版本时，保留相应的资料。主动查询临时仓库仍可看到原记录。显式搜索、存储、版本审核和手写笔记不受此筛选影响。
 
 英文问句中的部分专名和年份若未出现在所选资料中，Lepus 会附加一次核对提示，提醒模型区分近似人名、不同地点或年份。别名、日期换算和同义表述可能触发提示。它不强制拒答，也不额外调用模型。提示只用于当步，不写入记忆或会话。自动检索不能保证每次都能辨认相同实体、不同属性或多条事实的归属。
 
@@ -96,7 +92,7 @@ uv run lepus-memory evaluate --k 3
 
 当倒数第二步只请求了 `memory_search`，最后一步保留已查到的内容，不再提供工具定义，让模型在原有请求上限内作答或说明依据不足。单步调用和混合工具批次沿用原行为。如果服务仍然返回工具调用，Lepus 继续按步数上限终止。
 
-DeepSeek Flash 在工具结果后且无可用工具时显式发送 `tool_choice="none"`。若兼容服务把未解析的 DSML 工具标记放在工具回合的回复开头，Provider 会返回错误，不把它作为答案写入会话，也不按拒答计分。
+DeepSeek Flash 在工具结果后且无可用工具时显式发送 `tool_choice="none"`。若兼容服务把未解析的 DSML 工具标记放在工具回合的回复开头，Provider 会返回错误，不把它作为答案写入会话，本次请求计为服务异常。
 
 若问题只含一个编号并询问依赖、原因或依据，而所选关系没有可用边，`auto` 可从原文沿明确引用补查。例如“工单 BT-630 需要单据 J9F40Q”可以引出以 `J9F40Q` 为首个编号的记录。每一步只接受同一范围内唯一的可见目标，带否定或疑问的常见表达会被跳过。6 到 12 位纯数字仅可作为引用起点，目标仍需含字母。短前缀编号也可用于引用。提示中用“编号引用”说明检索路径，低置信度和长期未确认等提示独立保留。此操作不写入关系表，仍受跳数、超时和注入上限约束。手动固定图扩展和默认关闭图扩展的行为不变。
 
@@ -187,13 +183,13 @@ LEPUS_MEMORY_CACHE_HISTORY=true
 
 ### 会话摘要、候选审核与主题
 
-**会话摘要自动生效。** 当较早轮次超出最近 20 轮或当次请求预算时，Lepus 在本地摘录退出回放的完整问答，保留初始目标、用户提到的决策、待办和最近进展。摘要和原文按轮次划分，避免重复。摘要不使用工具结果或模型推理字段，不额外调用模型。它属于会话历史，关闭长期记忆时仍会生效。CLI 输入 `/summary` 或运行 `uv run lepus-memory summary 会话名` 查看上次压缩的内容。
+**会话摘要自动生效。** 当较早轮次超出最近 20 轮或当次请求预算时，Lepus 在本地摘录退出回放的完整问答，保留初始目标、用户提到的决策、待办和最近进展。摘要和原文按轮次划分，避免重复。摘要不使用工具结果或模型推理字段，不额外调用模型。它属于会话历史，关闭长期记忆时仍会生效。CLI 输入 `/summary` 或运行 `lepus-memory summary 会话名` 查看上次压缩的内容。
 
 **自动提取需要主动开启。** 任选一个启动命令。
 
 ```bash
-./start_cli.sh --memory-write review
-./start_tui.sh --memory-write review
+lepus --memory-write review
+lepus-tui --memory-write review
 ```
 
 **三层模式**默认按会话自动整理，`/consolidate` 可以立即处理一批。`/memory changes` 查看最近自动保存，`/memory undo` 撤销整批。仅在启用逐条审核或需要核对变更时用 `/review` 或 `Ctrl+R`。触发时机、前文引用和权限见[三层记忆说明](session-memory.md)。
@@ -204,7 +200,7 @@ LEPUS_MEMORY_CACHE_HISTORY=true
 
 在 `write=review` 下，提取器优先请模型按原话划分事实，返回 `atoms`。每条正文使用该条连续引文，保留时间、否定和条件。引文须唯一，按原文顺序排列且互不重叠。相邻两条之间漏掉一个短词时，程序只会从原话中补回符合边界条件的片段。明显从句中截断的候选会跳过，独立且合格的候选仍可审核。空列表表示本轮没有候选。
 
-审核页里的「本地补齐原句」指程序从同一句原话中补回被截断的限定、否定或从句。「合并相邻引文」会把依赖前文的感受和紧邻的活动放在一起审核。请核对整个片段，确认后两句同存为一条 L0。若指代判断有误，拒绝整条建议。程序不会给这些调整后的候选沿用模型给短片段的画像信号或提议关系。详见[原话与情境复核](memory-episodes.md)。
+审核页里的「本地补齐原句」指程序从同一句原话中补回被截断的限定、否定或从句。「合并相邻引文」会把依赖前文的感受和紧邻的活动放在一起审核。请核对整个片段，确认后两句同存为一条 L0。若指代判断有误，拒绝整条建议。程序不会给这些调整后的候选沿用模型给短片段的画像信号或提议关系。
 
 如果模型已经给出有效候选、仍有名额，程序可能从原话补提另一条未覆盖的独立陈述。审核页会标出「本地补提」。补提和模型建议共用每轮上限，不会增加模型请求或扫描旧会话。旧版 `candidates` 响应沿用旧的拆分和补提逻辑。否定、转述和隐私意图仍可能误判，想关闭提取时请使用 `explicit` 或 `off`。
 
@@ -214,13 +210,13 @@ LEPUS_MEMORY_CACHE_HISTORY=true
 | --- | --- |
 | 交互式 CLI | `/review` 查看候选和原话，`/approve ID` 批准，`/reject ID` 拒绝 |
 | TUI | `Ctrl+R` 打开待审页，左右切换，`Y` 批准，`N` 拒绝，`Esc` 保留待审状态并返回 |
-| 离线命令 | `uv run lepus-memory candidates` 列出候选，使用 `uv run lepus-memory approve ID` 或 `uv run lepus-memory reject ID` 处理 |
+| 离线命令 | `lepus-memory candidates` 列出候选，使用 `lepus-memory approve ID` 或 `lepus-memory reject ID` 处理 |
 
 #### 单独审核两条记忆的关系
 
 同一轮原话明确说明了因果、前置条件或证据时，模型可以建议关联两条原子。先审核两条记忆，再刷新待审列表。检查「事项」与「原因」「前置条件」或「依据」的方向，用上述入口批准或拒绝这条关联。拒绝关联会保留已批准的两条记忆。任一端被拒绝、变成旧版本或失去可见性时，原建议不能继续批准。
 
-例如「旧址的地基沉降了。我因此决定搬迁。」可以各自保留两句原话。若确认前者解释后者，就批准从搬迁决定指向地基沉降的关系。仅在同一天发生的两件事不应据此相连。详见 [L0 原话与关系审核](memory-semantics.md)。
+例如「旧址的地基沉降了。我因此决定搬迁。」可以各自保留两句原话。若确认前者解释后者，就批准从搬迁决定指向地基沉降的关系。仅在同一天发生的两件事不应据此相连。
 
 #### 审核变更和冲突
 
@@ -253,11 +249,11 @@ LEPUS_MEMORY_CACHE_HISTORY=true
 
 - **CLI** 使用 `/approve 候选ID update 目标ID 版本号`。需要纠错时把 `update` 换成 `correct`。
 - **TUI** 在 `Ctrl+R` 的候选页按 `T` 切换目标，`U` 选择更新或 `C` 选择纠错，再按 `Y` 提交。切换目标会清除上一次选择。按 `N` 拒绝。
-- **离线管理** 使用 `uv run lepus-memory approve 候选ID --action update --target 目标ID --version 1`，将参数替换为审核页的实际值。
+- **离线管理** 使用 `lepus-memory approve 候选ID --action update --target 目标ID --version 1`，将参数替换为审核页的实际值。
 
 目标发生变化时，原审批不会自动改写新版本。已失效的候选需拒绝并重新核对。遗忘已绑定的目标时，相关待审变更会被撤回。匹配依赖引文中的实体、属性与值及少量明确句式，可能漏掉别称、跨句指代或隐含更新，请核对原话再批准。
 
-**L1 情境按经历组织。** 交互式终端输入 `/episodes`，TUI 在 `Ctrl+R` 后按 `7`，离线使用 `uv run lepus-memory episodes`。同一轮中，已确认的因果、前置条件或依据关系可将两个原子放进同一情境，夹在中间的无关陈述保持独立。不同的已知发生日会阻止这种归组。其他原话继续按同一会话中的日期、相邻轮次、主体或标签归组。没有原话的手工事件单独列出。
+**L1 情境按经历组织。** 交互式终端输入 `/episodes`，TUI 在 `Ctrl+R` 后按 `7`，离线使用 `lepus-memory episodes`。同一轮中，已确认的因果、前置条件或依据关系可将两个原子放进同一情境，夹在中间的无关陈述保持独立。不同的已知发生日会阻止这种归组。其他原话继续按同一会话中的日期、相邻轮次、主体或标签归组。没有原话的手工事件单独列出。
 
 **事件日期与记录日期可以不同。** 例如 12 月 21 日说「上周五和朋友骑行」，即使 12 月 23 日才审核，发生日仍按原先的提取时间计算。自动回答会尽量标出已核实的发言日和发生日，避免根据引文中的「昨天」重复推算。询问当天做了什么时，先限制发生日期，再做词法和图检索。问明确计划时只选计划。单个明确日期、部分中英文相对日期可解析，时间区间、隐含日期和不明确的表述不能可靠定位。
 
@@ -266,9 +262,9 @@ LEPUS_MEMORY_CACHE_HISTORY=true
 **L1 主题按标签跨会话整合。** 同一范围内，至少两条内容不同的有效 L0 共享标签时即可形成主题。审核时看到的主题标签与手动添加的 `--topic`、`--alias` 共用同一套实体别名。项目私有与全局记忆分开汇总。每个主题展示至多 8 条近期证据的分类摘录、ID 和版本，按查询时的有效记录计算。纠正、过期、归档或遗忘会改变下次查询结果。
 
 ```bash
-uv run lepus-memory add "采用 SQLite 保存会话" --kind decision --topic 青禾
-uv run lepus-memory add "部署环境不可依赖 Docker" --kind constraint --topic 青禾
-uv run lepus-memory topics 青禾
+lepus-memory add "采用 SQLite 保存会话" --kind decision --topic 青禾
+lepus-memory add "部署环境不可依赖 Docker" --kind constraint --topic 青禾
+lepus-memory topics 青禾
 ```
 
 CLI 输入 `/topics` 或 `/topics 青禾`，TUI 在记忆面板按 `2`。开启自动读取后，用户问题明确提到已命中的主题时，保留最强直接命中，补充同主题的其他证据。模型也能用 `memory_search` 查询 `topic:青禾`。
@@ -277,29 +273,32 @@ CLI 输入 `/topics` 或 `/topics 青禾`，TUI 在记忆面板按 `2`。开启�
 
 ### 领域与画像
 
+以下 L2 领域、L3 画像属于 `legacy` 模式。默认的三层模式请查看[长期画像](session-memory.md#查看已保存的内容)。
+
 **确认过的画像按问题选用。** 例如问候时不会附带已确认的构建工具偏好，询问个人偏好或相关建议时才会选取。明确声明的回答语言、格式仍可用于普通对话。问一个项目的负责人和构建工具时，优先查该项目的记录。面向模型的主题和领域摘录保留完整字段，按上下文预算整条选用。若组外还有直接命中，会从剩余来源中最多留出一半给这些记录。
 
 **手动声明立即生效。** 在交互式 CLI 输入 `/declare 回答语言=中文`，或在项目目录使用以下离线命令。同名声明再次写入会生成新版本。默认只在当前项目生效，加 `--global` 可跨项目使用。
 
 ```bash
-uv run lepus-memory declare "回答语言=中文"
-uv run lepus-memory profile
+lepus-memory declare "回答语言=中文"
+lepus-memory profile
 ```
 
-**手写资料优先。** 可以直接编辑 `.lepus/memories/USER.md`。在读取上限内，单独成行的 `回答语言=中文`、`回答语言：中文` 或 `回答语言: 中文` 会屏蔽同键的结构化画像。自由文本照常提供给模型作参考。程序不会自动改写手写文件。当前请求中的具体要求优先，只影响本轮。
+**手写资料优先。** 可以直接编辑 资料目录下的 `memories/USER.md`。在读取上限内，单独成行的 `回答语言=中文`、`回答语言：中文` 或 `回答语言: 中文` 会屏蔽同键的结构化画像。自由文本照常提供给模型作参考。程序不会自动改写手写文件。当前请求中的具体要求优先，只影响本轮。
 
-**用两条独立记录试验 L2 和 L3。** 下面的示例使用项目内的临时资料目录。输入 `profile` 显示的画像 ID 可以确认推断，直接回车保留待审状态。
+以下 Bash 命令使用安装版，在独立的资料目录中添加两条记录，查看旧版领域和画像的推断结果。输入 `profile` 显示的画像 ID 可以确认推断，直接回车保留待审状态。
 
 ```bash
 (
-  mkdir -p .lepus
-  export LEPUS_HOME="$(mktemp -d .lepus/demo.XXXXXX)"
-  uv run lepus-memory add "脚本项目选择 uv" --topic 脚本 --domain 软件开发 --signal "依赖管理=uv"
-  uv run lepus-memory add "服务端用 uv 同步依赖" --topic 服务端 --domain 软件开发 --signal "依赖管理=uv"
-  uv run lepus-memory domains 软件开发
-  uv run lepus-memory profile
+  set -e
+  mkdir -p "$HOME/.lepus"
+  export LEPUS_HOME="$(mktemp -d "$HOME/.lepus/memory.XXXXXX")"
+  lepus-memory add "脚本项目选择 uv" --topic 脚本 --domain 软件开发 --signal "依赖管理=uv"
+  lepus-memory add "服务端用 uv 同步依赖" --topic 服务端 --domain 软件开发 --signal "依赖管理=uv"
+  lepus-memory domains 软件开发
+  lepus-memory profile
   read -r -p "确认画像 ID（可留空） " id
-  if [ -n "$id" ]; then uv run lepus-memory confirm-profile "$id"; fi
+  if [ -n "$id" ]; then lepus-memory confirm-profile "$id"; fi
 )
 ```
 
@@ -307,9 +306,9 @@ uv run lepus-memory profile
 - **候选分类**在原话有明确依据时，把部分中英文标签归入「软件测试」或「依赖管理」。单独的 Python 标签不足以推断依赖管理。手动填写的领域名与已有分类继续保留，旧库不会批量改写。
 - **L3 直接线索**需要同一范围内至少两条内容不同、来源轮次不同、`--signal` 键值一致的记录。使用 `review` 时，模型可以在原有候选提取请求中建议线索。程序核对用户完整原句、本人选择和具体值，过滤临时安排、否定以及强制要求。批准候选只保存 L0，画像仍需单独确认。
 - **L3 跨主题线索**在查看画像时发现。青禾、白鹭分别有一条「我在青禾选择 uv 作为依赖管理工具」这样的决策或偏好，且各自的标签包含对应主体时，即使没有共享标签或领域，Lepus 也能从有效原子中提出待核对的「依赖管理工具=uv」。只给其中一条填了 `--signal` 也可以配对，值必须与原话一致。相同来源不会重复计数。它要求两个不同主体、两个独立轮次，且能回查有效的 L0 原文。中英文规则只覆盖部分句式，项目事实本身不会触发这类画像。
-- **审核和撤销**使用下表中的画像 ID。证据版本改变后，请重新查看。拒绝过的同范围同键值推断不会自动恢复，原子记录仍可查询。使用 `uv run lepus-memory profile --rejected` 可查看仍有足够来源的已拒绝推断。纠正或更新 L0 时默认保留领域，画像线索须重新指定。
+- **审核和撤销**使用下表中的画像 ID。证据版本改变后，请重新查看。拒绝过的同范围同键值推断不会自动恢复，原子记录仍可查询。使用 `lepus-memory profile --rejected` 可查看仍有足够来源的已拒绝推断。纠正或更新 L0 时默认保留领域，画像线索须重新指定。
 
-| 操作 | CLI | TUI 记忆面板 | 离线命令，前缀为 `uv run lepus-memory` |
+| 操作 | CLI | TUI 记忆面板 | 离线命令，前缀为 `lepus-memory` |
 | --- | --- | --- | --- |
 | 查看领域 | `/domains [名称]` | `4` | `domains [名称]` |
 | 查看画像、冲突与来源 | `/profile` | `5`，左右切换 | `profile` |
@@ -318,7 +317,7 @@ uv run lepus-memory profile
 
 模型可用 `memory_search` 请求 `domain:软件开发` 或 `profile:依赖管理`。后者只返回生效的结构化画像。模型没有确认画像或直接写入结构化声明的工具。
 
-主题、领域和推断画像在读取时计算，无额外模型请求。终端默认最多列出 20 个主题或领域。要逐条查看 L0 与所有主题、领域及画像的对应关系，参见[分层验收与复现](memory-layers.md)。
+主题、领域和推断画像在读取时计算，无额外模型请求。终端默认最多列出 20 个主题或领域。要逐条查看 L0 与所有主题、领域及画像的对应关系，参见 [Python API](python-api.md#检查四层记忆)。
 
 ### 复核记忆与查看排序依据
 
@@ -327,23 +326,23 @@ uv run lepus-memory profile
 用 CLI 的 `/stale` 或 TUI 的 `Ctrl+R` → `6` 查看长期未确认、可信度低的有效记忆。下面的命令可核对来源和评分。请将 `ID` 和版本号替换成实际值。
 
 ```bash
-uv run lepus-memory stale
-uv run lepus-memory get ID
-uv run lepus-memory search "展台计划" --limit 3
-uv run lepus-memory search "展台计划" --limit 3 --no-lifecycle
-uv run lepus-memory rate ID --version 1 --importance 0.9 --confidence 0.8 --confirm
+lepus-memory stale
+lepus-memory get ID
+lepus-memory search "展台计划" --limit 3
+lepus-memory search "展台计划" --limit 3 --no-lifecycle
+lepus-memory rate ID --version 1 --importance 0.9 --confidence 0.8 --confirm
 ```
 
 - `rate` 仅允许在本地操作当前有效版本。全局记录另加 `--global`。三个选项至少提供一个。`--confirm` 只刷新确认时间，保留原有效期和可信度。
 - `add`、`update`、`correct` 也接受 0～1 的重要性和可信度。新版本默认继承重要性，可信度和确认时间需重新核对。可信度低于 0.4 或时效降至 0.25 及以下时，记录进入复核列表。
-- 自动召回时，如果较长的查询只与一条记忆共享“活动”等单个通用词，且该词没有被标为别名，Lepus 会跳过这条直接命中。手动搜索仍可查看。排序参数见[生命周期设计](memory-architecture.md#6-生命周期纠正与历史查询)。
+- 自动召回时，如果较长的查询只与一条记忆共享“活动”等单个通用词，且该词没有被标为别名，Lepus 会跳过这条直接命中。手动搜索仍可查看。排序参数见[提取与生命周期参数](#提取与生命周期参数)。
 
-### 在本地迁移记忆
+## 在本地迁移记忆
 
-使用 `lepus-memory` 手动导出和导入，无需模型。命令只接受文件名。文件位于当前资料目录的 `transfers/` 下，默认路径为 `.lepus/transfers/`，单个文件上限为 16 MiB。导出不会覆盖同名文件。V1.4 写出 JSONL 格式版本 2，包含评分和确认时间，仍可读入旧版文件。
+使用 `lepus-memory` 手动导出和导入，无需模型。命令只接受文件名。文件位于当前资料目录的 `transfers/` 下，安装版默认为 `~/.lepus/transfers/`，单个文件上限为 16 MiB。导出不会覆盖同名文件。导出采用 JSONL 格式版本 2，包含评分和确认时间，仍可读入旧版文件。
 
-1. 在来源工作目录运行 `uv run lepus-memory export books.jsonl`。
-2. 在目标工作目录运行 `uv run lepus-memory import books.jsonl`。切换资料目录或设备时，先把文件复制到目标资料目录的 `transfers/` 下。同一资料目录里的不同项目可以直接使用同一个文件。
+1. 在来源工作目录运行 `lepus-memory export books.jsonl`。
+2. 在目标工作目录运行 `lepus-memory import books.jsonl`。切换资料目录或设备时，先把文件复制到目标资料目录的 `transfers/` 下。同一资料目录里的不同项目可以直接使用同一个文件。
 3. 核对预览中的新增项、重复项、冲突和关系。将预览末尾的 `--apply 确认码` 追加到原导入命令后执行。内容、目标目录或导入计划变化后须重新预览。
 
 | 选项 | 迁移范围 |
@@ -357,19 +356,20 @@ uv run lepus-memory rate ID --version 1 --importance 0.9 --confidence 0.8 --conf
 
 **JSONL 文件含明文。** 默认排除会话、手写资料、配置和审核队列。疑似含凭据的记忆会跳过，规则无法识别所有隐私数据，分享前请检查内容。遗忘保护从数据库升级到版本 5 后开始记录，范围仅限当前资料库和对应项目或全局范围。遗忘不会清理已有的导出文件或其他资料库。
 
-### 离线管理原子记忆
+## 离线管理原子记忆
 
-`uv run lepus-memory` 直接操作当前资料目录，无需 API Key、Embedding 或图数据库。以下示例在子 Shell 中创建独立的临时资料目录，对比普通检索和图扩散。
+`lepus-memory` 直接操作当前资料目录，无需 API Key、Embedding 或图数据库。以下 Bash 命令使用安装版，在子进程中创建独立的资料目录，对比普通检索和图扩散。
 
 ```bash
 (
-  mkdir -p .lepus
-  export LEPUS_HOME="$(mktemp -d .lepus/demo.XXXXXX)"
-  cause=$(uv run lepus-memory add "上游依赖源间歇性超时" --kind event --id-only)
-  event=$(uv run lepus-memory add "流水线事件 CI-17" --related "$cause" --relation caused_by --id-only)
-  uv run lepus-memory add "青禾改用离线构建" --kind decision --related "$event" --relation caused_by
-  uv run lepus-memory search "青禾构建" --no-graph
-  uv run lepus-memory search "青禾构建" --graph
+  set -e
+  mkdir -p "$HOME/.lepus"
+  export LEPUS_HOME="$(mktemp -d "$HOME/.lepus/memory.XXXXXX")"
+  cause=$(lepus-memory add "上游依赖源间歇性超时" --kind event --id-only)
+  event=$(lepus-memory add "流水线事件 CI-17" --related "$cause" --relation caused_by --id-only)
+  lepus-memory add "青禾改用离线构建" --kind decision --related "$event" --relation caused_by
+  lepus-memory search "青禾构建" --no-graph
+  lepus-memory search "青禾构建" --graph
 )
 ```
 
@@ -377,13 +377,13 @@ uv run lepus-memory rate ID --version 1 --importance 0.9 --confidence 0.8 --conf
 
 | 本地命令 | 用途 |
 | --- | --- |
-| `uv run lepus-memory list --history` | 查看包含过期、归档与纠错版本的历史，支持 `--limit` 和 `--offset` |
-| `uv run lepus-memory get ID --history --version 1` | 查看指定版本和来源轮次 |
-| `uv run lepus-memory search "青禾" --at 2026-12-01` | 按指定有效时点查询，未带时区的 ISO 时间按 UTC 解释 |
-| `uv run lepus-memory update ID "当前做法" --version 1` | 在指定版本基础上记录状态变化，保留旧状态的有效区间 |
-| `uv run lepus-memory correct ID "修正内容" --version 2` | 纠正先前错误，旧版本只在历史模式可见 |
-| `uv run lepus-memory archive ID --version 3` | 归档，使用 `restore` 恢复。恢复后仍遵守有效期 |
-| `uv run lepus-memory forget ID --version 3 --yes` | 删除该 ID 的全部结构化版本、来源、关系和索引，暂停并[清理关联的派生技能](skill-learning.md#来源纠正和遗忘)。会话原文、手写资料及备份仍保留 |
+| `lepus-memory list --history` | 查看包含过期、归档与纠错版本的历史，支持 `--limit` 和 `--offset` |
+| `lepus-memory get ID --history --version 1` | 查看指定版本和来源轮次 |
+| `lepus-memory search "青禾" --at 2026-12-01` | 按指定有效时点查询，未带时区的 ISO 时间按 UTC 解释 |
+| `lepus-memory update ID "当前做法" --version 1` | 在指定版本基础上记录状态变化，保留旧状态的有效区间 |
+| `lepus-memory correct ID "修正内容" --version 2` | 纠正先前错误，旧版本只在历史模式可见 |
+| `lepus-memory archive ID --version 3` | 归档，使用 `restore` 恢复。恢复后仍遵守有效期 |
+| `lepus-memory forget ID --version 3 --yes` | 删除该 ID 的全部结构化版本、来源、关系和索引，暂停并[清理关联的派生技能](skill-learning.md#来源纠正和遗忘)。会话原文、手写资料及备份仍保留 |
 
 命令中的 `ID` 和版本号需换成实际值。全局记忆的修改也需要 `--global`。添加时可以用 `--from`、`--until` 指定有效区间，用 `--occurred` 记录事件发生时间。`list --since 日期 --before 日期` 按事件发生时间筛选。跨版本的 `--history` 搜索仅使用词法检索，避免串联互不同时有效的事件。
 
