@@ -24,6 +24,7 @@ from lepus_agent.commands.dispatch import describe, switch_session
 from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.links import Answer, search_output
 from lepus_agent.commands.maintenance import INTERVAL
+from lepus_agent.commands.personal import WELCOME, PersonalDocument, prepare_home
 from lepus_agent.commands.registry import Request, parse
 from lepus_agent.commands.setup import ModelSetup
 from lepus_agent.events import RunEvent
@@ -58,6 +59,7 @@ from .dialogs import (
     SkillReview,
     ToolDetails,
 )
+from .personal import PersonalEditor
 from .setup import SetupDialog
 from .surface import Composer, Welcome
 from .themes import LABELS, THEMES, ThemePicker, load_theme, markdown_theme, save_theme
@@ -162,6 +164,11 @@ class LepusApp(App[None]):
         if self.chat.settings is None:
             self._setup(first_run=True)
         else:
+            try:
+                prepare_home(self.chat.home)
+            except TURN_ERRORS as exc:
+                self.status.update(str(exc))
+                return
             self._check_memory()
         self.set_interval(INTERVAL, self._check_memory)
 
@@ -179,7 +186,7 @@ class LepusApp(App[None]):
             self.chat.reload_settings()
             self._idle()
             if saved:
-                self.notify("模型配置已保存", markup=False)
+                self.notify(WELCOME, title="模型配置已保存", markup=False)
 
         self.push_screen(SetupDialog(form), finish)
 
@@ -344,6 +351,17 @@ class LepusApp(App[None]):
         if request.name == "/setup":
             self.editor.load_text("")
             self._setup()
+        elif target := request.edit_target:
+            document = PersonalDocument(self.chat, target)
+            self.editor.load_text("")
+
+            def finish(changed: bool) -> None:
+                if changed:
+                    self.notify(
+                        f"{document.title}已保存到 {document.path.name}", markup=False
+                    )
+
+            self.push_screen(PersonalEditor(document), finish)
         elif request.name == "/new" or (
             request.name == "/sessions" and request.argument
         ):
@@ -368,7 +386,11 @@ class LepusApp(App[None]):
             title = "任务检查点" if request.name == "/tasks" else request.name
             if request.route == "report" and request.name != "/tasks":
                 title = "运行诊断"
-            self.push_screen(SkillDetails(f"{title} · 当前项目", text))
+            heading = {
+                "/home": "安装信息与资料目录",
+                "/profile": "个人偏好与长期画像",
+            }.get(request.name, f"{title} · 当前项目")
+            self.push_screen(SkillDetails(heading, text))
 
     async def _send(self) -> None:
         prompt = self.editor.text.strip()

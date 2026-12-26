@@ -37,7 +37,7 @@ uv tool install --python 3.14.6 git+https://github.com/Eternally72/lepus-agent.g
 
 Run `lepus` for the command line or `lepus-tui` for full-screen chat. On first launch, enter the base URL, model ID and API key for an OpenAI-compatible Chat Completions endpoint. Run `lepus setup` to change providers.
 
-Use `lepus /help` to check the installation without an API key. If the shell cannot find Lepus, run `uv tool update-shell` and restart your terminal. See the [installation guide](docs/install.md) for wheel installation and configuration.
+Run `lepus info` to find the installed version, Python source and data directory, or `lepus /help` to browse commands. Neither requires an API key. If your shell cannot find Lepus, run `uv tool update-shell` and restart your terminal. See the [installation guide](docs/install.md) for wheel installation and configuration.
 
 ## Continue a command-line session in the TUI
 
@@ -67,6 +67,8 @@ Type `/` to see available commands. Press `Tab` to cycle through matches.
 
 | Task | In chat |
 | --- | --- |
+| [Locate your configuration and data](docs/install.md#配置与数据目录) | `/home` |
+| [Edit your preferences and the assistant’s style](docs/usage.md#个人偏好和助手风格) | `/profile edit`, `/soul` |
 | [Search the web and get links](docs/usage.md#搜索与桌面启动) | `/search Python asyncio` |
 | [Open an app on Windows or WSL](docs/usage.md#搜索与桌面启动) | `/open vscode` |
 | [Check task progress](docs/usage.md#任务状态与检查点) | `/tasks` |

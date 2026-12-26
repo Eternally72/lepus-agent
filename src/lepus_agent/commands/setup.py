@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from dotenv import dotenv_values, set_key
 
+from lepus_agent.commands.personal import prepare_home
 from lepus_agent.config import (
     Settings,
     config_file,
@@ -78,12 +79,13 @@ class ModelSetup:
             raise ValueError("API Key 需要是无空格的单行可打印 ASCII 文本")
         changes = {BASE: base, MODEL: model, KEY: key}
         changes = {k: v for k, v in changes.items() if k not in self.locked and v}
-        if not changes:
-            return
         if any("${" in val for val in changes.values()):
             raise ValueError("配置值不能包含变量插值表达式")
         if self.path != config_file() or self.home != profile_home():
             raise ValueError("资料目录已变更，请重新打开终端")
+        if not changes:
+            prepare_home(self.home)
+            return
         with exclusive_lock(
             self.home, "model-setup", busy="其他终端正在保存，请稍后重试"
         ):
@@ -113,4 +115,5 @@ class ModelSetup:
                     set_key(draft, name, value)
                 draft.chmod(0o600)
                 Settings.load(draft, terminal=True)
+                prepare_home(self.home)
                 draft.replace(self.path)

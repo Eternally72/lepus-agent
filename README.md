@@ -35,7 +35,7 @@ uv tool install --python 3.14.6 git+https://github.com/Eternally72/lepus-agent.g
 
 运行 `lepus` 进入命令行，或用 `lepus-tui` 打开全屏对话。首次启动时，填写兼容 OpenAI Chat Completions 的服务地址、模型 ID 和 API Key。需要更换模型时运行 `lepus setup`。
 
-没有密钥也可以用 `lepus /help` 检查安装。[安装与配置](docs/install.md)涵盖本地 wheel、环境变量和常见问题。
+还没有密钥也可以运行 `lepus info` 查看版本、源码位置和资料目录，或用 `lepus /help` 浏览命令。[安装与配置](docs/install.md)涵盖本地 wheel、环境变量和常见问题。
 
 ## 在全屏终端继续会话
 
@@ -65,6 +65,8 @@ lepus-tui --session atlas
 
 | 操作 | 在对话中输入 |
 | --- | --- |
+| [查看配置文件和资料目录](docs/install.md#配置与数据目录) | `/home` |
+| [填写个人偏好，调整助手风格](docs/usage.md#个人偏好和助手风格) | `/profile edit`、`/soul` |
 | [搜索并查看网页链接](docs/usage.md#搜索与桌面启动) | `/search Python asyncio 中文文档` |
 | [在 Windows 或 WSL 中打开应用](docs/usage.md#搜索与桌面启动) | `/open vscode` |
 | [查看任务进度和检查点](docs/usage.md#任务状态与检查点) | `/tasks` |

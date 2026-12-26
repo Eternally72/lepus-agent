@@ -33,6 +33,7 @@ _SKILLS = {
 }
 
 _GROUPS = {
+    "/profile": {"edit": "编辑 USER.md 中的个人偏好"},
     "/memory": {
         "changes": "查看最近一批自动保存",
         "undo": "撤销最近一批自动保存",

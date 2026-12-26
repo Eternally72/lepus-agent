@@ -1,8 +1,10 @@
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import ClassVar
 
-from filelock import FileLock, Timeout
+from lepus_agent.storage.markdown import markdown_lock, replace_markdown
+
+USER_FIELDS = ("称呼：", "语言：", "常用工具：", "回答偏好：")
+USER_TEMPLATE = "\n".join(USER_FIELDS)
 
 
 class MemoryStore:
@@ -26,6 +28,17 @@ class MemoryStore:
             return ""
         if bounded and len(text.rstrip()) > limit:
             return text[:limit] + "\n[已截断]"
+        if target == "user" and text.startswith(USER_FIELDS[0]):
+            # Only interpret the starter form, never unrelated Markdown below it.
+            lines = text.split("\n")
+            form = lines[: len(USER_FIELDS)]
+            if len(form) == len(USER_FIELDS) and all(
+                line.startswith(key) for line, key in zip(form, USER_FIELDS)
+            ):
+                lines[: len(form)] = [
+                    line for line in form if line.strip() not in USER_FIELDS
+                ]
+                text = "\n".join(lines)
         return text.strip()
 
     def update(
@@ -42,14 +55,8 @@ class MemoryStore:
             raise ValueError("请用 old_text 指定要修改的完整条目")
 
         filename, limit = self.targets[target]
-        self.directory.mkdir(mode=0o700, exist_ok=True, parents=True)
         path = self.directory / filename
-        try:
-            guard = FileLock(str(path) + ".lock").acquire(timeout=0)
-        except Timeout:
-            # The write never started. Other timeouts may still be ambiguous.
-            raise ValueError(f"{filename} 正在写入，请稍后重试") from None
-        with guard:
+        with markdown_lock(path):
             text = self.read(target)
             entries = text.split(self.separator) if text else []
             if action == "add":
@@ -69,8 +76,5 @@ class MemoryStore:
             updated = self.separator.join(entries)
             if len(updated) > limit:
                 raise ValueError(f"{filename} 超过 {limit} 字符，请先精简已有条目")
-            with TemporaryDirectory(dir=self.directory) as temp:
-                staged = Path(temp) / filename
-                staged.write_text(updated + "\n" if updated else "", encoding="utf-8")
-                staged.replace(path)
+            replace_markdown(path, updated)
         return f"已更新 {filename}。"

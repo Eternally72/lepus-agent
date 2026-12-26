@@ -16,6 +16,11 @@ from lepus_agent.commands.dispatch import describe, switch_session
 from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.links import search_output
 from lepus_agent.commands.maintenance import INTERVAL, MemoryMaintenance
+from lepus_agent.commands.personal import (
+    PersonalDocument,
+    installation_info,
+    prepare_home,
+)
 from lepus_agent.commands.registry import Request, Surface, parse
 from lepus_agent.commands.setup import ModelSetup
 from lepus_agent.config import Settings, profile_home
@@ -142,6 +147,12 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
     if command == "/setup":
         if configure(ModelSetup()):
             chat.reload_settings()
+    elif target := request.edit_target:
+        if not interactive():
+            raise ValueError("请在交互终端编辑，输入 /home 可查看文件位置")
+        from .personal import edit
+
+        edit(PersonalDocument(chat, target))
     elif request.route == "everyday":
         result = asyncio.run(everyday(line, chat.overrides, _confirm))
         if command == "/search" and sys.stdout.isatty():
@@ -313,7 +324,7 @@ def _interactive(chat: Conversation, trace: bool) -> int:
 def main() -> int:
     parser = terminal_parser("lepus", "输入问题获取一次回答，省略问题进入交互模式。")
     parser.add_argument(
-        "prompt", nargs="?", help="要发送给模型的问题，或用 setup 配置模型"
+        "prompt", nargs="?", help="问题、setup 配置模型，或 info 查看安装和资料路径"
     )
     parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
     args = parser.parse_args()
@@ -323,9 +334,11 @@ def main() -> int:
     output = _Answer()
     task = None
     try:
-        request = parse(
-            "/setup" if args.prompt == "setup" else args.prompt or "", "once"
-        )
+        shortcuts = {"setup": "/setup", "info": "/home"}
+        request = parse(shortcuts.get(args.prompt, args.prompt or ""), "once")
+        if request.name == "/home":
+            print(installation_info(profile_home()))
+            return 0
         if args.prompt is not None:
             args.prompt = request.text
         if request.name == "/setup":
@@ -353,6 +366,8 @@ def main() -> int:
                 detect_loops=args.detect_loops,
             )
             if args.prompt is None:
+                if chat.settings and interactive():
+                    prepare_home(chat.home)
                 chat.memory_jobs.start_cli()
                 try:
                     return _interactive(chat, args.trace)
@@ -373,6 +388,7 @@ def main() -> int:
             memory_options=memory_options(args),
             skill_activation=args.skills,
         )
+        prepare_home(settings.home)
         if settings.memory.collects_sessions:
             # Repeated one-shot invocations must not turn consolidation into a per-turn call.
             jobs = MemoryMaintenance(

@@ -132,7 +132,7 @@ LEPUS_MEMORY_CACHE_HISTORY=true
 
 - 用 `/collection` 查看当前会话的整理权限。`/memory changes` 显示最近一批自动保存，`/memory undo` 撤销整批。
 - 在 `review` 策略下或变更目标不明确时，用 `/review` 或 `lepus-memory candidates` 核对候选与原话。更新会保留旧状态的有效期，纠错会撤回错误事实。目标版本变化后需重新核对。
-- 用 `/profile` 检查画像来源。`lepus-memory confirm-profile ID` 确认推断，`lepus-memory reject-profile ID` 拒绝或撤销推断。手写的 `memories/USER.md` 优先。
+- 用 `/profile` 检查画像来源，`/profile edit` [编辑手写偏好](usage.md#个人偏好和助手风格)。`lepus-memory confirm-profile ID` 确认推断，`lepus-memory reject-profile ID` 拒绝或撤销推断。手写的 `memories/USER.md` 优先。
 - 只想纠正一次需求推断时，在原会话使用 `/memory dismiss`，可用 `/memory restore` 恢复。详见[如何纠错和遗忘](session-memory.md#如何纠错和遗忘)。
 
 ### 复核记忆与查看排序依据

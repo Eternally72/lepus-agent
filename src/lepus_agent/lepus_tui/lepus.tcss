@@ -249,3 +249,20 @@ SetupDialog.short-form Input {
 SetupDialog.short-form Input:focus { border: none; border-left: tall $accent; }
 SetupDialog.short-form .hint { margin-top: 0; }
 SetupDialog.short-form #decisions, SetupDialog.short-form Button { height: 1; }
+
+PersonalEditor .panel { width: 94%; height: 90%; max-height: 29; }
+PersonalEditor #draft {
+    height: 1fr;
+    background: $background;
+    color: $foreground;
+    border: round $accent;
+    margin: 1 0;
+}
+PersonalEditor #draft-notice { color: $muted; }
+PersonalEditor #draft-count { width: 1fr; color: $muted; }
+PersonalEditor #draft-error { height: auto; max-height: 3; color: $error; }
+PersonalEditor #draft-count.over { color: $error; }
+PersonalEditor.small .panel { width: 100%; height: 100%; padding: 0 1; }
+PersonalEditor.small .title, PersonalEditor.small #draft { margin: 0; }
+PersonalEditor.small #draft-hint { display: none; }
+PersonalEditor.small #decisions, PersonalEditor.small Button { height: 1; }
