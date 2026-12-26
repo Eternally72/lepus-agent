@@ -44,11 +44,9 @@ def _options(cls, values: Mapping[str, str | None], prefix: str = "") -> dict:
 
 @dataclass(frozen=True)
 class ExtractionConfig:
-    """Per-attempt limits for memory extraction."""
+    """Limits for a session consolidation request."""
 
     timeout: float = 25.0
-    max_retries: int = 1
-    retry_delay: float = 2.0
     max_chars: int = 8000
     max_candidates: int = 3
     economy: bool = False
@@ -61,12 +59,6 @@ class ExtractionConfig:
             )
         if type(self.timeout) not in (int, float) or not 0 < self.timeout <= 120:
             raise ValueError("LEPUS_MEMORY_EXTRACTION_TIMEOUT 须大于 0 且不超过 120 秒")
-        if (
-            type(self.retry_delay) not in (int, float)
-            or not 0 <= self.retry_delay <= 30
-        ):
-            raise ValueError("LEPUS_MEMORY_EXTRACTION_RETRY_DELAY 应为 0～30 秒")
-        _checked("extraction_max_retries", self.max_retries, 3, 0)
         _checked("extraction_max_candidates", self.max_candidates, 10)
         _checked("extraction_max_chars", self.max_chars, 32000)
         if type(self.economy) is not bool:
@@ -156,32 +148,27 @@ class RetrievalConfig:
 
 @dataclass(frozen=True)
 class MemoryPolicy:
+    """Session memory. Only terminals opt into automatic writes by default."""
+
     read: str = "auto"
     write: str = "explicit"
-    graph: bool | str = False
+    graph: bool | str = "auto"
     lifecycle: bool = True
     retrieval: RetrievalConfig = RetrievalConfig()
-    topics: bool = True
-    domains: bool = True
     profiles: bool = True
     extraction: ExtractionConfig = ExtractionConfig()
     cache_history: bool = False
-    architecture: str = "legacy"
 
     def __post_init__(self):
-        if self.architecture not in ("legacy", "session"):
-            raise ValueError("LEPUS_MEMORY_ARCHITECTURE 应为 session 或 legacy")
         if self.read not in ("auto", "manual", "off"):
             raise ValueError("LEPUS_MEMORY_READ 应为 auto、manual 或 off")
         if self.write not in ("auto", "explicit", "review", "off"):
             raise ValueError("LEPUS_MEMORY_WRITE 应为 auto、explicit、review 或 off")
-        if self.write == "auto" and self.architecture != "session":
-            raise ValueError("自动写入需要 session 记忆架构")
         mode = graph_mode(self.graph)
         # Preserve the boolean contract for callers that test policy.graph.
         if mode != "auto":
             object.__setattr__(self, "graph", mode == "on")
-        for name in ("lifecycle", "topics", "domains", "profiles", "cache_history"):
+        for name in ("lifecycle", "profiles", "cache_history"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"LEPUS_MEMORY_{name.upper()} 应为 true 或 false")
         if not isinstance(self.extraction, ExtractionConfig):
@@ -194,21 +181,8 @@ class MemoryPolicy:
         return graph_mode(self.graph)
 
     @property
-    def profile_level(self) -> str:
-        return "L2" if self.architecture == "session" else "L3"
-
-    @property
-    def retrieval_graph(self) -> bool | str:
-        # Session mode expands only active typed references, never legacy alias edges.
-        return False if self.architecture == "session" else self.graph
-
-    @property
     def collects_sessions(self) -> bool:
-        return (
-            self.architecture == "session"
-            and self.write in ("auto", "review")
-            and self.read != "off"
-        )
+        return self.write in ("auto", "review") and self.read != "off"
 
     def can_extract(self, permissions: Mapping[str, str]) -> bool:
         return self.write in ("auto", "review") and all(
@@ -217,8 +191,7 @@ class MemoryPolicy:
 
     def can_index_questions(self, permissions: Mapping[str, str]) -> bool:
         return (
-            self.architecture == "session"
-            and self.read == "auto"
+            self.read == "auto"
             and self.write == "auto"
             and self.retrieval.raw_recall
             and all(
@@ -234,30 +207,20 @@ class MemoryPolicy:
         def switch(name: str, default: str = "true") -> bool:
             return _switch(name, values.get(name) or default)
 
-        architecture = values.get("LEPUS_MEMORY_ARCHITECTURE") or (
-            "session"
-            if terminal or values.get("LEPUS_MEMORY_WRITE") == "auto"
-            else "legacy"
-        )
         mode = (values.get("LEPUS_MEMORY_GRAPH_MODE") or "").strip().lower()
-        if (
-            not mode
-            and architecture == "session"
-            and not values.get("LEPUS_MEMORY_GRAPH")
-        ):
-            mode = "auto"
         return cls(
             values.get("LEPUS_MEMORY_READ") or "auto",
-            values.get("LEPUS_MEMORY_WRITE")
-            or ("auto" if terminal and architecture == "session" else "explicit"),
-            mode or switch("LEPUS_MEMORY_GRAPH", "false"),
+            values.get("LEPUS_MEMORY_WRITE") or ("auto" if terminal else "explicit"),
+            mode
+            or (
+                switch("LEPUS_MEMORY_GRAPH")
+                if values.get("LEPUS_MEMORY_GRAPH")
+                else "auto"
+            ),
             switch("LEPUS_MEMORY_LIFECYCLE"),
             retrieval=RetrievalConfig.from_values(values),
-            topics=switch("LEPUS_MEMORY_TOPICS"),
-            domains=switch("LEPUS_MEMORY_DOMAINS"),
             profiles=switch("LEPUS_MEMORY_PROFILES"),
             extraction=ExtractionConfig.from_values(values),
-            architecture=architecture,
             cache_history=switch("LEPUS_MEMORY_CACHE_HISTORY", "false"),
         )
 

@@ -1,4 +1,4 @@
-"""Read L0–L3 snapshots while correcting one of two independent choices."""
+"""Read L0–L2 snapshots while correcting one of two independent choices."""
 
 import asyncio
 from pathlib import Path
@@ -37,17 +37,14 @@ async def exercise(root: Path) -> None:
 
         async def inspect(versions: set[int]) -> None:
             for _ in range(60):
-                state = await api.memory_layers(home=home, workspace=root)
-                [topic] = state.topics
-                [domain] = state.domains
-                atom = next(m for m in state.atoms if m.id == target.id)
+                state = await api.session_memory(home=home, workspace=root)
+                atom = next(m for m in state.notes if m.id == target.id)
                 versions.add(atom.version)
-                assert len(state.atoms) == 2
-                assert set(topic.members) == set(domain.members) == set(state.atoms)
+                assert len(state.notes) == 2
                 expected = int(atom.content == original)
-                assert len(state.profiles) == len(domain.patterns) == expected
-                for claim in (*state.profiles, *domain.patterns):
-                    assert set(claim.sources) == set(state.atoms)
+                assert len(state.profiles) == expected
+                for claim in state.profiles:
+                    assert set(claim.sources) == set(state.notes)
                 await asyncio.sleep(0.002)
 
         versions = set()

@@ -430,7 +430,7 @@ class TerminalMemoryTests(unittest.IsolatedAsyncioTestCase):
                 home=self.home,
                 workspace=self.work,
                 session_id="waiting",
-                memory_policy=api.MemoryPolicy(architecture="session", write="auto"),
+                memory_policy=api.MemoryPolicy(write="auto"),
                 now=lambda offset=offset: at + offset,
             )
         with patch("lepus_agent.cli.openai_provider", side_effect=AssertionError):

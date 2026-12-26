@@ -150,8 +150,7 @@ async def build(store, home, policy, *, limit=64):
 async def _run(store, home: Path, policy, *, query, limit, include_raw):
     directory = home / "models" / REVISION
     if (
-        policy.architecture != "session"
-        or policy.read == "off"
+        policy.read == "off"
         or not policy.retrieval.semantic
         or not directory.is_dir()
         or store.db.in_transaction

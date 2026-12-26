@@ -38,7 +38,7 @@ class MemoryMaintenance:
         values = environment(expected_home=self.home)
         policy = MemoryPolicy.from_values(values | (self.options or {}), terminal=True)
         if not policy.collects_sessions:
-            return "整理需要 session 模式、开启记忆读取和 --memory-write auto 或 review"
+            return "整理需要开启记忆读取，并设置 --memory-write auto 或 review"
         catch_up = min_age is None and policy.write == "auto"
         if min_age is None:
             min_age = IDLE_SECONDS if policy.write == "auto" else 0

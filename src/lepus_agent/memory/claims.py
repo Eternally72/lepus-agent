@@ -1,11 +1,7 @@
 """Ground single-valued claims and review cues in verbatim user statements."""
 
-import hashlib
-import json
 import re
 from dataclasses import dataclass
-
-from lepus_agent.shared.lexical import normalize
 
 _CHANGE_TO = r"改名为|改[成为用到至]|(?:更新|变更|调整)[至到为]|迁至|切换到|换成"
 _CONDITION = r"如果|假如|假设|倘若|要是"
@@ -27,13 +23,6 @@ _CORRECT = re.compile(
     r"\b(?:correction|incorrect|mistaken|actually|was wrong)\b",
     re.IGNORECASE,
 )
-_UPDATE = re.compile(
-    rf"{_CHANGE_TO}|改名|从(?:今天|现在|即日)起|即日起|现已|不再|"
-    r"(?:今后|往后|以后)[^，。！？；\n]{0,120}?(?:就用|使用|采用|以.+为准)|"
-    r"\b(?:now|renamed|changed|switched|moved|replaced|no longer)\b",
-    re.IGNORECASE,
-)
-# Strip a tightly bounded discourse marker, never an arbitrary leading clause.
 _INTRO = re.compile(
     rf"^(?:更正|纠正|correction|{_EFFECTIVE}|"
     rf"(?:我)?(?:之前|上次|刚才)?(?:登记|记录|填写|录入)?(?:时)?{_ERROR}了?|"
@@ -62,34 +51,11 @@ _ATTRIBUTE = re.compile(
 )
 
 
-def complete_quote(prompt: str, evidence: str) -> str:
-    """Restore an omitted cue only for a single, complete quoted assertion."""
-    text = prompt.strip()
-    if len(text) > 400 or not text.isprintable() or text == evidence:
-        return evidence
-    intro = _INTRO.match(text)
-    if intro:
-        body = text[intro.end() :]
-        if _CORRECT.search(intro[0]):
-            body = body.removeprefix("正确的")
-        if body.rstrip("。.!！") == evidence.rstrip("。.!！"):
-            return text
-    return evidence
-
-
 def _statement(text: str) -> str:
     body = _INTRO.sub("", text.strip(), count=1)
     if _CORRECT.search(text) and body != text.strip():
         body = body.removeprefix("正确的")
     return _PREFIX.sub("", body, count=1)
-
-
-def review_action(evidence: str) -> str:
-    if _CORRECT.search(evidence):
-        return "correct"
-    if _UPDATE.search(evidence):
-        return "update"
-    return "conflict"
 
 
 _BOUNDARY = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
@@ -99,17 +65,6 @@ _TIME_LIMIT = re.compile(
     r"haven['’]t|hasn['’]t|(?:it['’]s|it has) been .{1,48} since|lately|recently)\b",
     re.IGNORECASE,
 )
-
-
-def bounded_statement(prompt: str, evidence: str) -> str | None:
-    """An excerpt must not turn a time-limited choice into a lasting one."""
-    if prompt.count(evidence) != 1:
-        return None
-    for part in _BOUNDARY.split(prompt):
-        text = part.strip()
-        if evidence in text and _TIME_LIMIT.search(text):
-            return text
-    return None
 
 
 def tentative_quote(prompt: str, evidence: str) -> bool:
@@ -177,99 +132,18 @@ def whole_statement(prompt: str, text: str) -> bool:
     return any(s.strip().rstrip("。.！!") == text.rstrip("。.！!") for s in sentences)
 
 
-_RELATIVE_DATE = re.compile(
-    r"\b(?:(?:last|this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
-    r"weekend|week|month|year)|yesterday|tomorrow|today)\b|(?:上|这|本|下)(?:周|星期)[一二三四五六日天末]?|[昨今明]天",
-    re.IGNORECASE,
-)
-_ASIDE = re.compile(
-    r"(?:sounds (?:good|great)|thanks|thank you|great|okay|好的|谢谢)(?:[,，] [\w -]+)?[!！。.]*"
-    r"|it(?:['’]ll| will) be (?:a |an )?(?:fun|great|exciting|wonderful)[\w ]{0,50}[!.]?",
-    re.IGNORECASE,
-)
-
-
-def topic_for_quote(label: str, text: str, quote: str) -> bool:
-    """Keep abstract labels, but discard dates and names from discarded clauses."""
-    if _RELATIVE_DATE.fullmatch(label):
-        return False
-    return normalize(label) not in normalize(text) or normalize(label) in normalize(
-        quote
-    )
-
-
-_FIRST_PERSON_EVENT = re.compile(
-    r"(?:(?:yesterday|today|last \w+),? )?I (?:visited|attended|took|joined|finished|went to|travelled to|traveled to) "
-    r"(?!it\b|that\b|the same\b|one\b|there\b)"
-    r"|(?:(?:昨|今|前)天|上周[一二三四五六日天])?我(?:(?:昨|今|前)天|上周[一二三四五六日天])?"
-    r"(?:去过|去了|参加了|完成了|参观了)(?!那里|那个|这次|它)",
-    re.IGNORECASE,
-)
-
-
-def atomic_quotes(text: str, kind: str) -> list[str]:
-    """Split only when every clause independently names its subject and property."""
-    parts = [s.strip() for s in _BOUNDARY.split(text) if s.strip()]
-    if (
-        kind in ("experience", "event")
-        and len(parts) > 1
-        and all(
-            _FIRST_PERSON_EVENT.match(s) and not tentative_quote(text, s) for s in parts
-        )
-    ):
-        return parts
-    if kind in ("plan", "event") and len(parts) > 1:
-        dated = [s for s in parts if not _ASIDE.fullmatch(s)]
-        if len(dated) == 1 and _RELATIVE_DATE.search(dated[0]):
-            return dated
-    if (
-        kind in ("fact", "decision")
-        and len(parts) > 1
-        and all(identify(s, s) and not tentative_quote(text, s) for s in parts)
-    ):
-        return parts
-    return [text]
-
-
 @dataclass(frozen=True)
 class Claim:
     entity: str
     attribute: str
     value: str
-    derived: bool = False
-
-    @property
-    def value_hash(self) -> str:
-        # Values can be case-sensitive (branch names, identifiers).
-        return hashlib.sha256(self.value.encode()).hexdigest()
-
-    @property
-    def key(self) -> str:
-        data = [normalize(self.entity), normalize(self.attribute)]
-        if self.derived:
-            data.insert(0, "personal_measurement")
-        return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
-def identify(evidence: str, content: str, hints: dict | None = None) -> Claim | None:
-    """Only accept fields grounded in one quote. Ignore untrusted action/target fields."""
-    if hints:
-        parts = [hints.get(k) for k in ("entity", "attribute", "value")]
-        if (
-            all(
-                isinstance(v, str)
-                and 0 < len(v.strip()) <= limit
-                and v.strip() in evidence
-                for v, limit in zip(parts, (80, 48, 120), strict=True)
-            )
-            and parts[2].strip() in content
-        ):
-            return Claim(*(v.strip() for v in parts))
-    for text in (evidence, content):
-        match = _ATTRIBUTE.match(_statement(text))
-        if not match:
-            continue
+def identify(text: str) -> Claim | None:
+    """Recognize a named attribute only when all three parts occur in the record."""
+    match = _ATTRIBUTE.match(_statement(text))
+    if match:
         parts = [part.strip(" .\"'“”") for part in match.groups()]
-        if all(part and part in evidence for part in parts) and parts[2] in content:
+        if all(parts):
             return Claim(*parts)
     return None

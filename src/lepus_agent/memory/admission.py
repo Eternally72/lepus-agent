@@ -51,7 +51,7 @@ class Admission:
             if p.conflict or p.status == "rejected"
         }
         self.verbatim: set[tuple[str, int, str]] = set()
-        if plan.focus.choice and plan.policy.architecture == "session":
+        if plan.focus.choice:
             self.verbatim = {
                 (s.memory_id, s.version, s.quote)
                 for s in approved_spans(store, self.candidates)
@@ -118,7 +118,7 @@ class Admission:
 
     def add_profiles(self) -> None:
         active = {p.id: p for p in self.profiles if p.active}
-        level = self.plan.policy.profile_level
+        level = "L2"
         for key in self.plan.profile_ids:
             if not (p := active.get(key)):
                 self.drop(level, "inactive", key=key)
@@ -127,7 +127,7 @@ class Admission:
                 self.drop(level, "max_sources", p.sources, key)
             else:
                 self.add(
-                    p.reference(level=level),
+                    p.reference(),
                     level,
                     p.sources,
                     key,
@@ -137,19 +137,17 @@ class Admission:
     def eligible(
         self, item: Memory, level: str = "L0", *, adjacent_field: bool = False
     ) -> bool:
-        reason = self._exclusion(item, level, adjacent_field)
+        reason = self._exclusion(item, adjacent_field)
         if reason:
             self.drop(level, reason, (item,))
             return False
         return True
 
-    def _exclusion(self, m: Memory, level: str, adjacent: bool) -> str | None:
+    def _exclusion(self, m: Memory, adjacent: bool) -> str | None:
         if m.id in self.sources:
             return "duplicate"
         if m.id in self.excluded:
             return self.excluded[m.id]
-        if level in ("L1", "L2") and m.id in self.plan.group_mismatches:
-            return "identifier_mismatch"
         if (m.id, m.version) in self.disputed:
             return "pending_conflict"
         if reason := self.plan.focus.exclusion(

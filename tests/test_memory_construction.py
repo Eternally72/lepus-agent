@@ -16,7 +16,7 @@ class ConstructionTests(unittest.IsolatedAsyncioTestCase):
         self.home = self.workspace / "profile"
         self.scope = {"home": self.home, "workspace": self.workspace}
         self.now = 1800000000.0
-        self.policy = api.MemoryPolicy(architecture="session", write="auto")
+        self.policy = api.MemoryPolicy(write="auto")
         self.model = Mock(complete=AsyncMock())
 
     async def say(self, text, *replies, sid="a", **opts):

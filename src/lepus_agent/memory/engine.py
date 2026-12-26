@@ -21,7 +21,6 @@ from .retrieval import Recall
 from .routes import Connection
 from .semantic import build, candidates
 from .store import AtomicStore, Clock, Memory, system_time
-from .topics import Topic
 
 logger = logging.getLogger(__name__)
 
@@ -107,8 +106,7 @@ class MemoryEngine:
             dense = await self.semantic_scores(prompt, include_raw=True)
             config = self.policy.retrieval
             if (
-                self.policy.architecture == "session"
-                and config.rerank
+                config.rerank
                 and 1 < len(prompt) <= 4000
                 and not self.store.db.in_transaction
             ):
@@ -173,10 +171,6 @@ class MemoryEngine:
     @property
     def previous(self) -> dict[str, Memory]:
         return self._plan.previous
-
-    @property
-    def group(self) -> Topic | None:
-        return self._plan.group
 
     @property
     def paths(self) -> tuple[Connection, ...]:
@@ -249,7 +243,7 @@ class MemoryEngine:
             ):
                 result.append(warning)
             if self.trace:
-                if self.policy.architecture == "session" and "raw" not in info:
+                if "raw" not in info:
                     reason = "protected_context" if self._plan.words else "no_terms"
                     if not self.policy.retrieval.raw_recall:
                         reason = "disabled"

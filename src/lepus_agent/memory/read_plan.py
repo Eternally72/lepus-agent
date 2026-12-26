@@ -9,9 +9,7 @@ from lepus_agent.shared.references import MemoryReference
 
 from .dialogue import asks_for_suggestions
 from .dialogue_index import DialogueIndex
-from .domains import domains
 from .grounding import NamedLookup, PropertyLookup
-from .identifiers import IDENTIFIER, record_text, single_identifier
 from .policy import MemoryPolicy
 from .probes import probe
 from .profiles import Profile, profiles
@@ -21,8 +19,6 @@ from .routes import Connection, routes
 from .routing import ReadFocus
 from .selection import previous_states
 from .store import AtomicStore, Memory
-from .taxonomy import suggested_domain
-from .topics import Topic, topics
 
 
 def versions(items: Iterable[Memory]) -> tuple[tuple[str, int], ...]:
@@ -43,8 +39,6 @@ class ReadPlan:
     lookup: PropertyLookup | NamedLookup | None = None
     previous: dict[str, Memory] = field(default_factory=dict)
     cold: tuple[Memory, ...] = ()
-    group: Topic | None = None
-    group_mismatches: set[str] = field(default_factory=set)
     route: Connection | None = None
     paths: tuple[Connection, ...] = ()
     path: Connection | None = None
@@ -63,15 +57,10 @@ class ReadPlan:
         return bool(
             self.profile_ids
             or self.snapshot.hits
-            or self.group
             or self.route
             or self.cold
             or self.recommend
-            or (
-                self.words
-                and self.policy.architecture == "session"
-                and self.policy.retrieval.raw_recall
-            )
+            or (self.words and self.policy.retrieval.raw_recall)
         )
 
     def current_paths(self, store: AtomicStore) -> tuple[Connection, ...]:
@@ -108,25 +97,19 @@ class ReadPlan:
         for link in (self.path, self.route):
             if link:
                 items.extend(link.members)
-        if self.group:
-            items.extend(
-                m for m in self.group.members if m.id not in self.group_mismatches
-            )
         return items
 
     def metadata(self, selected: list[Profile]) -> list[dict]:
         planned = [
-            MemoryReference("", self.policy.profile_level, versions(p.sources), p.id)
-            for p in selected[:4]
+            MemoryReference("", "L2", versions(p.sources), p.id) for p in selected[:4]
         ]
         for hit in self.snapshot.hits:
             source = self.previous.get(hit.memory.id, hit.memory)
             planned.append(MemoryReference("", "L0", versions((source,))))
-        for link in (self.path, self.route, self.group):
+        for link in (self.path, self.route):
             if link:
-                level = link.level if isinstance(link, Topic) else "L1"
                 planned.append(
-                    MemoryReference("", level, versions(link.members), link.revision)
+                    MemoryReference("", "L1", versions(link.members), link.revision)
                 )
         return [r.metadata() for r in planned]
 
@@ -159,7 +142,7 @@ def plan_read(
 
     with store.trace.span("memory.upper") as info:
         selected = _profiles(store, plan, query, user, info) if policy.profiles else []
-        _connections(store, plan, query, info)
+        _connections(store, plan, info)
         if store.trace:
             plan.planned = plan.metadata(selected)
             info.update(
@@ -167,8 +150,6 @@ def plan_read(
                 searchable=bool(plan.words),
                 previous_versions=len(plan.previous),
                 profile_overflow=len(selected[4:]),
-                topics=policy.topics and policy.architecture == "legacy",
-                domains=policy.domains and policy.architecture == "legacy",
                 profiles=policy.profiles,
             )
     return plan
@@ -183,32 +164,28 @@ def _retrieve(
     dense: dict[int, float] | None,
 ) -> None:
     policy = plan.policy
-    session = policy.architecture == "session"
     transcript = dialogue.recall(store, prompt, policy) if dialogue else None
     plan.dialogue = transcript is not None
-    plan.recommend = (
-        plan.dialogue or (session and policy.profiles)
-    ) and asks_for_suggestions(prompt)
+    plan.recommend = (plan.dialogue or policy.profiles) and asks_for_suggestions(prompt)
     if not plan.dialogue:
         plan.focus = ReadFocus.parse(plan.query, store.now())
-        if session and plan.focus.events:
+        if plan.focus.events:
             plan.focus = replace(
                 plan.focus, events=plan.focus.events.include_ranges(store)
             )
     state = plan.focus.state
     query = state.question if state else plan.query
     search = state.question if state else prompt
-    if plan.focus.choice and session:
+    if plan.focus.choice:
         # Search for the named project and value, not the alternatives in the question.
         search = " ".join(plan.focus.choice)
     plan.snapshot = transcript or recall(
         store,
         search,
         at=state.as_of if state else None,
-        graph=policy.retrieval_graph,
+        graph=policy.graph,
         lifecycle=policy.lifecycle,
         automatic=True,
-        architecture=policy.architecture,
         dense=dense,
         reranked=plan.reranked,
         events=plan.focus.events,
@@ -221,7 +198,7 @@ def _retrieve(
         plan.lookup = PropertyLookup.from_query(query) or plan.snapshot.lookup
     if plan.focus.detail and (plan.previous or plan.named_chain):
         plan.focus = ReadFocus()
-    if session and policy.lifecycle and not plan.dialogue and not state:
+    if policy.lifecycle and not plan.dialogue and not state:
         plan.cold = historical(store, query, plan.focus.events, direct)
 
 
@@ -229,11 +206,7 @@ def _profiles(
     store: AtomicStore, plan: ReadPlan, query: str, user: str, info: dict
 ) -> list[Profile]:
     claims = profiles(store, user, discover=False)
-    narrow = (
-        plan.focus.focused
-        or plan.snapshot.personal_intent
-        or (plan.lookup and not plan.dialogue)
-    )
+    narrow = plan.focus.focused or (plan.lookup and not plan.dialogue)
     personal = asks_for_suggestions(query) or bool(
         re.search(
             r"偏好|习惯|喜欢|兴趣|爱好|怎么[做选]|首选|选什么|\b(?:prefer\w*|favou?rite|choose|my (?:interests?|hobbies|passions?))\b",
@@ -260,29 +233,14 @@ def _profiles(
     return selected
 
 
-def _connections(store: AtomicStore, plan: ReadPlan, query: str, info: dict) -> None:
+def _connections(store: AtomicStore, plan: ReadPlan, info: dict) -> None:
     policy = plan.policy
-    if plan.snapshot.personal_intent or plan.previous:
+    if plan.previous:
         return
-    group_allowed = bool(plan.words) and not plan.focus.focused and not plan.named_chain
-    if policy.architecture == "legacy":
-        if group_allowed:
-            plan.group = _group(store, plan, query)
-        if (
-            plan.group
-            and policy.graph_mode == "auto"
-            and policy.retrieval.graph_weight
-            and (identifier := single_identifier(query))
-        ):
-            plan.group_mismatches = {
-                m.id
-                for m in plan.group.members
-                if identifier not in IDENTIFIER.findall(record_text(m))
-            }
-        return
+    route_allowed = bool(plan.words) and not plan.focus.focused and not plan.named_chain
     if not (policy.graph and policy.retrieval.graph_weight) or plan.dialogue:
         return
-    if group_allowed:
+    if route_allowed:
         plan.route = plan.current_route(store)
     if plan.focus.state or plan.focus.events or plan.focus.choice or plan.lookup:
         return
@@ -294,26 +252,3 @@ def _connections(store: AtomicStore, plan: ReadPlan, query: str, info: dict) -> 
         info.update(
             probe_paths=len(plan.paths), probe_depth=len(plan.paths[0].members) - 1
         )
-
-
-def _group(store: AtomicStore, plan: ReadPlan, query: str) -> Topic | None:
-    # Use the same taxonomy as admission before falling back to a substring.
-    if plan.policy.domains:
-        label = suggested_domain("", query)
-        if label and label not in query and (matches := domains(store, label, limit=1)):
-            return matches[0]
-        if matches := domains(store, query=query, limit=1):
-            return matches[0]
-    if plan.policy.topics:
-        labels = {
-            label
-            for hit in plan.snapshot.hits
-            if hit.direct
-            for label in hit.memory.aliases
-            if len(label) >= 2 and label in query
-        }
-        if labels:
-            name = min(labels, key=lambda label: (-len(label), label))
-            if matches := topics(store, name, limit=1):
-                return matches[0]
-    return None

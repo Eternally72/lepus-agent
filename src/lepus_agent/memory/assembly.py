@@ -9,7 +9,6 @@ from . import raw, rerank
 from .admission import Admission
 from .behavior import Prediction, suggestion
 from .contextual import adjacent, plan_context
-from .domains import Domain, domains
 from .evidence_order import field_chain, note_references
 from .grounding import NamedLookup
 from .identifiers import IDENTIFIER
@@ -18,7 +17,6 @@ from .read_plan import ReadPlan, versions
 from .retrieval import Hit
 from .selection import disputed_versions
 from .store import AtomicStore
-from .topics import topics
 
 
 def assemble(
@@ -41,7 +39,6 @@ def assemble(
     order = _order(out, user, session_id, hits)
     _primary(out, order, session_id)
     _route(out)
-    _group(out, order.tail)
     for hit in order.tail:
         out.add_hit(hit)
     _supplement(out, order)
@@ -87,8 +84,7 @@ def _field_chain(out: Admission) -> bool:
     plan = out.plan
     focus = plan.focus
     if not (
-        plan.policy.architecture == "session"
-        and out.adaptive
+        out.adaptive
         and focus.detail
         and not (focus.choice or focus.asset or plan.lookup or out.disputed)
         and out.room >= 3
@@ -150,13 +146,11 @@ def _order(
     plan, config = out.plan, out.config
     indirect = any(not hit.direct for hit in hits)
     contextual = (
-        plan.policy.architecture == "session"
-        and not plan.dialogue
+        not plan.dialogue
         and not plan.focus.focused
         and not plan.focus.asset
         and not plan.previous
         and not plan.lookup
-        and not plan.snapshot.personal_intent
         and not config.diversity_enabled
         and not indirect
     )
@@ -187,15 +181,18 @@ def _order(
         and config.graph_max_sources
         and not plan.route
     )
-    order.primary, order.deferred, order.supplement = plan_context(
-        out.store,
-        hits,
-        plan.query,
-        plan.words,
-        out.room,
-        config.candidate_limit if order.compare else 0,
-        out.info,
-    )
+    if plan.snapshot.standalone:
+        order.primary = hits
+    else:
+        order.primary, order.deferred, order.supplement = plan_context(
+            out.store,
+            hits,
+            plan.query,
+            plan.words,
+            out.room,
+            config.candidate_limit if order.compare else 0,
+            out.info,
+        )
     if config.raw_recall and not (
         out.disputed
         or plan.route
@@ -305,48 +302,11 @@ def _route(out: Admission) -> None:
         out.graph_selected += len(extra)
 
 
-def _group(out: Admission, tail: list[Hit]) -> None:
-    group = out.plan.group
-    if not group:
-        return
-    level = group.level
-    lookup = domains if isinstance(group, Domain) else topics
-    if out.room <= 0:
-        out.drop(level, "max_sources", group.members)
-        return
-    matches = lookup(out.store, group.label, limit=1)
-    if not matches or matches[0].revision != group.revision:
-        out.drop(level, "invalidated", group.members)
-        return
-    available = [m for m in group.members if out.eligible(m, level)]
-    # Reserve up to half the remaining places for independent direct matches.
-    group_ids = {m.id for m in available}
-    outside = sum(
-        h.direct and h.memory.id not in group_ids and h.memory.id not in out.sources
-        for h in tail
-    )
-    room = out.room - min(out.room // 2, outside)
-    members = tuple(available[:room])
-    if len(available) > room:
-        out.drop(level, "max_sources", available[room:])
-    if members:
-        text = matches[0].describe(
-            exclude=tuple(m.id for m in group.members if m not in members),
-            limit=len(members),
-            expand_index=True,
-            statements=out.statements,
-            lifecycle=out.plan.policy.lifecycle,
-            config=out.config,
-        )
-        out.add(text, level, members, group.revision)
-
-
 def _supplement(out: Admission, order: _Order) -> None:
     plan = out.plan
     supplement = order.supplement
     if (
-        plan.policy.architecture == "session"
-        and not plan.dialogue
+        not plan.dialogue
         and not plan.lookup
         and not plan.previous
         and plan.focus.detail

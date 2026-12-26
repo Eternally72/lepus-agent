@@ -108,6 +108,7 @@ MIGRATIONS = (
     memory.BEHAVIOR,
     memory.RAW_RECALL,
     memory.PREDICTION_FEEDBACK,
+    memory.SESSION_EVIDENCE,
 )
 
 

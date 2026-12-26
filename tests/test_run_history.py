@@ -184,7 +184,7 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
                 budget=api.ContextBudget(420, 50),
             )
 
-    async def test_post_turn_learning_respects_same_turn_limit_after_commit(self):
+    async def test_background_extraction_has_a_separate_run_budget(self):
         provider = Scripted(
             api.AssistantMessage("已提交", usage=api.TokenUsage(30000, 1)), ANSWER
         )
@@ -199,12 +199,18 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(provider.calls), 1)
         self.assertTrue(api.list_runs(**self.scope)[0].committed)
         self.assertEqual(api.usage_summary(**self.scope)[0].requests, 1)
-        self.assertTrue(
-            any(
-                s.data.get("blocked") == "run"
-                for s in api.read_run(**self.scope, number=1)
+        self.assertEqual((await api.session_memory(**self.scope)).unprocessed, 1)
+        with self.assertRaises(api.TokenLimitExceeded):
+            await api.consolidate_memory(
+                provider,
+                **self.scope,
+                record_runs=True,
+                policy=api.MemoryPolicy(write="review"),
+                limits=api.TokenLimits(run=1),
             )
-        )
+        self.assertEqual(len(provider.calls), 1)
+        self.assertEqual((await api.session_memory(**self.scope)).unprocessed, 1)
+        self.assertFalse(api.list_runs(**self.scope)[0].committed)
 
     async def test_failed_request_preserves_pending_and_blocks_next_session_call(self):
         options = {
@@ -430,17 +436,25 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         await api.run_agent("其他", Scripted(ANSWER), **self.scope, record_runs=True)
+        policy = api.MemoryPolicy(write="review")
+        await api.run_agent(
+            "请记住我喜欢青色",
+            Scripted(ANSWER),
+            **self.scope,
+            session_id="subject",
+            record_runs=True,
+            memory_policy=policy,
+        )
         with self.assertRaises(asyncio.CancelledError):
-            await api.run_agent(
-                "请记住我喜欢青色",
-                Scripted(ANSWER, asyncio.CancelledError()),
+            await api.consolidate_memory(
+                Scripted(asyncio.CancelledError()),
                 **self.scope,
-                session_id="subject",
+                policy=policy,
                 record_runs=True,
-                memory_policy=api.MemoryPolicy(write="review"),
             )
-        latest = api.list_runs(**self.scope)[0]
-        self.assertEqual((latest.status, latest.committed), ("cancelled", True))
+        latest, answer, _ = api.list_runs(**self.scope)
+        self.assertEqual((latest.status, latest.committed), ("cancelled", False))
+        self.assertTrue(answer.committed)
         main, learning = api.usage_summary(**self.scope, session_id="subject")
         self.assertEqual(
             (
@@ -461,7 +475,7 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
             ("memory_extraction", 1, 0, None),
         )
         self.assertEqual(
-            api.usage_summary(**self.scope, number=latest.number), [main, learning]
+            api.usage_summary(**self.scope, number=latest.number), [learning]
         )
         self.assertEqual(api.usage_summary(**self.scope)[0].total_tokens, 42)
 

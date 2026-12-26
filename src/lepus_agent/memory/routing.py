@@ -72,7 +72,7 @@ class ReadFocus:
                 "plan",
             ) or self.state.subject not in record_text(m):
                 return "state_mismatch"
-            claim = identify(m.content, m.content)
+            claim = identify(m.content)
             if (
                 claim
                 and self.state.subject != claim.entity.casefold()

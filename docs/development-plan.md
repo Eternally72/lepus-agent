@@ -33,20 +33,6 @@
 - [会话内的指代与更正](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/session-memory-m08.md)
 - [记忆更新策略比较](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/session-memory-codex.md)
 
-**四层记忆与原子记录**
-
-- [四层记忆的读取与存储](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-architecture.md)
-- [逐层检查来源、领域与画像](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-layers.md)
-- [从发言追踪到资料库](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-live-content.md)
-- [长对话中的状态变更](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-live-audit.md)
-- [提取与检索的对照实验](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-layer-optimization.md)
-- [记忆构建与回放](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-rebuild.md)
-- [原子记忆的补提](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-l0.md)
-- [引文与关系审核](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-semantics.md)
-- [原话完整性与情境归并](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-episodes.md)
-- [从原话到画像的内容核对](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-content-audit.md)
-- [画像纠错与时间限定](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/memory-content-followup.md)
-
 ## 工程记录
 
 - [架构审查与场景测试](https://github.com/Eternally72/lepus-agent/blob/e08085c2e5e62d494b2eb830bf99e307a7a0f8e0/docs/architecture-review-2026-12-18.md)

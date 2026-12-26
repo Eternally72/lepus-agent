@@ -27,17 +27,14 @@ from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
 from lepus_agent.learning.inbox import describe_inbox
+from lepus_agent.memory.candidates import Candidate, pending
 from lepus_agent.memory.display import describe_due
-from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.engine import MemoryEngine
-from lepus_agent.memory.episodes import describe_episodes
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import Profile, declare, profiles, review_profile
-from lepus_agent.memory.reviews import ReviewItem, pending_reviews
 from lepus_agent.memory.reviews import review as review_memory
 from lepus_agent.memory.store import AtomicStore
-from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.schedules.commands import manage, run_summary
 from lepus_agent.sessions.history import (
@@ -393,11 +390,7 @@ class Conversation:
         mode = self.settings.memory
         graph = ""
         if mode.read != "off" and mode.graph_mode != "off":
-            graph = (
-                " + 跨会话线索"
-                if mode.architecture == "session"
-                else (" + 自适应 PPR" if mode.graph_mode == "auto" else " + PPR")
-            )
+            graph = " + 跨会话线索"
         return f"记忆 {mode.read}/{mode.write}{graph} · 会话仍保存"
 
     def sessions(self) -> list[SessionSummary]:
@@ -535,9 +528,7 @@ class Conversation:
     def collection(self, mode: str | None = None) -> str:
         from .memory.privacy import session_collection
 
-        with self._inspect() as (store, policy):
-            if policy.architecture != "session":
-                raise ValueError("仅会话记忆支持此设置")
+        with self._inspect() as (store, _):
             status = session_collection(
                 store.db, Path(store.workspace), self.session_id, mode
             )
@@ -563,11 +554,9 @@ class Conversation:
                 else automatic_changes(store, policy)
             )
 
-    def candidates(self) -> list[ReviewItem]:
+    def candidates(self) -> list[Candidate]:
         with self._inspect() as (store, policy):
-            return pending_reviews(
-                store.db, Path(store.workspace), policy, now=store.now
-            )
+            return pending(store.db, Path(store.workspace), policy, now=store.now)
 
     def review(
         self,
@@ -589,10 +578,6 @@ class Conversation:
                 target_version=target_version,
             )
 
-    @property
-    def session_mode(self) -> bool:
-        return self._memory_policy().architecture == "session"
-
     def session_details(self, view: str, *, show_ids: bool = True) -> str:
         from .application.session_memory import read_sessions
 
@@ -601,36 +586,6 @@ class Conversation:
         return read_sessions(self.home, Path.cwd(), time()).describe(
             view, show_ids=show_ids
         )
-
-    def episode_details(self, *, show_ids: bool = True) -> str:
-        if self.session_mode:
-            return self.session_details("episodes", show_ids=show_ids)
-        with self._inspect() as (store, policy):
-            if policy.read == "off":
-                raise ValueError("已关闭长期记忆读取")
-            return describe_episodes(store, show_ids=show_ids)
-
-    def topic_details(self, label: str | None = None, *, show_ids: bool = True) -> str:
-        with self._inspect() as (store, policy):
-            if policy.read == "off":
-                raise ValueError("已关闭长期记忆读取")
-            return describe_topics(
-                topics(store, label),
-                lifecycle=policy.lifecycle,
-                config=policy.retrieval,
-                show_ids=show_ids,
-            )
-
-    def domain_details(self, label: str | None = None, *, show_ids: bool = True) -> str:
-        with self._inspect() as (store, policy):
-            if policy.read == "off":
-                raise ValueError("已关闭长期记忆读取")
-            return describe_domains(
-                domains(store, label),
-                lifecycle=policy.lifecycle,
-                config=policy.retrieval,
-                show_ids=show_ids,
-            )
 
     def stale_details(self, *, show_ids: bool = True) -> str:
         with self._inspect() as (store, policy):

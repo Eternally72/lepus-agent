@@ -27,7 +27,6 @@ class RerankingTests(unittest.IsolatedAsyncioTestCase):
     async def ask(self, query="Can you suggest pottery projects?", **opts):
         self.events.clear()
         policy = api.MemoryPolicy(
-            architecture="session",
             write="off",
             retrieval=api.RetrievalConfig(
                 recall_limit=1, max_sources=1, rerank=True, **opts
@@ -59,7 +58,6 @@ class RerankingTests(unittest.IsolatedAsyncioTestCase):
                     "Any suggestions for working with clay?",
                     graph=False,
                     automatic=True,
-                    architecture="session",
                     dense=scores,
                     config=api.RetrievalConfig(wide_recall=wide, candidate_limit=1),
                 ).hits

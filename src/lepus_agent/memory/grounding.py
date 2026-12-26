@@ -64,7 +64,7 @@ def _single_claim(item: Memory) -> Claim | None:
     text = _PREFACE.sub("", normalize(item.content)).rstrip("。.!！")
     if re.search(r"[。.!！;；\n]", text) or "," in text.partition("的")[2]:
         return None
-    return identify(text, text)
+    return identify(text)
 
 
 @dataclass(frozen=True)

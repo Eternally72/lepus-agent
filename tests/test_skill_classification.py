@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
 
 from lepus_agent.application import migrations
+from lepus_agent.application.consolidation import consolidate_memory
 from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.memory.candidates import pending
@@ -29,8 +30,13 @@ PREFERENCE = "我偏好简体中文"
 PROPOSAL = AssistantMessage(
     json.dumps(
         {
-            "candidates": [
-                {"content": PREFERENCE, "evidence": PREFERENCE, "kind": "preference"}
+            "episodes": [
+                {
+                    "title": "回答语言",
+                    "summary": PREFERENCE,
+                    "kind": "preference",
+                    "sources": [1],
+                }
             ]
         },
         ensure_ascii=False,
@@ -194,6 +200,12 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
         await self.turn("请翻译")
         self.complete.side_effect = [DONE, PROPOSAL]
         await self.turn("不对，" + PREFERENCE, mode=REVIEW, memory_policy=MEMORY)
+        await consolidate_memory(
+            Mock(complete=self.complete),
+            home=self.home,
+            workspace=self.root,
+            policy=MEMORY,
+        )
         [candidate] = pending(self.db, self.root, MEMORY)
         [item] = self.store.list()
         self.assertEqual((item.category, item.reason), ("memory", "preference"))
@@ -230,6 +242,12 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
             PREFERENCE,
             memory_policy=MEMORY,
             policy=ToolPolicy(overrides={"read_file": Permission.DENY}),
+        )
+        await consolidate_memory(
+            Mock(complete=self.complete),
+            home=self.home,
+            workspace=self.root,
+            policy=MEMORY,
         )
         self.assertEqual(len(pending(self.db, self.root, MEMORY)), 1)
         self.assertEqual(

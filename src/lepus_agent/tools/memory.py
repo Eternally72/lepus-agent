@@ -1,13 +1,11 @@
 from typing import TYPE_CHECKING
 
 from lepus_agent.memory.display import describe, describe_recall, timestamp
-from lepus_agent.memory.domains import describe_domains, domains
 from lepus_agent.memory.profiles import profiles
 from lepus_agent.memory.provenance import statement_times
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.routes import routes
 from lepus_agent.memory.store import KINDS, RELATIONS
-from lepus_agent.memory.topics import describe_topics, topics
 
 from .base import Permission, Tool, ToolDefinition
 
@@ -76,10 +74,8 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             or (at is not None and history)
         ):
             raise ValueError("提供检索词，history 与 at 不能同时指定")
-        if policy.architecture == "session" and query.startswith(
-            ("entity:", "domain:", "topic:")
-        ):
-            if not query.startswith("entity:") or history or at is not None:
+        if query.startswith("entity:"):
+            if history or at is not None:
                 raise ValueError("请用 entity:名称 查询当前跨会话线索")
             found = routes(
                 store, query.removeprefix("entity:"), limit=policy.retrieval.max_sources
@@ -89,36 +85,18 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             group = found[0]
             track("L1", group.members)
             return group.render(group.members, statement_times(store, group.members))
-        if query.startswith(("topic:", "domain:", "profile:")):
+        if query.startswith("profile:"):
             if history or at is not None:
-                raise ValueError("主题、领域和画像仅支持当前有效记忆")
-            if query.startswith("domain:"):
-                groups = domains(store, query.removeprefix("domain:") or None)
-                track("L2", (m for group in groups for m in group.members))
-                return describe_domains(
-                    groups,
-                    lifecycle=policy.lifecycle,
-                    config=policy.retrieval,
-                    expand_index=True,
-                )
-            if query.startswith("profile:"):
-                user = engine.notes.read("user", bounded=True)
-                key = query.removeprefix("profile:").strip().casefold()
-                selected = [
-                    p
-                    for p in profiles(store, user, discover=False)
-                    if p.active and (not key or p.key == key)
-                ]
-                track(policy.profile_level, (m for p in selected for m in p.sources))
-                return (
-                    "\n".join(p.reference(level=policy.profile_level) for p in selected)
-                    or "暂无生效的结构化画像"
-                )
-            groups = topics(store, query.removeprefix("topic:"))
-            track("L1", (m for group in groups for m in group.members))
-            return describe_topics(
-                groups, lifecycle=policy.lifecycle, config=policy.retrieval
-            )
+                raise ValueError("画像仅支持当前有效记忆")
+            user = engine.notes.read("user", bounded=True)
+            key = query.removeprefix("profile:").strip().casefold()
+            selected = [
+                p
+                for p in profiles(store, user, discover=False)
+                if p.active and (not key or p.key == key)
+            ]
+            track("L2", (m for p in selected for m in p.sources))
+            return "\n".join(p.reference() for p in selected) or "暂无生效的结构化画像"
         if query in ("USER.md", "MEMORY.md"):
             info.update(level="fixed", sources=[])
             return (
@@ -142,7 +120,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             query,
             history=history,
             at=instant,
-            graph=policy.retrieval_graph,
+            graph=policy.graph,
             dense=dense,
             config=policy.retrieval,
             lifecycle=policy.lifecycle,
@@ -155,9 +133,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             Tool(
                 ToolDefinition(
                     "memory_search",
-                    "查关键词、ID、entity:跨会话实体名称、profile:画像键、USER.md 或 MEMORY.md。history 含旧记录，at 查 ISO 时间。"
-                    if policy.architecture == "session"
-                    else "查关键词、ID、topic:主题、domain:领域、profile:画像键、USER.md 或 MEMORY.md。history 含旧记录，at 查 ISO 时间。",
+                    "查关键词、ID、entity:跨会话实体名称、profile:画像键、USER.md 或 MEMORY.md。history 含旧记录，at 查 ISO 时间。",
                     {
                         "type": "object",
                         "properties": {
@@ -169,10 +145,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                         "additionalProperties": False,
                     },
                 ),
-                hybrid
-                if policy.architecture == "session"
-                and (engine.home / "models").is_dir()
-                else search,
+                hybrid if (engine.home / "models").is_dir() else search,
                 Permission.ASK if policy.read == "manual" else Permission.ALLOW,
                 final_answer_on_limit=True,
                 effect="read",
@@ -211,9 +184,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 signal=signal,
                 valid_until=timestamp(valid_until),
                 operation=call_id,
-                card_session=engine.session_id
-                if policy.architecture == "session"
-                else None,
+                card_session=engine.session_id,
             )
         else:
             if policy.read == "off" or not memory_id or type(version) is not int:

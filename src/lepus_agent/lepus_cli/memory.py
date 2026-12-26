@@ -10,14 +10,13 @@ from pathlib import Path
 
 from lepus_agent.application.runtime import open_local_memory
 from lepus_agent.config import Settings, environment, profile_home
+from lepus_agent.memory.candidates import pending
 from lepus_agent.memory.display import (
     describe,
     describe_due,
     describe_recall,
     timestamp,
 )
-from lepus_agent.memory.domains import describe_domains, domains
-from lepus_agent.memory.episodes import describe_episodes
 from lepus_agent.memory.evaluation import Evaluation, evaluate
 from lepus_agent.memory.network import inspect_sessions
 from lepus_agent.memory.notes import MemoryStore
@@ -29,10 +28,9 @@ from lepus_agent.memory.profiles import (
     review_profile,
 )
 from lepus_agent.memory.retrieval import recall
-from lepus_agent.memory.reviews import pending_reviews, review
+from lepus_agent.memory.reviews import review
 from lepus_agent.memory.routes import disconnect
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
-from lepus_agent.memory.topics import describe_topics, topics
 from lepus_agent.memory.transfer import export_file, import_file
 from lepus_agent.provider.base import ProviderError
 from lepus_agent.provider.openai import openai_provider
@@ -81,10 +79,6 @@ def parser() -> argparse.ArgumentParser:
     remove.add_argument("version", type=int)
     remove.add_argument("kind")
     remove.add_argument("name")
-    topic = commands.add_parser("topics", help="浏览项目和全局 L1 主题及来源")
-    topic.add_argument("label", nargs="?")
-    domain = commands.add_parser("domains", help="浏览 L2 领域及证据")
-    domain.add_argument("label", nargs="?")
     profile = commands.add_parser("profile", help="浏览长期画像、冲突和来源")
     profile.add_argument("--rejected", action="store_true", help="包含已拒绝推断")
     declaration = commands.add_parser("declare", help="直接声明或更新一项长期偏好")
@@ -217,25 +211,9 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             apply=args.apply,
             declarations=args.declarations,
         )
-    if cmd in ("connections", "overview") or (
-        cmd == "episodes" and policy.architecture == "session"
-    ):
+    if cmd in ("connections", "overview", "episodes"):
         user = MemoryStore(profile_home() / "memories").read("user", bounded=True)
         return inspect_sessions(store, store.now(), user).describe(cmd)
-    if cmd == "episodes":
-        return describe_episodes(store)
-    if cmd == "topics":
-        return describe_topics(
-            topics(store, args.label),
-            lifecycle=policy.lifecycle,
-            config=policy.retrieval,
-        )
-    if cmd == "domains":
-        return describe_domains(
-            domains(store, args.label),
-            lifecycle=policy.lifecycle,
-            config=policy.retrieval,
-        )
     if cmd == "stale":
         return describe_due(
             store.review_due(args.limit, config=policy.retrieval),
@@ -243,18 +221,14 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
         )
     if cmd == "profile":
         user = MemoryStore(profile_home() / "memories").read("user", bounded=True)
-        return describe_profiles(
-            profiles(store, user), rejected=args.rejected, level=policy.profile_level
-        )
+        return describe_profiles(profiles(store, user), rejected=args.rejected)
     if cmd in ("confirm-profile", "reject-profile"):
         return review_profile(store, policy, args.id, approve=cmd == "confirm-profile")
     if cmd == "candidates":
         return (
             "\n\n".join(
                 c.describe()
-                for c in pending_reviews(
-                    store.db, Path(store.workspace), policy, now=store.now
-                )
+                for c in pending(store.db, Path(store.workspace), policy, now=store.now)
             )
             or "暂无待审核候选"
         )

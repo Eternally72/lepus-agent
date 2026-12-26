@@ -29,11 +29,11 @@ class MemoryCliTests(unittest.TestCase):
             return (err if expected else out).getvalue().strip()
 
     def test_episodes_preserve_repeated_events(self):
-        os.environ["LEPUS_MEMORY_ARCHITECTURE"] = "legacy"
         for date in ("2026-10-01", "2026-11-01"):
             self.command("add", "周末骑行", "--kind", "event", "--occurred", date)
         text = self.command("episodes")
-        self.assertEqual(text.count("L1 情境"), 2)
+        self.assertIn("独立记录", text)
+        self.assertEqual(text.count("周末骑行"), 2)
         for date in ("2026-10-01", "2026-11-01"):
             self.assertIn(date, text)
 
@@ -104,7 +104,7 @@ class MemoryCliTests(unittest.TestCase):
         os.environ["LEPUS_MEMORY_READ"] = "off"
         self.command("list", expected=1)
 
-    def test_domains_and_profile_work_without_model_configuration(self):
+    def test_profiles_work_without_model_configuration(self):
         for topic in ("脚本", "服务"):
             self.command(
                 "add",
@@ -116,10 +116,6 @@ class MemoryCliTests(unittest.TestCase):
                 "--signal",
                 "工具=uv",
             )
-        domain = self.command("domains", "开发")
-        self.assertIn("L2 · 开发", domain)
-        for topic in ("脚本", "服务"):
-            self.assertIn(topic, domain)
         inferred = self.command("profile")
         self.assertIn("待核对", inferred)
         self.command("confirm-profile", inferred.split()[0])
@@ -133,22 +129,8 @@ class MemoryCliTests(unittest.TestCase):
         os.environ["LEPUS_MEMORY_WRITE"] = "off"
         self.command("declare", "工具=uv", expected=1)
         os.environ["LEPUS_MEMORY_READ"] = "off"
-        for cmd in ("domains", "profile"):
+        for cmd in ("connections", "profile"):
             self.assertIn("关闭", self.command(cmd, expected=1))
-
-    def test_topic_listing_collapses_identical_members_but_keeps_label_lookups(self):
-        for text in ("研磨用粗粉。", "水温保持九十度。"):
-            self.command(
-                "add", text, "--topic", "咖啡", "--topic", "法压壶", "--domain", "冲泡"
-            )
-        grouped = self.command("topics")
-        self.assertEqual(grouped.count("研磨用粗粉。"), 1)
-        for name in ("咖啡", "法压壶"):
-            self.assertIn(name, grouped)
-            self.assertIn("水温保持九十度。", self.command("topics", name))
-        summary = self.command("domains")
-        self.assertIn("L1", summary)
-        self.assertNotIn("研磨用粗粉。", summary)
 
     def test_implicit_practice_is_distinct_from_a_confirmed_profile(self):
         for name in ("青禾", "白鹭"):
@@ -162,9 +144,6 @@ class MemoryCliTests(unittest.TestCase):
                 "--domain",
                 "开发",
             )
-        summary = self.command("domains", "开发")
-        self.assertIn("共同记录", summary)
-        self.assertNotIn("已确认", summary)
         profile = self.command("profile")
         self.assertIn("待核对", profile)
         self.assertIn("L2", profile)
@@ -181,7 +160,7 @@ class MemoryCliTests(unittest.TestCase):
         self.assertIn("工具=uv", self.command("profile"))
         self.command("correct", item, "脚本采用 pip", "--version", "1")
         self.assertNotIn("工具=uv", self.command("profile"))
-        self.assertIn("采用 pip", self.command("domains"))
+        self.assertIn("采用 pip", self.command("list"))
         self.assertIn(
             "工具=uv", self.command("get", item, "--history", "--version", "1")
         )

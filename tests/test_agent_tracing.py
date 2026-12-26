@@ -361,11 +361,21 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_success_review_and_accounting_do_not_reveal_content(self):
         entries = [
-            {"content": "青禾用蓝图", "kind": "decision", "evidence": "使用蓝图"},
-            {"content": "青禾备选蓝图", "kind": "fact", "evidence": "使用蓝图"},
+            {
+                "title": "青禾",
+                "kind": "decision",
+                "summary": "青禾用蓝图",
+                "sources": [1],
+            },
+            {
+                "title": "白鹭",
+                "kind": "fact",
+                "summary": "白鹭备选蓝图",
+                "sources": [2],
+            },
         ]
         provider = Scripted(
-            ANSWER, api.AssistantMessage(json.dumps({"candidates": entries}))
+            ANSWER, api.AssistantMessage(json.dumps({"episodes": entries}))
         )
         delivered = []
         result = await self.ask(
@@ -375,7 +385,28 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             on_answer=lambda answer: delivered.append((answer, len(provider.calls))),
         )
         self.assertEqual(delivered, [(result, 1)])
-        main, learning = select(self.events, "model.request")
+        self.assertEqual(
+            data(self.events, "learning.after_turn")["extraction"], "queued"
+        )
+        self.assertEqual(len(select(self.events, "model.request")), 1)
+        await self.ask(
+            Scripted(ANSWER),
+            prompt="白鹭备选蓝图",
+            memory_policy=REVIEW,
+            now=lambda: 18,
+            on_answer=None,
+        )
+        batch = []
+        await api.consolidate_memory(
+            provider,
+            home=self.home,
+            workspace=self.workspace,
+            policy=REVIEW,
+            now=lambda: 20,
+            on_trace=batch.append,
+        )
+        main = select(self.events, "model.request")[0]
+        (learning,) = select(batch, "model.request")
         self.assertEqual((main.data["request"], main.data["purpose"]), (1, "main"))
         self.assertEqual(main.data["parameters"], {"max_tokens": 48})
         self.assertEqual(
@@ -383,22 +414,30 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             (learning.data["request"], learning.data["purpose"]),
-            (2, "memory_extraction"),
+            (1, "memory_extraction"),
         )
         self.assertFalse(learning.data["usage_reported"])
         self.assertIsNone(learning.data["input_tokens"])
         self.assertIsNone(learning.data["total_tokens"])
-        self.assertEqual(data(self.events, "memory.extraction")["count"], 2)
+        self.assertEqual(data(batch, "memory.extraction")["count"], 2)
         total = self.events[-1]
         self.assertEqual(total.kind, "agent.total")
         self.assertTrue(total.data["committed"])
-        self.assertEqual(total.data["usage_coverage"], 0.5)
+        self.assertEqual(total.data["usage_coverage"], 1.0)
         self.assertLessEqual(total.data["answer_latency_ms"], total.elapsed_ms)
-        ids = {e.span_id for e in self.events}
-        self.assertEqual(len(ids), len(self.events))
-        for event in self.events[:-1]:
-            self.assertIn(event.parent_id, ids)
-            self.assertGreaterEqual(event.elapsed_ms, 0)
+        grouped = {}
+        for event in self.events + batch:
+            grouped.setdefault(event.turn_id, []).append(event)
+        self.assertEqual(len(grouped), 3)
+        for trace in grouped.values():
+            ids = {e.span_id for e in trace}
+            self.assertEqual(len(ids), len(trace))
+            roots = {e.span_id for e in trace if e.kind == "agent.total"}
+            for event in trace:
+                if event.span_id not in roots:
+                    self.assertIn(event.parent_id, ids)
+                self.assertGreaterEqual(event.elapsed_ms, 0)
+        self.assertNotEqual(total.turn_id, batch[-1].turn_id)
         with api.open_state(self.home) as db:
             candidates = api.pending(db, self.workspace, REVIEW)
             self.assertEqual(len(candidates), 2)
@@ -416,40 +455,49 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(memory.recorded_at, 99)
                 else:
                     self.assertIsNone(memory)
-                self.assertEqual(self.events[-1].data["source_turn"], total.turn_id)
+                self.assertEqual(self.events[-1].data["source_turn"], candidate.turn_id)
             self.assertFalse(api.pending(db, self.workspace, REVIEW))
         self.assertEqual(
             [e.data["outcome"] for e in select(self.events, "memory.review")],
             ["approved", "rejected"],
         )
-        serialized = json.dumps([asdict(e) for e in self.events], ensure_ascii=False)
+        serialized = json.dumps(
+            [asdict(e) for e in self.events + batch], ensure_ascii=False
+        )
         for secret in ("not-exported", "青禾", "蓝图", "完成", str(self.workspace)):
             self.assertNotIn(secret, serialized)
 
     async def test_learning_cancelled_or_failed_after_commit(self):
-        for failure in (api.ProviderError("private"), asyncio.CancelledError()):
-            with self.subTest(failure=failure):
-                self.events.clear()
-                delivered = []
-                task = self.ask(
-                    Scripted(ANSWER, failure),
-                    memory_policy=REVIEW,
-                    on_answer=delivered.append,
+        delivered = []
+        self.assertEqual(
+            await self.ask(
+                Scripted(ANSWER),
+                memory_policy=REVIEW,
+                on_answer=delivered.append,
+                now=lambda: 1,
+            ),
+            ANSWER.content,
+        )
+        self.assertTrue(data(self.events, "agent.total")["committed"])
+        for failure, status, instant in (
+            (api.ProviderError("private"), "error", 10),
+            (asyncio.CancelledError(), "cancelled", 100000),
+        ):
+            batch = []
+            with self.subTest(status=status), self.assertRaises(type(failure)):
+                await api.consolidate_memory(
+                    Scripted(failure),
+                    home=self.home,
+                    workspace=self.workspace,
+                    policy=REVIEW,
+                    on_trace=batch.append,
+                    now=lambda instant=instant: instant,
                 )
-                if isinstance(failure, asyncio.CancelledError):
-                    with self.assertRaises(asyncio.CancelledError):
-                        await task
-                    self.assertEqual(self.events[-1].status, "cancelled")
-                else:
-                    with self.assertLogs("lepus_agent.memory.candidates"):
-                        self.assertEqual(await task, ANSWER.content)
-                    self.assertEqual(
-                        select(self.events, "memory.extraction")[0].status, "error"
-                    )
-                self.assertTrue(data(self.events, "agent.total")["committed"])
-                self.assertEqual(delivered, [ANSWER.content])
-                with api.open_session(self.home, "same", self.workspace) as session:
-                    self.assertEqual(session.load()[-1].content, ANSWER.content)
+            self.assertEqual(batch[-1].status, status)
+            self.assertFalse(batch[-1].data["committed"])
+        self.assertEqual(delivered, [ANSWER.content])
+        with api.open_session(self.home, "same", self.workspace) as session:
+            self.assertEqual(session.load()[-1].content, ANSWER.content)
 
     async def test_extraction_skips_and_invalid_output(self):
         for options, reason in (
@@ -470,22 +518,19 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
                 data(self.events, "learning.after_turn")["extraction"], reason
             )
             self.assertFalse(select(self.events, "memory.extraction"))
-        for prompt, reason in (("密码=mock", "sensitive"), ("x" * 12000, "budget")):
-            self.events.clear()
-            await self.ask(Scripted(ANSWER), prompt=prompt, memory_policy=REVIEW)
-            self.assertEqual(data(self.events, "memory.extraction")["outcome"], reason)
-            self.assertEqual(len(select(self.events, "model.request")), 1)
-        invalid = '{"candidates":[{"content":"x","evidence":"absent","kind":"fact"}]}'
-        for response, outcome in (
-            ("!", "invalid_response"),
-            (invalid, "invalid_source"),
-            ('{"candidates":[]}', "empty"),
-        ):
-            self.events.clear()
-            provider = Scripted(ANSWER, api.AssistantMessage(response))
-            if outcome == "empty":
-                await self.ask(provider, memory_policy=REVIEW)
-            else:
-                with self.assertLogs("lepus_agent.memory.candidates"):
-                    await self.ask(provider, memory_policy=REVIEW)
-            self.assertEqual(data(self.events, "memory.extraction")["outcome"], outcome)
+        self.events.clear()
+        await self.ask(Scripted(ANSWER), memory_policy=REVIEW)
+        batch = []
+        with self.assertRaises(ValueError):
+            await api.consolidate_memory(
+                Scripted(api.AssistantMessage("!")),
+                home=self.home,
+                workspace=self.workspace,
+                policy=REVIEW,
+                on_trace=batch.append,
+            )
+        self.assertEqual(data(batch, "memory.extraction").get("count", 0), 0)
+        self.assertEqual(batch[-1].status, "error")
+        state = await api.session_memory(home=self.home, workspace=self.workspace)
+        self.assertEqual(state.unprocessed, 1)
+        self.assertFalse(state.sessions or state.profiles)

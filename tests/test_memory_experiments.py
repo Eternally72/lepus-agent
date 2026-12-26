@@ -16,7 +16,7 @@ class ConfigurationTests(unittest.TestCase):
     def test_defaults_and_environment(self):
         self.assertEqual(
             api.MemoryPolicy.from_values({}),
-            api.MemoryPolicy("auto", "explicit", False, True),
+            api.MemoryPolicy("auto", "explicit", "auto", True),
         )
         self.assertEqual(
             api.RetrievalConfig(), api.RetrievalConfig(20, 8, 8, 5, 2, 5, 100, 0.5)
@@ -28,8 +28,6 @@ class ConfigurationTests(unittest.TestCase):
             "LEPUS_BASE_URL": "http://example.invalid",
             "LEPUS_HOME": ".unused-fixture",
             "LEPUS_MAX_STEPS": "5",
-            "LEPUS_MEMORY_TOPICS": "false",
-            "LEPUS_MEMORY_DOMAINS": "false",
             "LEPUS_MEMORY_PROFILES": "false",
             "LEPUS_MEMORY_GRAPH": "true",
             **{f"LEPUS_MEMORY_{k.upper()}": str(v) for k, v in asdict(config).items()},
@@ -42,8 +40,6 @@ class ConfigurationTests(unittest.TestCase):
                 api.MemoryPolicy(
                     graph=True,
                     retrieval=config,
-                    topics=False,
-                    domains=False,
                     profiles=False,
                 ),
             )
@@ -75,7 +71,7 @@ class ConfigurationTests(unittest.TestCase):
         for value in (-1, float("nan"), float("inf"), float("-inf"), True, 1001):
             with self.assertRaisesRegex(ValueError, "GRAPH_WEIGHT"):
                 api.RetrievalConfig(graph_weight=value)
-        for name in ("TOPICS", "DOMAINS", "PROFILES", "GRAPH_WEIGHT", "GRAPH_HOPS"):
+        for name in ("PROFILES", "GRAPH_WEIGHT", "GRAPH_HOPS"):
             with self.assertRaisesRegex(ValueError, name):
                 api.MemoryPolicy.from_values({"LEPUS_MEMORY_" + name: "invalid"})
 
@@ -260,7 +256,6 @@ class MemoryExperiments(unittest.TestCase):
             self.store,
             "Can you suggest pottery projects?",
             automatic=True,
-            architecture="session",
             graph=False,
             dense={topic.rowid: 0.78, incidental.rowid: 0.32},
             config=api.RetrievalConfig(candidate_limit=1, recall_limit=1),
@@ -324,7 +319,6 @@ class MemoryExperiments(unittest.TestCase):
             self.store,
             "What outdoor activities have I tried?",
             automatic=True,
-            architecture="session",
             graph=False,
             dense={a.rowid: 0.81, b.rowid: 0.61, c.rowid: 0.18},
         )
@@ -396,15 +390,11 @@ class MemoryExperiments(unittest.TestCase):
             )
         claim = api.declare(self.store, "语言=中文")
         self.assertEqual(self.events[-1].data["action"], "declare")
-        for topics, domains, profiles, expected in (
-            (False, False, False, ["L0", "L0"]),
-            (True, False, False, ["L0", "L1"]),
-            (False, True, False, ["L0", "L2"]),
-            (False, False, True, ["L3", "L0", "L0"]),
-            (True, True, False, ["L0", "L2"]),
-            (True, True, True, ["L3", "L0", "L2"]),
+        for profiles, expected in (
+            (False, ["L0", "L0"]),
+            (True, ["L2", "L0", "L0"]),
         ):
-            engine = self.engine(topics=topics, domains=domains, profiles=profiles)
+            engine = self.engine(profiles=profiles)
             engine.prepare("青禾绘图语言")
             refs = engine.context_references()
             self.assertEqual([ref.level for ref in refs], expected)
@@ -414,13 +404,14 @@ class MemoryExperiments(unittest.TestCase):
             )
         engine = self.engine(retrieval=api.RetrievalConfig(max_sources=1))
         engine.prepare("青禾绘图")
-        self.assertEqual([ref.level for ref in engine.context_references()], ["L3"])
+        self.assertEqual([ref.level for ref in engine.context_references()], ["L2"])
         self.assertIn(
             "max_sources", {d["reason"] for d in self.events[-1].data["dropped"]}
         )
         self.day = 1
-        self.assertFalse(api.topics(self.store))
-        self.assertFalse(api.domains(self.store))
+        engine = self.engine(profiles=False)
+        engine.prepare("青禾绘图")
+        self.assertFalse(engine.context_references())
         self.assertEqual(len(api.profiles(self.store)), 1)
         self.assertFalse(any(self.transactions))
 

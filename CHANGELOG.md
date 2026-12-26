@@ -20,5 +20,5 @@
 ### 安装与数据
 
 - [安装版](docs/install.md)默认使用 `~/.lepus/`，源码版沿用仓库中的 `.env` 和 `.lepus/`。两者不会自动迁移配置或密钥。
-- 终端默认自动整理获准的对话，可能产生额外模型费用。可用 `--memory-write explicit` 改为显式写入。直接使用 [Python API](docs/python-api.md) 时需单独指定会话记忆策略。
+- 终端默认自动整理获准的对话，可能产生额外模型费用。可用 `--memory-write explicit` 改为显式写入。[Python API](docs/python-api.md#检查三层会话记忆) 默认显式写入，由调用方决定何时整理。开发版调用方请移除架构选择参数，改用 `session_memory()` 查看三层内容。
 - 首次打开已有资料库时会执行 SQLite 迁移。早期版本可能无法读取升级后的数据库。升级前请关闭所有 Lepus 进程并备份完整资料目录。

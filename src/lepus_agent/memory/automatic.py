@@ -122,7 +122,7 @@ def publish(store: AtomicStore, draft: Draft, quotes: str, batch: str) -> Memory
 def _latest(
     store: AtomicStore, policy: MemoryPolicy
 ) -> list[tuple[Memory, int | None, str | None]]:
-    if policy.architecture != "session" or policy.read == "off":
+    if policy.read == "off":
         raise ValueError("请先启用会话记忆读取")
     rows = store.db.execute(
         f"""SELECT {COLUMNS}, c.previous, c.action FROM {TABLES}

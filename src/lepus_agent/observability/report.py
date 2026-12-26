@@ -32,7 +32,6 @@ _STAGES = {
     "memory.upper": "上层记忆",
     "memory.references": "记忆引用",
     "memory.extraction": "记忆提取",
-    "memory.extraction.attempt": "尝试提取",
     "memory.search": "搜索记忆",
     "memory.write": "写入记忆",
     "turn.step": "步骤",
