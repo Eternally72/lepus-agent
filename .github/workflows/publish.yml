@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "留空检查构建和安装。上传至 PyPI 时填写指向 main 当前提交的版本标签，例如 v0.1.0"
+        description: "留空检查构建和安装。上传至 PyPI 时填写指向 main 当前提交的版本标签，例如 v1.0.0"
         type: string
         required: false
         default: ""

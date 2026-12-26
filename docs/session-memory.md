@@ -114,7 +114,7 @@ Lepus 会保存对话历史，并从允许整理的对话中提取可跨会话�
 
 默认的关键词检索无需下载权重。MiniLM 用语义相似度补充候选，重排模型按问题与候选内容重新打分。任一模型都可以独立使用。模型文件放在[资料目录](install.md#配置与数据目录)的 `models/` 下。下文的相对路径以资料目录为起点。
 
-在源码仓库运行 `uv sync --locked --extra semantic` 安装两种模型共用的依赖。使用 wheel 时，在虚拟环境中执行 `python -m pip install "./lepus_agent-0.1.0-py3-none-any.whl[semantic]"`。
+在源码仓库运行 `uv sync --locked --extra semantic` 安装两种模型共用的依赖。使用 wheel 时，在虚拟环境中执行 `python -m pip install "./lepus_agent-1.0.0-py3-none-any.whl[semantic]"`。
 
 ### 本地 MiniLM
 
