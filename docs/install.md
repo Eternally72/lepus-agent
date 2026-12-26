@@ -2,6 +2,8 @@
 
 Lepus 是一款本地优先的个人 AI 助手，提供命令行和全屏终端两种界面。你可以在终端里提问、查询公开资料、阅读项目文件，或把重复的操作整理成技能。
 
+当前提供 GitHub 源码安装和本地 wheel 安装。首个 PyPI 版本仍在准备中。未来从包索引安装前，请确认项目页指向 [Eternally72/lepus-agent](https://github.com/Eternally72/lepus-agent)。
+
 ## 直接从 GitHub 安装
 
 准备好 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 [Git](https://git-scm.com/downloads)。在任意目录运行以下命令，uv 会从[公开仓库](https://github.com/Eternally72/lepus-agent)的默认分支安装，自动准备 Python 和独立环境。
@@ -25,6 +27,10 @@ uv tool install --python 3.14.6 ./lepus_agent-0.1.0-py3-none-any.whl
 ```sh
 python -m pip install ./lepus_agent-0.1.0-py3-none-any.whl
 ```
+
+## PyPI 正式上架后
+
+上架后只需运行 `uv tool install lepus-agent`，无需 Git。若 uv 选中的 Python 版本过低，可加上 `--python 3.14.6`。在已有的 Python 3.14.6 或更高版本虚拟环境中也可以使用 `pip install lepus-agent`。更新 PyPI 版使用 `uv tool upgrade lepus-agent` 或 `python -m pip install --upgrade lepus-agent`。
 
 ## 第一次使用
 

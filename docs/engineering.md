@@ -90,9 +90,32 @@ sh scripts/check.sh sandbox
 
 - `offline` 检查 Ruff、版本、架构边界、数据库迁移、全量回归与全新安装。架构和迁移用例也包含在全量测试内，计数不重复相加。缺少隔离后端时部分测试会跳过。
 - `sandbox` 要求 [Linux 隔离组件](usage.md#断网沙箱)和 systemd 用户会话可用。条件不足时失败。发布前两项都要复查，普通离线通过不能代替隔离验收。
-- GitHub Actions 在 PR、主分支推送、版本标签和手动触发时运行离线检查。手动触发与版本标签额外运行严格沙箱检查。工作流只读仓库，不发布制品。
+- [Lepus CI](../.github/workflows/ci.yml) 在 PR、主分支推送、版本标签和手动触发时运行离线检查。手动触发与版本标签额外运行严格沙箱检查。CI 只读仓库，不发布制品。
 
-日常变更记在 [更新记录](../CHANGELOG.md) 的“未发布”下。准备正式版本时，在 `pyproject.toml` 修改版本，执行 `uv lock`，为该版本建立 `## vX.Y.Z` 章节并保留空的未发布章节。使用 `RELEASE_TAG=vX.Y.Z sh scripts/check.sh offline` 检查标签与项目版本、锁文件和记录一致。再从干净环境执行严格沙箱验收。发布标签和上传制品是独立操作，本轮未发布 v0.2.0。
+日常变更记在 [更新记录](../CHANGELOG.md) 的“未发布”下。准备正式版本时，在 `pyproject.toml` 修改版本，执行 `uv lock`，为该版本建立 `## vX.Y.Z` 章节并保留空的未发布章节。使用 `RELEASE_TAG=vX.Y.Z sh scripts/check.sh offline` 检查标签与项目版本、锁文件和记录一致。再从干净环境执行严格沙箱验收。
+
+### PyPI 演练与发布
+
+[发布工作流](../.github/workflows/publish.yml)仅支持手动触发。合并 PR、推送 `main`、创建标签都不会上传软件包。要演练，在 GitHub Actions 中选择 **PyPI → Run workflow**，分支选 `main`，**将 tag 留空**。演练会复用 CI、构建和安装发行包，检查包描述与哈希。不会上传构建产物或申请 PyPI 令牌。
+
+本地可以在空目录中构建和核对同一对文件。首次使用需先安装依赖并下载 Twine。
+
+```sh
+uv sync --locked
+out=$(mktemp -d)
+uv build --offline --out-dir "$out"
+.venv/bin/python scripts/smoke_install.py --dist-dir "$out"
+uvx --from twine==7.0.0 twine check --strict "$out"/*.whl "$out"/*.tar.gz
+sha256sum "$out"/*.whl "$out"/*.tar.gz
+```
+
+发行目录只接收当前版本的一份源码包和一份 wheel。检查会比对包内的源码、终端资源、包描述和元数据，并在隔离环境中启动四个入口。出现额外文件、过期版本、重复条目或检测到的模型密钥时停止。PyPI 项目介绍来自 [docs/pypi.md](pypi.md)，请使用绝对链接。
+
+**正式发布需单独确认。** 在 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) 中绑定项目 `lepus-agent`、仓库 `Eternally72/lepus-agent`、工作流 `publish.yml` 和环境 `pypi`。建议在 GitHub 将该环境的部署来源限定为 `main`。无需仓库长期令牌。
+
+1. 确认待发布代码已合入 `main`，并将对应的版本标签推送至该提交。
+2. 手动运行同一工作流，选择 `main` 并填写完整标签。工作流要求标签、项目版本、更新记录和本次运行的提交一致。只有上传任务能申请短期发布凭据，它接收本次构建并验证的两个文件，不再执行源码或重新构建。
+3. 在 PyPI 核对公开文件和 SHA-256，用空环境验证短安装命令与 `lepus /help`。首发成功后再将中英文首页和安装指南的默认入口切至 PyPI。如果上传中断，先核对已上架文件，勿覆盖或盲目重发。
 
 ## Q06 安装验收与排查
 

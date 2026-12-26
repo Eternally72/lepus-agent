@@ -2,7 +2,9 @@
 
 ## 未发布
 
-工程整理基线为 [37ec4f5](https://github.com/Eternally72/lepus-agent/commit/37ec4f5993352271156dbc00d9eba58702bd5aab)。当前包版本仍为 `0.1.0`。
+## v0.1.0
+
+首个发行包包含行式 CLI、全屏 TUI、会话记忆、技能库和本地工具。安装与配置见[安装指南](docs/install.md)，工程整理基线为 [37ec4f5](https://github.com/Eternally72/lepus-agent/commit/37ec4f5993352271156dbc00d9eba58702bd5aab)。
 
 ### 终端
 
