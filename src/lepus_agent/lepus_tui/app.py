@@ -358,8 +358,6 @@ class LepusApp(App[None]):
             if request.name in (
                 "/memory",
                 "/episodes",
-                "/topics",
-                "/domains",
                 "/profile",
                 "/connections",
             ):

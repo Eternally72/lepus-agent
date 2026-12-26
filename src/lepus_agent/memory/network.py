@@ -10,6 +10,7 @@ from .profiles import Profile, resolve_profiles
 from .provenance import Evidence, approved_spans
 from .routes import Connection, connections
 from .store import COLUMNS, TABLES, AtomicStore, Memory
+from .temporal import time_label
 
 
 @dataclass(frozen=True)
@@ -85,8 +86,10 @@ class SessionMemory:
                         marker = "假设" if span.role == "hypothesis" else "原话"
                         lines.append(f"  {marker}「{span.quote}」")
             if self.notes:
-                lines.append(f"\n独立记录与旧版记忆 · {len(self.notes)} 条")
-                lines.extend(m.content for m in self.notes)
+                lines.append(f"\n独立记录 · {len(self.notes)} 条")
+                for m in self.notes:
+                    stamp = time_label(m.kind, m.occurred_at, None)
+                    lines.append(f"{stamp} {m.content}".strip())
             return "\n".join(lines)
         if view == "connections":
             lines = []
@@ -108,7 +111,7 @@ class SessionMemory:
         if self.user:
             lines.append("## USER.md\n" + self.user)
         lines.extend(
-            p.reference(show_ids=show_ids, level="L2")
+            p.reference(show_ids=show_ids)
             + (
                 " · 两个独立会话提供依据"
                 if p.status == "supported" and len(self.supporting_cards(p)) == 2

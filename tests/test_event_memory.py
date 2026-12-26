@@ -22,7 +22,7 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.home = self.workspace / "profile"
         self.scope = {"home": self.home, "workspace": self.workspace}
         self.now = 1800000000.0
-        self.policy = api.MemoryPolicy(architecture="session", write="auto")
+        self.policy = api.MemoryPolicy(write="auto")
         self.model = Mock(complete=AsyncMock())
 
     async def say(self, text, *replies, sid="a", **opts):
@@ -347,9 +347,7 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def chain(self, ambiguous=False):
-        self.policy = api.MemoryPolicy(
-            architecture="session", write="auto", graph="auto"
-        )
+        self.policy = api.MemoryPolicy(write="auto", graph="auto")
         steps = [
             (
                 "星桥项目请了飞鱼剧团演出。",

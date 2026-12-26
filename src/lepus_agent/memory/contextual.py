@@ -97,6 +97,8 @@ def _weight_sessions(store: AtomicStore, hits: list[Hit], query: set[str]) -> li
         by_turn = turns[s.session_id]
         by_turn[s.turn_id] = max(by_turn.get(s.turn_id, 0), scores[key])
         origins[key].add((s.session_id, s.turn_id))
+    if not origins:
+        return hits
     top = {
         sid: sorted(t.items(), key=lambda pair: -pair[1])[:5]
         for sid, t in turns.items()

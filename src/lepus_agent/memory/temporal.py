@@ -87,24 +87,6 @@ def event_day(text: str, kind: str, anchor: float) -> float | None:
     return None
 
 
-def effective_day(text: str, anchor: float) -> float | None:
-    """A date mention alone does not establish when a new state takes effect."""
-    match = _DAY.search(text)
-    if not match or not (
-        re.match(r"\s*(?:起|开始|生效|启用)", text[match.end() :])
-        or re.search(
-            r"\b(?:from|effective(?: as of)?|starting)\s*$",
-            text[: match.start()],
-            re.IGNORECASE,
-        )
-    ):
-        return None
-    day = calendar_day(text, anchor)
-    return midnight(day) if day else None
-
-
-# Remove question boilerplate before ranking on the subject. A date alone
-# must not become a lexical match with the same relative phrase in another week.
 _CN_MONTHS = [
     "一",
     "二",

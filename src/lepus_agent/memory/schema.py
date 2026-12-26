@@ -331,3 +331,13 @@ PREDICTION_FEEDBACK = (
     """CREATE TRIGGER feedback_replaced AFTER UPDATE OF messages,workspace,session_id ON turns
        BEGIN DELETE FROM memory_feedback WHERE turn_id=old.turn_id; END""",
 )
+
+# Approved records, provenance and memory_edges are independent of these
+# retired lookup hashes and suggestions between unapproved candidates.
+SESSION_EVIDENCE = (
+    "DROP TRIGGER reject_candidate_links",
+    "DROP TABLE memory_link_proposals",
+    "DROP TABLE memory_claims",
+    "DROP INDEX versions_by_domain",
+    "ALTER TABLE memory_candidates RENAME COLUMN topics TO entity_names",
+)

@@ -116,11 +116,7 @@ class TurnRecorder:
         self, count: int, prompt: str, memory: MemoryEngine, *, allow_recent: bool
     ) -> str:
         digest = summarize_prefix(self.session, count)
-        if (
-            allow_recent
-            and memory.policy.architecture == "session"
-            and memory.policy.read == "auto"
-        ):
+        if allow_recent and memory.policy.read == "auto":
             return recent(memory.store, self.session.session_id, prompt, count, digest)
         return digest
 

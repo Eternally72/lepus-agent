@@ -302,7 +302,6 @@ async def run_agent(
                         skills=skill_policy,
                         tools=policy,
                         budget=budget,
-                        now=now,
                         trace=trace,
                         diagnostics=learning,
                     )

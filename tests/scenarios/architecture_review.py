@@ -18,6 +18,7 @@ from openai import AsyncOpenAI
 
 from lepus_agent.application.inspection import inspect_skills
 from lepus_agent.application.runtime import open_session
+from lepus_agent.application.session_memory import session_memory
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.lepus_tui.app import LepusApp
@@ -111,11 +112,15 @@ async def interrupt(root):
         chat = Conversation(
             "daily",
             {},
-            {"LEPUS_MEMORY_WRITE": "review", "LEPUS_MEMORY_ARCHITECTURE": "legacy"},
+            {"LEPUS_MEMORY_WRITE": "review"},
         )
         app = LepusApp(chat)
         async with app.run_test() as pilot:
             app.editor.load_text("项目使用 uv")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.turn is None
+            app.editor.load_text("/consolidate")
             await pilot.press("enter")
             await asyncio.wait_for(waiting.wait(), timeout=3)
             await pilot.press("escape")
@@ -124,10 +129,11 @@ async def interrupt(root):
             saved = read_history(chat.home, "daily", root)
             assert saved[-1].content == "已完成核对"
             assert len(app.query(".assistant")) == 1 and len(chat.history) == 2
-            assert "学习已中止" in str(app.query_one(".notice").content)
+            state = await session_memory(home=chat.home, workspace=root)
+            assert state.unprocessed == 1 and not state.sessions
             return {
                 "events": [e.kind for e in chat.events],
-                "notice": [str(w.content) for w in app.query(".notice")],
+                "queued": state.unprocessed,
                 "answers_visible": len(app.query(".assistant")),
                 "history_messages": len(chat.history),
                 "persisted_messages": len(saved),
@@ -146,8 +152,7 @@ async def requests(root):
         if '"quote"' in messages[0].content:
             calls.append("quote")
             return AssistantMessage('{"quote":"标题应该短一点"}')
-        calls.append("memory")
-        return AssistantMessage('{"candidates":[]}')
+        raise AssertionError("记忆整理不应占用本轮模型请求")
 
     rows = {}
     for prompt in ("项目使用 uv", "不对，标题应该短一点", "不对，标题改为两行", FLOW):

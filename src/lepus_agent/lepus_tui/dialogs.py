@@ -9,7 +9,6 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 
 from lepus_agent.application.runtime import open_registry
-from lepus_agent.memory.links import LinkProposal
 from lepus_agent.sessions.history import SessionSummary
 from lepus_agent.skills import SkillPreview, management
 from lepus_agent.skills.learn_commands import parse_learn
@@ -469,14 +468,12 @@ class MemoryPanel(ModalScreen[None]):
     def __init__(self, chat: Conversation):
         super().__init__()
         self.chat = chat
-        self.session_mode = chat.session_mode
         self.page = 1
         self.index = 0
         self.candidate_id: str | None = None
         self.targets: tuple[tuple[str, int], ...] = ()
         self.target_index = 0
         self.choice: str | None = None
-        self.is_link = False
         self.body = Static(markup=False)
         self.caption = Static(markup=False, classes="title")
         self.actions = Horizontal(id="decisions")
@@ -484,9 +481,7 @@ class MemoryPanel(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
             yield Static(
-                "1待处理 2情境 3摘要 4关联 5画像 6复核 7总览"
-                if self.session_mode
-                else "1待审 2主题 3摘要 4领域 5画像 6复核 7情境",
+                "1待处理 2情境 3摘要 4关联 5画像 6复核 7总览",
                 classes="tabs",
             )
             yield self.caption
@@ -510,54 +505,48 @@ class MemoryPanel(ModalScreen[None]):
         self.choice = None
         self.required_action = None
         self.can_align = False
-        self.is_link = False
         self.query_one("#allow", Button).label = "批准 (Y)"
         self.caption.update(
             (
                 "待审核候选",
-                "L0 会话情境" if self.session_mode else "L1 主题记忆",
+                "L0 会话情境",
                 "当前会话摘要",
-                "L1 跨会话线索" if self.session_mode else "L2 领域记忆",
-                "L2 用户画像" if self.session_mode else "L3 用户画像",
+                "L1 跨会话线索",
+                "L2 用户画像",
                 "待复核记忆",
-                "记忆总览" if self.session_mode else "L1 情境记忆",
+                "记忆总览",
             )[page - 1]
         )
         self.query_one("#allow", Button).disabled = False
         try:
             if page == 1:
                 queue = await asyncio.to_thread(self.chat.candidates)
-                if initial and self.session_mode and not queue:
+                if initial and not queue:
                     await self.action_page(2)
                     return
                 if queue:
                     self.index %= len(queue)
                     item = queue[self.index]
                     self.candidate_id = item.id
-                    self.is_link = isinstance(item, LinkProposal)
-                    if isinstance(item, LinkProposal):
-                        self.query_one("#allow", Button).label = "关联 (Y)"
-                    elif item.stale or item.requires_choice:
+                    if item.stale or item.requires_choice:
                         self.query_one("#allow", Button).disabled = True
                         if not item.stale:
                             self.targets = item.decision.versions
-                    label = "待审核关系" if self.is_link else "待审核候选"
+                    label = "待审核候选"
                     self.caption.update(f"{label}   {self.index + 1} / {len(queue)}")
                     text = item.details(show_ids=False)
-                    if not self.is_link and not item.stale and item.can_align:
+                    if not item.stale and item.can_align:
                         self.can_align = True
                         text = "E 选择建议的实体类型 · Y 确认\n" + text
                     if self.targets:
-                        actions = "U 更新 · C 纠错"
-                        if item.adjustment == "episode":
-                            self.required_action = item.action
-                            actions = "U 更新" if item.action == "update" else "C 纠错"
+                        self.required_action = item.action
+                        actions = "U 更新" if item.action == "update" else "C 纠错"
                         switch = " · T 切换目标" if len(self.targets) > 1 else ""
                         text = f"{actions}{switch} · Y 确认\n" + text
                         self._show_target()
                 else:
                     text = "暂无待审核候选"
-            elif self.session_mode and page in (2, 4, 7):
+            elif page in (2, 4, 7):
                 text = await asyncio.to_thread(
                     self.chat.session_details,
                     {2: "episodes", 4: "connections", 7: "overview"}[page],
@@ -568,16 +557,8 @@ class MemoryPanel(ModalScreen[None]):
                         "\n\n/memory changes 查看最近自动保存 · /memory undo 撤销整批"
                         "\n/memory dismiss 停用上轮推断 · /memory restore 恢复推断"
                     )
-            elif page == 2:
-                text = await asyncio.to_thread(self.chat.topic_details, show_ids=False)
             elif page == 3:
                 text = self.chat.summary()
-            elif page == 4:
-                text = await asyncio.to_thread(self.chat.domain_details, show_ids=False)
-            elif page == 7:
-                text = await asyncio.to_thread(
-                    self.chat.episode_details, show_ids=False
-                )
             elif page == 6:
                 text = self.chat.stale_details(show_ids=False)
             else:
@@ -586,11 +567,9 @@ class MemoryPanel(ModalScreen[None]):
                     self.index %= len(items)
                     profile = items[self.index]
                     self.caption.update(
-                        f"{'L2' if self.session_mode else 'L3'} 用户画像   {self.index + 1} / {len(items)}"
+                        f"L2 用户画像   {self.index + 1} / {len(items)}"
                     )
-                    text = profile.describe(
-                        show_ids=False, level="L2" if self.session_mode else "L3"
-                    )
+                    text = profile.describe(show_ids=False)
                     if profile.status in (
                         "inferred",
                         "supported",
@@ -674,9 +653,5 @@ class MemoryPanel(ModalScreen[None]):
         except TURN_ERRORS as exc:
             self.notify(str(exc), severity="warning")
         else:
-            self.notify(
-                "已保存记忆"
-                if self.page == 1 and approve and not self.is_link
-                else message
-            )
+            self.notify("已保存记忆" if self.page == 1 and approve else message)
         await self.action_page(self.page)

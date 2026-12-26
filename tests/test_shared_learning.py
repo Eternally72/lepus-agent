@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
 
+from lepus_agent.application.consolidation import consolidate_memory
 from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.memory import candidates
@@ -24,8 +25,13 @@ DONE = AssistantMessage("已完成")
 EXTRACTION = AssistantMessage(
     json.dumps(
         {
-            "candidates": [
-                {"content": "项目采用 uv", "kind": "fact", "evidence": "采用 uv"}
+            "episodes": [
+                {
+                    "title": "依赖管理",
+                    "kind": "fact",
+                    "summary": "项目采用 uv",
+                    "sources": [1],
+                }
             ]
         }
     )
@@ -55,6 +61,12 @@ class SharedLearningTests(unittest.IsolatedAsyncioTestCase):
             **kwargs,
         )
         self.assertEqual(answer, DONE.content)
+        await consolidate_memory(
+            Mock(complete=self.complete),
+            home=self.home,
+            workspace=self.root,
+            policy=MEMORY,
+        )
         return self.events[-1].turn_id
 
     async def test_failed_observation_cannot_reroute_a_procedure_to_memory(self):
@@ -81,7 +93,8 @@ class SharedLearningTests(unittest.IsolatedAsyncioTestCase):
             return EXTRACTION
 
         self.complete.side_effect = provider
-        await self.turn(FACT)
+        with self.assertRaisesRegex(ValueError, "来源"):
+            await self.turn(FACT)
         self.assertFalse(candidates.pending(self.db, self.root, MEMORY))
 
     async def test_stale_or_cross_domain_reviews_cannot_promote_data(self):
@@ -167,7 +180,7 @@ class SharedLearningTests(unittest.IsolatedAsyncioTestCase):
         await self.turn(FACT)
         [item] = candidates.pending(self.db, self.root, MEMORY)
         with self.db:
-            self.db.execute("UPDATE memory_candidates SET topics='[\"another\"]'")
+            self.db.execute("UPDATE memory_candidates SET entity_names='[\"another\"]'")
         with self.assertRaises(ValueError):
             candidates.decide(self.db, self.root, MEMORY, item.id, approve=True)
         self.assertFalse(self.db.execute("SELECT 1 FROM memories").fetchone())
@@ -183,7 +196,8 @@ class SharedLearningTests(unittest.IsolatedAsyncioTestCase):
             return EXTRACTION
 
         self.complete.side_effect = provider
-        await self.turn(FACT)
+        with self.assertRaisesRegex(ValueError, "来源"):
+            await self.turn(FACT)
         self.assertFalse(candidates.pending(self.db, self.root, MEMORY))
         self.assertFalse(reviews.pending(self.registry))
 

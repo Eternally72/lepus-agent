@@ -391,16 +391,14 @@ def complete(
                 quotes,
                 d.kind,
                 tuple(name for _, name in d.entities),
-                "",
                 d.signal,
                 _proposal=d.binding,
-                adjustment="episode",
                 occurred_at=d.occurred_at,
             )
             inserted = db.execute(
                 """INSERT INTO memory_candidates
-                (id,turn_id,fingerprint,content,evidence,kind,topics,domain,signal,created_at,review_digest,proposal)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(turn_id,fingerprint) DO NOTHING""",
+                (id,turn_id,fingerprint,content,evidence,kind,entity_names,signal,created_at,review_digest,proposal)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(turn_id,fingerprint) DO NOTHING""",
                 (
                     c.id,
                     c.turn_id,
@@ -408,8 +406,7 @@ def complete(
                     c.content,
                     c.evidence,
                     c.kind,
-                    json.dumps(c.topics),
-                    "",
+                    json.dumps(c.entity_names),
                     c.signal,
                     now,
                     _review_digest(source, c),

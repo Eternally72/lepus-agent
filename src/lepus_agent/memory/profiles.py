@@ -14,7 +14,7 @@ from .choices import enduring_change, inference_signal, personal_choice
 from .evidence import independent
 from .policy import MemoryPolicy
 from .profile_hints import verify_choices
-from .selection import pending_retractions
+from .selection import disputed_versions
 from .store import (
     COLUMNS,
     TABLES,
@@ -101,7 +101,7 @@ class Profile:
             )
         )
 
-    def reference(self, *, show_ids: bool = True, level: str = "L3") -> str:
+    def reference(self, *, show_ids: bool = True) -> str:
         state = {
             "declared": "明确声明",
             "confirmed": "已确认",
@@ -112,13 +112,13 @@ class Profile:
         }[self.status]
         scope = "项目" if self.workspace else "全局"
         mark = f" · {self.conflict}" if self.conflict else ""
-        heading = f"{level} · {scope} · {state}{mark} · {self.signal}"
+        heading = f"L2 · {scope} · {state}{mark} · {self.signal}"
         if not show_ids:
             return heading
         versions = " ".join(f"[{m.id} v{m.version}]" for m in self.sources)
         return f"{heading} {versions}"
 
-    def describe(self, *, show_ids: bool = True, level: str = "L3") -> str:
+    def describe(self, *, show_ids: bool = True) -> str:
         evidence = "\n".join(m.content for m in self.sources if not m.declared)
         prefix = f"{self.id} · " if show_ids else ""
         reason = ""
@@ -126,7 +126,9 @@ class Profile:
             reason = f"\n{self.hint} 有相同选择，请核对是否适合长期使用。"
         elif self.sources and not self.sources[0].signal:
             reason = "\n依据来自不同场景下的选择。"
-        return f"{prefix}{self.reference(show_ids=show_ids, level=level)}{reason}\n{evidence}".rstrip()
+        return (
+            f"{prefix}{self.reference(show_ids=show_ids)}{reason}\n{evidence}".rstrip()
+        )
 
 
 def declare(store: AtomicStore, signal: str, *, shared: bool = False) -> Memory:
@@ -304,7 +306,7 @@ def resolve_profiles(
 ) -> list[Profile]:
     """Resolve independent keys using the same read snapshot as the given views."""
     claims = _claims(store, discover=discover)
-    paused = pending_retractions(store, (m for p in claims for m in p.sources))
+    paused = disputed_versions(store, (m for p in claims for m in p.sources))
     if paused:
         claims = [
             replace(p, conflict="本人选择待纠错")
@@ -385,14 +387,10 @@ def review_profile(
     )
 
 
-def describe_profiles(
-    items: list[Profile], *, rejected: bool = False, level: str = "L3"
-) -> str:
+def describe_profiles(items: list[Profile], *, rejected: bool = False) -> str:
     return (
         "\n\n".join(
-            item.describe(level=level)
-            for item in items
-            if rejected or item.status != "rejected"
+            item.describe() for item in items if rejected or item.status != "rejected"
         )
         or "暂无结构化画像"
     )

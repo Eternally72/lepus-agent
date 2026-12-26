@@ -61,7 +61,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         status, index, _ = self.cli("/memory")
         self.assertEqual(status, 0)
-        self.assertIn("/topics", index)
+        self.assertIn("/episodes", index)
         self.assertIn("/review", index)
         self.assertIn("/memory changes", index)
         self.assertIn("/memory undo", index)
@@ -96,7 +96,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
             app.editor.load_text("/help")
             await pilot.press("enter")
-            self.assertIn("/topics", app.screen.text)
+            self.assertIn("/episodes", app.screen.text)
             self.assertNotIn("/approve", app.screen.text)
             self.complete.assert_not_awaited()
 
@@ -105,13 +105,13 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
         menu = Menu("cli")
         menu.update("/t", 2)
-        expected = ["/tasks", "/task", "/tools", "/topics"]
+        expected = ["/tasks", "/task", "/tools"]
         self.assertEqual([item.value for item in menu.items], expected)
         for value in [*expected, "/tasks"]:
             draft = menu.key("tab")
             self.assertEqual(draft, (value, len(value)))
             menu.update(*draft)
-        self.assertEqual(menu.key("shift+tab"), ("/topics", 7))
+        self.assertEqual(menu.key("shift+tab"), ("/tools", 6))
         self.assertEqual(menu.key("escape"), ("/t", 2))
         menu.update("/t", 2)
         self.assertFalse(menu.items)
@@ -162,7 +162,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             source.send_text("/t\t\t\r")
             self.assertEqual(prompt(), "/task")
             source.send_text("/t\t\x1b[Z\r")
-            self.assertEqual(prompt(), "/topics")
+            self.assertEqual(prompt(), "/tools")
             source.send_text("/tas\x1b[B\r\r")
             self.assertEqual(prompt(), "/task")
             source.send_text("normal text /t\r")

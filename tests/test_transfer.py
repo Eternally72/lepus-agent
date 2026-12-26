@@ -6,7 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lepus_agent.application.runtime import open_session
-from lepus_agent.memory.domains import domains
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.profiles import declare, profiles, review_profile
 from lepus_agent.memory.retrieval import recall
@@ -174,8 +173,7 @@ class TransferTests(unittest.TestCase):
         review_profile(self.src, DEFAULT_POLICY, p.id, approve=True)
         self.export()
         self.commit()
-        [domain] = domains(self.dst)
-        self.assertEqual(domain.label, "乙类")
+        self.assertEqual({m.domain for m in self.dst.recent()}, {"甲类", "乙类"})
         [pending] = profiles(self.dst)
         self.assertEqual(pending.status, "inferred")
         self.assertEqual(pending.signal, "工具=pip")

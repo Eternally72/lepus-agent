@@ -34,7 +34,7 @@ async def main(root):
     workspace.mkdir()
     events = []
     policy = api.MemoryPolicy(
-        write="off", graph=True, topics=False, domains=False, profiles=False,
+        write="off", graph=True, profiles=False,
         retrieval=api.RetrievalConfig(candidate_limit=20, recall_limit=3, max_sources=2),
     )
     day = 0
@@ -327,7 +327,7 @@ answer = await api.run_agent(
 
 - 宿主将每个发言或分块按原始顺序绑定到一个独立的 L0 版本。同一会话使用相同的 `session`，同日不同会话仍需分开。正文以 `text` 结尾，时间与角色可写在正文前缀中供模型区分。发言人可以是姓名，标记个人偏好时用 `user` 和 `assistant` 区分双方。
 - 只将提问时可见的记录交给索引和可选的本地编码器。`DialogueIndex(entries, similarity=scorer)` 中的同步回调接收问题，返回以从零开始的条目位置为键、余弦相似度为值的映射。建议提前在数据库事务外完成文档向量计算。省略回调仅使用 BM25 和文本信息，Lepus 无需安装向量依赖。
-- `graph="auto"` 允许利用同会话前后各两条原文、少量重复专名及推荐请求相关的用户自述补充证据。`graph=False` 关闭扩展。每个邻居仍独立计入 `graph_max_sources`、`max_sources` 和上下文预算。用户偏好提示只对当前推荐请求生效，不写入 L3。
+- `graph="auto"` 允许利用同会话前后各两条原文、少量重复专名及推荐请求相关的用户自述补充证据。`graph=False` 关闭扩展。每个邻居仍独立计入 `graph_max_sources`、`max_sources` 和上下文预算。用户偏好提示只对当前推荐请求生效，不写入长期画像。
 - 在 `auto` 下，点名发言人或汇总用户经历的问题可先探索候选再选入上下文。只用于寻路的中间记录不占正文名额，注入前仍会核对其版本、范围和待审冲突。姓名、书名等重复专名只在出现 2 至 6 条记录时连接。比较问题优先覆盖不同发言人，历史汇总可以取消新鲜度惩罚，当前状态问题仍保留时效排序。
 - 对点名发言人的问题，本地 `similarity` 回调最多调用两次，依次处理原问题和第一人称改写。改写使用原问题中的词，不附加记忆原文。每路仍受 `candidate_limit` 限制。省略编码器时，仍可用词法、专名和邻近发言补查。`graph="on"` 沿用固定扩展。普通 CLI/TUI 资料库不会自动构造对话索引，结构化事实的多跳查询见[记忆使用指南](memory.md#具体属性与间接问题)。
 - `run_agent` 和 `MemoryEngine.prepare` 均支持 `dialogue=`。每次问答核对当前工作区可见的全部 L0 版本，混入其他记录、修订、过期或撤回会使索引失效并回退至常规检索。重建时释放旧索引及外部向量。编号查询和精确别名仍走常规检索。此模式适合有明确边界的只读导入，逐题核对的开销随记录数线性增长。普通资料库、手动搜索和历史查询保持原有路径。
@@ -351,7 +351,7 @@ answer = await api.run_agent(
 
 排序沿用 `graph_seeds`、`graph_neighbors`、`graph_hops` 和 `graph_max_sources`，只处理本轮已召回的笔记，不扩大候选池，不创建持久关系。已启用会话多样性、已找到图路径、精确别名查询、历史查询和显式搜索都跳过这一步。
 
-直接调用 `api.recall(..., automatic=True, architecture="session")` 时，会话检索按原话查找个人经历。省略 `architecture` 时保留 `legacy` 的个人问句模板。要验证会话笔记是否补齐另一条来源，可通过 `api.run_agent` 启用 `MemoryPolicy(architecture="session", graph="auto")` 并观察 `context.prepare.injected` 中的 `note_reference` 或 `note_chain`。这一步发生在召回之后。
+`api.recall(..., automatic=True)` 使用自动检索的候选筛选规则。初始命中包含会话卡片时，检索不会沿手工笔记的关系扩展。需要检查跨会话线索及最终引用时，请使用 `MemoryEngine` 或 `run_agent`。
 
 ### 可选的会话重排
 
@@ -361,7 +361,6 @@ answer = await api.run_agent(
 from lepus_agent import api
 
 policy = api.MemoryPolicy(
-    architecture="session",
     graph="auto",
     retrieval=api.RetrievalConfig(rerank=True, wide_recall=False, candidate_limit=20),
 )
@@ -371,7 +370,7 @@ policy = api.MemoryPolicy(
 
 ### 检查三层会话记忆
 
-终端默认使用[三层会话记忆](session-memory.md)。为兼容已有应用，直接调用 `api.run_agent`、`api.MemoryPolicy()` 和 `api.Settings.load()` 仍沿用旧版默认值，未指定会话时创建独立会话。程序需显式选择 `architecture="session"`。默认不启动定时器，调用方决定何时使用模型整理队列。
+Python 与终端共用[三层会话记忆](session-memory.md)。`api.run_agent` 未指定会话时会新建会话。`api.MemoryPolicy()` 默认自动读取、显式写入。使用 `write="auto"` 或 `write="review"` 时，成功提交的获准轮次会进入整理队列。Python 调用方负责调度 `await api.consolidate_memory(...)`。终端默认自动写入，并在启动和运行期间检查队列。
 
 导入有标题的资料时，调用方可把已授权的发言 ID 集合传给 `api.consolidate_memory(..., note_turn_ids={turn_id})`。用 `run_agent(..., on_event=...)` 的完成事件获取 `turn_id`。第一行是标题，后续是正文。标记只对本次领取的自动写入发言生效，分批、分段或重试时需再次传入。其他 ID 不会触发历史扫描。原文仍走同一整理请求、租约和来源校验。自动保存时，笔记保留逐字引文，模型不能将其改为个人偏好。普通聊天无需传入此参数。
 
@@ -386,7 +385,7 @@ from lepus_agent import api
 
 
 async def example():
-    policy = api.MemoryPolicy(architecture="session", write="auto", graph="auto")
+    policy = api.MemoryPolicy(write="auto")
     reply = {
         "episodes": [
             {
@@ -431,7 +430,7 @@ asyncio.run(example())
 
 每张卡的 `event_id` 标识同一事项，`revision` 记录修订顺序，`state`、`draft`、`details` 分别给出状态、能否按草稿处理及有原话支持的字段。用 `state.supporting_cards(profile)` 定位当前画像的原始卡片。用 `api.read_execution(turn_id, home=home, workspace=work)` 只读查询已授权的执行记录。敏感内容行的 `redacted` 为真，调用参数与正文均为空。
 
-正常问答会自动尝试[本地语义检索](session-memory.md#本地-minilm)。在隔离的资料库中可单独检查选入的证据，下面的函数接收启用会话架构的策略与已解析的工作区路径。
+正常问答会自动尝试[本地语义检索](session-memory.md#本地-minilm)。在隔离的资料库中可单独检查选入的证据，下面的函数接收本轮记忆策略与已解析的工作区路径。
 
 ```python
 async def inspect(home, workspace, policy, query):
@@ -457,37 +456,12 @@ async def inspect(home, workspace, policy, query):
 
 对仍需人工处理的变更或 `write="review"` 下生成的候选，先显示 `candidate.details()`。当 `candidate.requires_choice` 为真时，从 `candidate.targets` 选择用户同意的目标版本，调用 `api.decide(db, work, policy, candidate.id, approve=True, action=candidate.action, target_memory_id=target.id, target_version=target.version)`。没有目标或 `candidate.stale` 为真时不能批准变更。普通新增在 `candidate.can_align` 为真且用户同意更换实体类型时可传 `action="align"`。详见[审核说明](session-memory.md#如何纠错和遗忘)。
 
-### 检查四层记忆
-
-在已有事件循环中调用 `api.memory_layers`。示例只输出计数，`state.atoms`、摘录和画像来源会包含原文。
-
-```python
-from pathlib import Path
-from lepus_agent import api
-
-async def inspect(home: Path, workspace: Path):
-    state = await api.memory_layers(home=home, workspace=workspace, include_links=True)
-    print(state.as_of, len(state.atoms), len(state.topics), len(state.domains))
-    print(len(state.evidence), len(state.episodes), len(state.links))
-    print(sum(p.active for p in state.profiles))
-    return state
-```
-
-- `home` 指向资料目录，`workspace` 指定当前项目。使用独立只读连接，不创建会话、不自动迁移、不写回摘要。资料库不存在时返回空快照。可传入 `now` 固定时钟，`policy.read="off"` 时拒绝读取。手写资料在读取数据库前单独读取一次。
-- `atoms` 包含当前项目和全局的有效版本。每个 `Topic` 和 `Domain` 的 `members` 最多 8 条，快照本身没有终端默认的 20 组上限。`Domain.patterns` 给出共同记录、主体和支持版本。通过 `(m.id, m.version)` 将 `sources` 回连至 `atoms`。
-- `include_links` 默认关闭，`state.links` 为空元组。开启后只返回两端都在本次快照中的 `api.Edge`。用 `f"{m.id}/{m.version}"` 对照 `source`、`target`。对称边仅出现一次。`supports` 从结论指向依据。未批准的建议不会作为边返回。
-- `state.evidence` 中的 `Evidence` 通过 `(memory_id, version)` 关联当前原子，含来源轮次、会话、提取开始时刻 `stated_at`、获批引文 `quote` 和可选属性 `claim`。只返回能核验的本项目片段。引文可能包含私人信息，避免将对象序列化到日志。
-- `state.episodes` 按最近发言排列。`Episode.members` 是该段经历的原子，`evidence` 是其获批证据。同轮授权的原话可按当前版本的有效关系归组，与 `include_links` 是否返回边清单无关。只有全组均有同一个发生日时才填写 `occurred_on`，各项日期仍看 `member.occurred_at`。手工事件可单独显示，缺少原始会话时 `session_id` 为空。`api.episodes(store)` 默认返回前 20 组，`episode.describe(show_ids=False)` 可隐藏记忆编号。
-- `Domain.findings` 在该领域的独立证据中查找共同记录。`Pattern.exceptions` 给出同属性的其他取值。`Domain.patterns` 只保留完整证据落在摘录内的结果，`changes` 返回实际发生过版本切换的当前记录。
-- `state.topics` 合并同范围且全部成员版本相同的标签。用 `(topic.label, *topic.aliases)` 查看组内名称。`api.topics(store, label)` 仍支持逐个标签查询。若领域与一个主题完全重合且没有共同记录，`domain.index_topics` 给出主题名，`domain.describe(expand_index=True)` 可展开摘录。
-- `profiles` 包含待核对、已拒绝和冲突项。查看画像时直接核验 L0 的不同选择。`hint` 可为 `L0`、`L1` 或 `L2`，说明证据是否也在同一主题或领域，生效状态只看 `active`。快照反映读取时的状态，变更后应重新读取。
-
 ## 选择入口
 
 | 评测范围 | 公共入口 | 行为 |
 | --- | --- | --- |
 | L0 写入、检索与排序 | `open_local_memory`、`AtomicStore`、`recall`、`assess` | 无需模型。`Recall.hits` 按排名给出 `Hit`，含 `memory`、路径、词法名次、图概率和分数 |
-| 上层记忆 | `memory_layers`、`episodes`、`topics`、`domains`、`profiles`、`declare`、`review_profile` | 基于可见证据计算情境、主题、领域、画像。`profiles` 含未生效条目，使用 `active` 判断 |
+| 会话记忆 | `consolidate_memory`、`session_memory`、`profiles`、`declare`、`review_profile` | 分批整理，按来源查看会话卡片、跨会话线索和画像。使用画像前检查 `active` |
 | 自动选择 | `MemoryEngine(db, home, workspace, turn_id, policy, now=..., on_trace=...)` | 每轮创建实例。调用 `prepare(prompt)` 后读取 `snapshot`、`context_references()`。此处还没有做上下文预算筛选 |
 | 独立循环 | `await run_turn(prompt, provider, ...)` | 返回 `TurnResult`，不写会话。可传 `tools`、`history`、`system_prompt`、`references` 和 `policy`。引用回调可返回 `MemoryReference` 或纯文本 |
 | 完整问答 | `await run_agent(prompt, provider, home=..., workspace=..., ...)` | 返回字符串并提交成功轮次。默认新会话，传相同 `session_id` 续聊。`tool_policy` 与旧参数 `policy` 二选一 |
@@ -557,42 +531,27 @@ with api.open_state(None) as db:
 - `record(content, operation=...)` 在同一轮次支持幂等重放。`revise(id, version, content)` 在业务时间前进后创建新状态。`correction=True` 纠正旧事实，错误版退出历史时点查询。
 - `rate(id, version, confirm=True)` 更新确认时间。`archive(id, version)` 可用 `restore=True` 恢复。`forget(id, version)` 删除该结构化记忆及历史版本，原始会话仍保留。
 - `now` 是返回 Unix 秒的同步函数。`recorded_at` 表示记录时间，`occurred_at` 表示事件发生时间，有效区间是 `[valid_from, valid_until)`。固定时钟适合比较当前生命周期分数。`at` 查询历史时点，`history=True` 浏览版本，两者互斥，均关闭当前生命周期排序。图超时和性能测量始终走真实单调时钟。
-- 候选审核使用 `api.pending(db, workspace, policy, now=now)`。批准返回 `Memory`，拒绝返回 `None`。提取、查看与提交使用同一业务时钟。普通新增、合并和忽略重复来源仍支持 `api.decide(db, workspace, policy, candidate.id, approve=True, now=now)`。
+- 使用 `api.pending(db, workspace, policy, now=now)` 查看待审卡片。提取、查看与提交应使用同一业务时钟。`api.decide` 批准后返回实际写入的 `Memory`，拒绝时返回 `None`。
 
 ## 为 Benchmark 处理待审变更
 
-对比各版本时请分别使用独立的临时资料库。打开旧资料库会触发迁移。需要切回旧版本时，请恢复升级前的副本。
-
-`Candidate.supplemented` 标识本地补提。`Candidate.adjustment` 默认为空字符串，`completed` 表示补齐同一句的限定或从句，`joined` 表示将依附前句的内容合并审核。请展示完整 `candidate.evidence`，一次审核覆盖整段原话。两端获批后，重新调用 `api.pending_links(db, workspace, policy)` 获取当前可审的 `LinkProposal`，向用户展示 `proposal.details(show_ids=False)`。用户作出决定后调用 `api.decide_link(db, workspace, policy, proposal.id, approve=approved)`，其中 `approved` 必须为布尔值。审核时重新校验项目、可见版本及原话。关系审核独立于候选审核，拒绝关系不会删除原子。参见[旧版提取记录](development-plan.md#记忆实验)。
-
-`Candidate.claim` 是可选的 `Claim(entity, attribute, value)`。`candidate.action` 是本地建议，`candidate.targets` 是待比对的可见旧版本。`stale=True` 时仅允许拒绝。`requires_choice=True` 表示不能只传 `approve=True`。下例中的 `old` 为先前批准并保留的 `Memory`，场景策略预先指定这次用户陈述属于状态更新。生产界面中这一步由审核人选择。
+每个实验使用独立资料目录。需要逐条核对时，令 `policy = api.MemoryPolicy(write="review")`，先调用 `run_agent` 保存获准轮次，再单独调用 `consolidate_memory`。尚未整理时，`pending` 可能为空。可以用 `session_memory` 返回的 `unprocessed` 区分队列积压与无新增内容。
 
 ```python
-def approve_update(db, workspace, policy, candidate, old, now, events):
-    if candidate.stale or (old.id, old.version) not in candidate.decision.versions:
-        raise ValueError("审核目标不匹配")
+def approve_change(db, workspace, policy, candidate, old, action, now):
+    if candidate.stale or action not in {"update", "correct"}:
+        raise ValueError("请重新核对候选及操作")
+    if (old.id, old.version) not in candidate.decision.versions:
+        raise ValueError("目标版本未在候选中")
     return api.decide(
-        db, workspace, policy, candidate.id, approve=True,
-        action="update", target_memory_id=old.id, target_version=old.version,
-        now=now, on_trace=events.append,
+        db, workspace, policy, candidate.id, approve=True, now=now,
+        action=action, target_memory_id=old.id, target_version=old.version,
     )
 ```
 
-纠错使用 `action="correct"`。多目标冲突需要点名其中一个目标。不要把模型输出的 ID 或建议动作直接当作授权。模拟审核应预先约定规则并单列未解决冲突。测试操作建议准确率时，先保存决策，再对照标注，避免把正确答案喂给待测逻辑。
+`old` 和 `action` 来自用户已确认的选择，评测时需单独记录模型建议、审核动作与落库结果。跨会话变更可能创建新 ID，按返回的 `(memory.id, memory.version)` 绑定样本，核对新旧卡片的原话与有效期。未确认目标的冲突留待处理。
 
-外部适配器应将返回的 `(memory.id, memory.version)` 绑定到样本来源，更新时可能得到同一 ID 的第 2 版。合并时多个来源可以指向同一版本，使用多值映射并通过 `store.sources(memory)` 核对。切勿将所有候选都假定为独立的 `@1`。
-
-## 对比提取可靠性和时间衰减
-
-```python
-experiment = api.MemoryPolicy(
-    write="review",
-    extraction=api.ExtractionConfig(timeout=25, max_retries=1, retry_delay=2),
-    retrieval=api.RetrievalConfig(freshness_weight=0.10, half_life_fact=180),
-)
-```
-
-复现旧提取配置时用 `timeout=10, max_retries=0`。分开比较延长超时和引入重试的影响。比较排序时固定候选配置，`freshness_weight=0` 保留重要性与可信度，`lifecycle=False` 关闭整套生命周期调整。`assess`、`review_due`、`recall` 均可接收 `config=experiment.retrieval`。自定义 Provider 可抛出 `TransientProviderError` 表示暂时性错误，`ProviderTimeout` 也属于此类。内置 Provider 仅将连接失败、超时和 HTTP 408、429、500、502、503、504 归为可重试。
+比较提取成本时，固定同一组发言和上下文预算，使用 `api.ExtractionConfig(timeout=25)` 设置单次请求上限。通过 `stats` 分开记录自动保存数和待审核数。比较排序时，可用 `api.RetrievalConfig(freshness_weight=0)` 单独关闭时效权重。
 
 ## 更换模型
 

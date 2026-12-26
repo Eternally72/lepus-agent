@@ -97,12 +97,17 @@ class View:
     history: bool = False
     at: float | None = None
     events: EventWindow | None = None
+    standalone: bool = False
 
     def predicate(self) -> tuple[str, tuple]:
         _timestamp(self.at)
         if self.history and self.at is not None:
             raise ValueError("不能同时指定历史记录和查询时点")
         visible = "m.workspace IN ('', ?)"
+        if self.standalone:
+            visible += (
+                " AND NOT EXISTS (SELECT 1 FROM memory_cards c WHERE c.version_id=v.id)"
+            )
         if self.history:
             return visible, (self.workspace,)
         at = time() if self.at is None else self.at
@@ -391,6 +396,7 @@ class AtomicStore:
                 JOIN memory_aliases a ON a.version_id=v.id
                 WHERE a.alias=? AND m.workspace=(SELECT workspace FROM memories WHERE id=?)
                 AND m.id!=? AND m.archived=0 AND v.version=m.version
+                AND NOT EXISTS(SELECT 1 FROM {self.card_sources} WHERE version_id=v.id)
                 ORDER BY v.id DESC LIMIT 5""",
                 (alias, memory_id, memory_id),
             ).fetchall()
@@ -560,28 +566,6 @@ class AtomicStore:
             return written(
                 info, self.get(memory_id, history=True), "merged" if row else "created"
             )
-
-    def merge_source(
-        self, memory_id: str, version: int, *, operation: str, domain: str = ""
-    ) -> Memory:
-        """A reviewed source can fill an empty category, never relabel a fact."""
-        domain, _ = classify(domain, "")
-        key = ("merge", self.workspace, memory_id, version)
-        fingerprint = _fingerprint(*key, domain) if domain else _fingerprint(*key)
-        with self.mutation("merge", operation) as info, write_transaction(self.db):
-            if existing := self._existing(operation, fingerprint):
-                return written(info, existing, "idempotent")
-            item = self._editable(memory_id, version)
-            if item.status() != "active" or item.declared:
-                raise ValueError("只能合并当前有效的项目事实")
-            if domain and not item.domain:
-                self.db.execute(
-                    "UPDATE memory_versions SET domain=? WHERE id=? AND domain=''",
-                    (domain, item.rowid),
-                )
-                item = self.get(memory_id)
-            self._source(item.rowid, operation, fingerprint)
-            return written(info, item, "merged")
 
     def revise(
         self,

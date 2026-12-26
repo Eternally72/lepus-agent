@@ -14,9 +14,7 @@ class RawRecallTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.work = Path(self.enterContext(TemporaryDirectory()))
         self.home = self.work / "home"
-        self.policy = api.MemoryPolicy(
-            architecture="session", write="auto", graph="auto"
-        )
+        self.policy = api.MemoryPolicy(write="auto", graph="auto")
         self.model = Mock(complete=AsyncMock())
         self.trace = []
 

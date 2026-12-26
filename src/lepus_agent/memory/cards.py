@@ -117,7 +117,6 @@ class Draft:
                     "entities": self.entities,
                     "sources": [t.binding() for t in self.turns],
                 },
-                "adjustment": "episode",
                 "targets": self.decision.versions,
                 "action": self.decision.action,
                 "blocked": self.blocked,
@@ -126,7 +125,6 @@ class Draft:
                 "alignment": self.alignment,
                 "seek": self.seek,
                 "effective_at": self.effective_at,
-                "tentative": True,
                 "occurred_at": self.occurred_at,
             },
             ensure_ascii=False,
@@ -446,7 +444,6 @@ def save_card(
             source,
             source.text[start:stop],
             ref["time"],
-            None,
             offset=start,
             role=ref.get("role", "context"),
         )

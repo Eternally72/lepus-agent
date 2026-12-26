@@ -108,19 +108,6 @@ _OTHER_VOICE = re.compile(
 )
 
 
-def scoped_pick(prompt: str, quote: str) -> str | None:
-    """Only a complete two-part choice can restore an omitted project at review."""
-    text = prompt.strip()
-    match = _PERSONAL_PICK.fullmatch(text)
-    if not match or len(match["subject"]) > 40:
-        return None
-    if quote == text or (
-        text.endswith(". " + quote) and quote.lower().startswith("my ")
-    ):
-        return match["subject"]
-    return None
-
-
 def _subject(name: str) -> str:
     # A project with and without its suffix is still one source of preference.
     name = normalize(name)

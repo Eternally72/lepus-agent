@@ -49,19 +49,13 @@ def describe(chat: Conversation, request: Request, surface: Surface) -> str:
         case "/connections":
             return chat.session_details("connections", show_ids=show_ids)
         case "/episodes":
-            return chat.episode_details(show_ids=show_ids)
-        case "/topics":
-            return chat.topic_details(name, show_ids=show_ids)
-        case "/domains":
-            return chat.domain_details(name, show_ids=show_ids)
+            return chat.session_details("episodes", show_ids=show_ids)
         case "/stale":
             return chat.stale_details(show_ids=show_ids)
         case "/profile":
             return (
                 "\n\n".join(
-                    item.describe(
-                        show_ids=show_ids, level="L2" if chat.session_mode else "L3"
-                    )
+                    item.describe(show_ids=show_ids)
                     for item in chat.profile_items()
                     if item.status != "rejected"
                 )

@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 
 from lepus_agent.learning.sources import UserSource, locate_quote
 
-from .claims import Claim
 from .store import AtomicStore, Memory
 
 ROLES = ("context", "fact", "plan", "hypothesis", "preference", "result", "correction")
@@ -42,29 +41,8 @@ class Evidence:
     session_id: str
     stated_at: float
     quote: str = field(repr=False)
-    claim: Claim | None = field(default=None, repr=False)
     previous_turn: str | None = field(default=None, repr=False, compare=False)
     role: str = "context"
-
-
-def _parts(quote: str, claim: Claim | None) -> str | None:
-    if not claim:
-        return None
-    ranges = []
-    for value in (claim.entity, claim.attribute, claim.value):
-        start = quote.find(value)
-        if start < 0 and not (claim.derived and value == claim.attribute):
-            return None
-        ranges.append([start, start + len(value)])
-    return json.dumps([ranges, claim.attribute if claim.derived else None])
-
-
-def _claim(quote: str, parts: str | None) -> Claim | None:
-    if not parts:
-        return None
-    ranges, derived = json.loads(parts)
-    entity, key, value = (quote[a:b] for a, b in ranges)
-    return Claim(entity, derived or key, value, derived=derived is not None)
 
 
 def bind_span(
@@ -73,7 +51,6 @@ def bind_span(
     source: UserSource,
     quote: str,
     stated_at: float,
-    claim: Claim | None,
     *,
     offset: int = 0,
     role: str = "context",
@@ -83,7 +60,7 @@ def bind_span(
     stop += offset
     store.db.execute(
         """INSERT OR IGNORE INTO memory_spans
-        (version_id,turn_id,start,stop,digest,stated_at,parts,role) VALUES(?,?,?,?,?,?,?,?)""",
+        (version_id,turn_id,start,stop,digest,stated_at,role) VALUES(?,?,?,?,?,?,?)""",
         (
             item.rowid,
             source.turn_id,
@@ -91,7 +68,6 @@ def bind_span(
             stop,
             hashlib.sha256(quote.encode()).hexdigest(),
             stated_at,
-            _parts(quote, claim),
             role,
         ),
     )
@@ -144,7 +120,7 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
     )
     rows = store.db.execute(
         f"""SELECT m.id,v.version,s.turn_id,t.session_id,s.stated_at,
-           substr(json_extract(t.messages,'$[0].content'),s.start+1,s.stop-s.start),s.digest,s.parts,
+           substr(json_extract(t.messages,'$[0].content'),s.start+1,s.stop-s.start),s.digest,
            (SELECT p.turn_id FROM turns p WHERE p.session_id=t.session_id AND p.workspace=t.workspace
             AND p.id<t.id ORDER BY p.id DESC LIMIT 1),{role}
         FROM memory_spans s JOIN memory_versions v ON v.id=s.version_id
@@ -157,7 +133,7 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
         (*params, store.workspace, json.dumps(ids)),
     )
     return tuple(
-        Evidence(*row[:6], _claim(row[5], row[7]), row[8], row[9])
+        Evidence(*row[:6], row[7], row[8])
         for row in rows
         if row[5] and hashlib.sha256(row[5].encode()).hexdigest() == row[6]
     )

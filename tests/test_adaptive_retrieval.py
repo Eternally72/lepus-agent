@@ -27,7 +27,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(policy.retrieval.graph_max_sources, 0)
         self.assertEqual(policy.retrieval.max_per_session, 3)
         self.assertEqual(policy.retrieval.diversity_keep_top, 2)
-        self.assertEqual(api.MemoryPolicy().graph_mode, "off")
+        self.assertEqual(api.MemoryPolicy().graph_mode, "auto")
         self.assertEqual(api.MemoryPolicy(graph=True).graph_mode, "on")
         parser = terminal_parser("test", "test")
         for argv, expected in (
@@ -78,6 +78,26 @@ class AdaptiveTests(unittest.TestCase):
         result = api.recall(self.store, query, graph="auto", **options)
         self.graph = self.events[-1].data["graph"]
         return [h.memory for h in result.hits]
+
+    def test_note_expansion_stays_outside_session_cards(self):
+        card = self.store.record(
+            "山茶质检单通过", aliases=["同名"], card_session="east"
+        )
+        note = self.store.record("west77 的采购单", aliases=["同名"])
+        self.assertFalse(
+            self.db.execute(
+                "SELECT 1 FROM memory_edges WHERE src=? OR dst=?",
+                (card.rowid, card.rowid),
+            ).fetchone()
+        )
+        # Even a pre-existing edge must not act as a cross-session reference.
+        self.store.link(note, card, "depends_on")
+        self.store.link(card, self.middle, "depends_on")
+        self.assertEqual(self.search("west77 依赖什么？"), [note])
+        self.assertEqual(self.search("山茶质检单依赖什么？"), [card])
+        self.assertEqual(
+            self.search("jade27 依赖什么？"), [self.start, self.middle, self.end]
+        )
 
     def test_exact_lookup_uses_no_graph_and_dependency_follows_only_its_edges(self):
         for question in ("青橘批次谁签收？", "Who received jade27?"):
@@ -661,19 +681,13 @@ class AdaptiveTests(unittest.TestCase):
             relation="depends_on",
         )
         engine = self.engine()
-        for label, level in (("码头", "L1"), ("船运", "L2")):
-            with self.subTest(level=level):
+        for label in ("码头", "船运"):
+            with self.subTest(label=label):
                 engine.prepare(f"{label} K3R71P 的接收人是谁？")
                 refs = engine.context_references()
                 self.assertEqual([r.sources for r in refs], [((exact.id, 1),)])
                 self.assertNotIn("春叶", "".join(r.content for r in refs))
-                self.assertIn(
-                    (level, "identifier_mismatch"),
-                    {
-                        (r["level"], r["reason"])
-                        for r in self.events[-1].data["dropped"]
-                    },
-                )
+                self.assertEqual({r.level for r in refs}, {"L0"})
         for question in (
             "码头 K3R71P 和 K3R71PX 的区别",
             "船运 K3R71P 的前置条件",
@@ -683,7 +697,7 @@ class AdaptiveTests(unittest.TestCase):
             ids = {k for r in engine.context_references() for k, _ in r.sources}
             self.assertEqual(ids, {near.id, exact.id})
 
-    def test_group_cannot_reintroduce_a_budgeted_graph_hit(self):
+    def test_explicit_relation_stays_within_graph_budget(self):
         before = self.store.record("检查票据", domain="船运")
         other = api.AtomicStore(self.db, self.root, "another", now=lambda: 10)
         start = other.record(
@@ -692,7 +706,6 @@ class AdaptiveTests(unittest.TestCase):
         engine = self.engine(graph_max_sources=0)
         engine.prepare("船运 白露站的前置条件")
         self.assertEqual([h.memory for h in engine.snapshot.hits], [start, before])
-        self.assertIsNotNone(engine.group)
         self.assertEqual(
             [r.sources for r in engine.context_references()], [((start.id, 1),)]
         )
@@ -728,12 +741,17 @@ class SessionDiversityTests(unittest.IsolatedAsyncioTestCase):
         items = []
         for index, session in enumerate(("alpha", "beta", "beta")):
             text = f"海鸥编号 {index}"
-            candidate = {"content": text, "evidence": text, "kind": "fact"}
+            candidate = {
+                "title": "海鸥",
+                "summary": text,
+                "kind": "fact",
+                "sources": [2 if index == 2 else 1],
+            }
             model = Mock(
                 complete=AsyncMock(
                     side_effect=[
                         api.AssistantMessage("好"),
-                        api.AssistantMessage(json.dumps({"candidates": [candidate]})),
+                        api.AssistantMessage(json.dumps({"episodes": [candidate]})),
                     ]
                 )
             )
@@ -745,6 +763,9 @@ class SessionDiversityTests(unittest.IsolatedAsyncioTestCase):
                 session_id=session,
                 memory_policy=policy,
                 now=lambda: 10,
+            )
+            await api.consolidate_memory(
+                model, home=home, workspace=root, policy=policy, now=lambda: 10
             )
             (pending,) = api.pending(db, root, policy, now=lambda: 10)
             items.append(

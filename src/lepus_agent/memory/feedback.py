@@ -33,11 +33,7 @@ def prediction_feedback(
     store: AtomicStore, policy: MemoryPolicy, session_id: str, *, restore: bool = False
 ) -> str:
     """Dismiss only the last completed turn or undo this session's last dismissal."""
-    if (
-        policy.architecture != "session"
-        or policy.read == "off"
-        or policy.write == "off"
-    ):
+    if policy.read == "off" or policy.write == "off":
         raise ValueError("请先启用会话记忆读写")
     with new_transaction(store.db, write=True):
         # A later unrelated answer must never redirect a dismissal to an older one.

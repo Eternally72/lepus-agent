@@ -14,14 +14,6 @@ from .store import COLUMNS, TABLES, AtomicStore, Memory
 type Pair = tuple[int, int]
 
 
-def _origin(a: Memory, b: Memory) -> str:
-    if a.domain and a.domain == b.domain:
-        return "L2"
-    if set(a.aliases).intersection(b.aliases):
-        return "L1"
-    return "L0"
-
-
 def verify_choices(
     store: AtomicStore, confirmed: Iterable[Pair], *, discover: bool
 ) -> Iterator[tuple[str, str, tuple[Memory, ...]]]:
@@ -51,7 +43,7 @@ def verify_choices(
         if turn.startswith("import-"):
             continue
         entry = observation(item)
-        if not entry or not entry.personal:
+        if not entry:
             continue
         if chat or operation.startswith("review-"):
             original = UserSource.load(store.db, store.workspace, turn)
@@ -87,4 +79,4 @@ def verify_choices(
                 (r for m in pattern.sources for r in evidence[m.rowid]), limit=2
             )
             if len(sources) == 2:
-                yield _origin(*sources), pattern.statement, sources
+                yield "不同场景", pattern.statement, sources

@@ -2,7 +2,6 @@
 
 from .application.agent import resume_task, run_agent
 from .application.consolidation import consolidate_memory
-from .application.memory_layers import MemoryLayers, memory_layers
 from .application.migrations import open_state
 from .application.runtime import open_local_memory, open_registry, open_session
 from .application.schedule_history import (
@@ -23,12 +22,9 @@ from .memory.claims import Claim
 from .memory.conflict import Decision
 from .memory.dialogue import DialogueTurn
 from .memory.dialogue_index import DialogueIndex
-from .memory.domains import Domain, domains
 from .memory.engine import MemoryEngine
-from .memory.episodes import Episode, episodes
 from .memory.feedback import prediction_feedback
 from .memory.lifecycle import Signals, assess
-from .memory.links import LinkProposal, decide_link, pending_links
 from .memory.network import Card, SessionGraph, SessionMemory
 from .memory.patterns import Observation, Pattern
 from .memory.policy import ExtractionConfig, MemoryPolicy, RetrievalConfig
@@ -39,7 +35,6 @@ from .memory.retrieval import Hit, Recall, recall
 from .memory.routes import Connection, disconnect
 from .memory.snapshot import Edge
 from .memory.store import AtomicStore, Clock, Memory
-from .memory.topics import Topic, topics
 from .observability.history import (
     RunSummary,
     UsageSummary,
@@ -133,17 +128,13 @@ __all__ = [
     "Decision",
     "DialogueIndex",
     "DialogueTurn",
-    "Domain",
     "Edge",
-    "Episode",
     "Evidence",
     "ExecutionEntry",
     "ExtractionConfig",
     "Hit",
-    "LinkProposal",
     "Memory",
     "MemoryEngine",
-    "MemoryLayers",
     "MemoryPolicy",
     "MemoryReference",
     "Message",
@@ -188,7 +179,6 @@ __all__ = [
     "ToolPolicy",
     "ToolReceipt",
     "ToolResult",
-    "Topic",
     "TraceEvent",
     "TransientProviderError",
     "TurnResult",
@@ -205,12 +195,9 @@ __all__ = [
     "create_schedule",
     "create_skill_draft",
     "decide",
-    "decide_link",
     "declare",
     "discard_task",
     "disconnect",
-    "domains",
-    "episodes",
     "evaluate_workflow",
     "install_plugin",
     "list_plugins",
@@ -219,7 +206,6 @@ __all__ = [
     "list_schedules",
     "list_tasks",
     "list_workflows",
-    "memory_layers",
     "open_local_memory",
     "open_registry",
     "open_session",
@@ -227,7 +213,6 @@ __all__ = [
     "openai_provider",
     "pause_schedule",
     "pending",
-    "pending_links",
     "prediction_feedback",
     "preview_skill_release",
     "profiles",
@@ -260,7 +245,6 @@ __all__ = [
     "skill_material_from_turns",
     "token_balance",
     "tool_grants",
-    "topics",
     "undo_automatic",
     "usage_summary",
     "workflow_evaluation",

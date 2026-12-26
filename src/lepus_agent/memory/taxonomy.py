@@ -96,38 +96,6 @@ def compatible_fields(details, entities):
     }
 
 
-_AREAS = (
-    (
-        "软件测试",
-        {"测试", "testing", "software testing"},
-        re.compile(
-            r"测试框架|单元测试|自动化测试|\b(?:test(?:ing)? framework|unit tests?|test suite)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "依赖管理",
-        {"python", "tooling", "包管理", "dependency management", "package management"},
-        re.compile(
-            r"依赖管理|包管理器|\b(?:dependency|package) manage(?:r|ment)\b",
-            re.IGNORECASE,
-        ),
-    ),
-)
-
-
-def suggested_domain(label: str, quote: str) -> str:
-    """Require one unambiguous cue in this atom, never just a broad label."""
-    matches = [
-        name
-        for name, aliases, cue in _AREAS
-        if (not label or label in aliases) and cue.search(quote)
-    ]
-    return matches[0] if len(matches) == 1 else label
-
-
-# Equivalences are local to a stated activity. A model's key alone cannot
-# establish the scope, and ambiguous preferences must stay out of inference.
 _THEME_KEYS = {
     "主题",
     "界面主题",
