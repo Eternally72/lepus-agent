@@ -31,11 +31,21 @@ uv run --locked python tests/scenarios/runtime_observability.py
 uv run --locked python -m unittest tests.test_provider tests.test_commands tests.test_task_verification tests.test_task_resume tests.test_run_history tests.test_agent_tracing tests.test_memory -q
 ```
 
+## 版本约定
+
+Lepus 的首个正式版本为 `1.0.0`。Python 包使用 `X.Y.Z`，Git 标签和更新记录使用 `vX.Y.Z`。版本递增遵循[语义化版本](https://semver.org/lang/zh-CN/)，兼容性以公开的 Python API、终端命令和配置为准。
+
+| 版本 | 适用范围 |
+| --- | --- |
+| `1.0.1`、`1.0.2` | 修复问题、改善性能或可用性，保持已有接口和用法兼容 |
+| `1.1.0` | 集中发布一批向后兼容的新功能，或引入一项重要能力 |
+| `2.0.0` | 引入不兼容变更，例如删除公开接口或改变现有参数的含义。更新记录中列出迁移步骤 |
+
+日常变更记在 [CHANGELOG](../CHANGELOG.md) 的“未发布”下。定版时运行 `uv version X.Y.Z` 同步项目和锁文件，更新文档中的 wheel 文件名，将本次变更移到对应的 `## vX.Y.Z` 章节并保留“未发布”标题。用 `RELEASE_TAG=vX.Y.Z sh scripts/check.sh offline` 校验版本、锁文件和更新记录。
+
 ## 构建与安装验收
 
 `pyproject.toml` 声明项目名称、版本和入口，`uv.lock` 固定开发环境依赖。[包介绍](pypi.md)随发行文件分发，请为仓库中的图片和文档使用绝对链接。
-
-日常更新记在 [CHANGELOG](../CHANGELOG.md) 的“未发布”下。准备发布时更新项目版本，执行 `uv lock` 并整理对应的 `## vX.Y.Z` 章节。保留“未发布”标题。用 `RELEASE_TAG=vX.Y.Z sh scripts/check.sh offline` 校验版本号、锁文件和更新记录。
 
 在仓库根目录执行以下命令。构建使用独立的输出目录，首次运行需要下载依赖和 Twine。
 
@@ -54,7 +64,7 @@ sha256sum "$out"/*.whl "$out"/*.tar.gz
 
 ```sh
 uv build --wheel
-.venv/bin/python scripts/smoke_install.py --wheel dist/lepus_agent-0.1.0-py3-none-any.whl
+.venv/bin/python scripts/smoke_install.py --wheel dist/lepus_agent-1.0.0-py3-none-any.whl
 ```
 
 ## PyPI 发布

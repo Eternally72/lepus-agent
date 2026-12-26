@@ -18,13 +18,13 @@ lepus /help
 如果已有 wheel 文件，进入文件所在目录后用 uv 安装，无需 Git。
 
 ```sh
-uv tool install --python 3.14.6 ./lepus_agent-0.1.0-py3-none-any.whl
+uv tool install --python 3.14.6 ./lepus_agent-1.0.0-py3-none-any.whl
 ```
 
 也可以在 Python 3.14.6 或更高版本的虚拟环境中使用 pip。
 
 ```sh
-python -m pip install ./lepus_agent-0.1.0-py3-none-any.whl
+python -m pip install ./lepus_agent-1.0.0-py3-none-any.whl
 ```
 
 ## 第一次使用

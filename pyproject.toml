@@ -1,6 +1,6 @@
 [project]
 name = "lepus-agent"
-version = "0.1.0"
+version = "1.0.0"
 description = "A local-first personal AI agent with a CLI, a full-screen terminal UI and persistent memory"
 readme = "docs/pypi.md"
 authors = [{ name = "Eternally72" }]
