@@ -503,7 +503,7 @@ async def inspect(home: Path, workspace: Path):
 
 - 每个独立实验使用单独的 `home` 和 `workspace`，传入明确的 `Path`。资料目录包含数据库和锁，工作区决定项目范围、`AGENTS.md` 和文件工具的读取范围。不要将真实资料或项目说明复制到夹具里。
 - 共享 `home` 时，不同工作区隔离项目记忆和会话。全局记忆、手写资料和身份仍然共享。同一工作区可以开多个会话测试跨会话召回。并行实验各自创建连接和时钟，避免在等待模型时持有管理锁或数据库事务。
-- `open_local_memory`、`open_registry` 省略工作区时沿用当前目录。`run_agent` 需要显式传入两个目录。CLI、TUI 的 `LEPUS_HOME` 仍需位于项目内。外部 API 允许独立资料目录，并检查资料目录及关键文件的符号链接。
+- `open_local_memory`、`open_registry` 省略工作区时沿用当前目录。`run_agent` 需要显式传入两个目录。CLI 和 TUI 的 `LEPUS_HOME` 限定在[配置根目录](install.md#配置与数据目录)下，安装版以用户主目录为根，源码版以仓库为根。外部 API 允许独立资料目录，并检查资料目录及关键文件的符号链接。
 - `AtomicStore`、`recall` 属于受信宿主操作，适合装载虚构数据。Agent 的读写策略和工具审批由 `run_agent` 应用。关闭写入不会删除已写数据，关闭读取也不会清空会话历史。
 - `MemoryPolicy` 与 `RetrievalConfig` 不可变。默认值和范围见[检索参数](memory.md#检索参数与层级开关)。直接调用 `recall` 时，沿用原有 `graph=True`、`automatic=False`。要复现 Agent 的词法与图排序，请像示例一样显式传入开关。`limit` 优先于 `recall_limit`，旧参数 `graph_timeout` 使用秒并优先于毫秒配置，传 `0` 可验证立即超时降级。
 

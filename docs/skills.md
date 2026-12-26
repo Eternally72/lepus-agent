@@ -243,7 +243,7 @@ CLI 可在 `/skills` 后使用上述独立命令的子命令，例如 `/skills e
 
 ## 在对话中点名使用技能
 
-默认 `LEPUS_SKILL_ACTIVATION=explicit`。在当前项目或全局库中登记并启用技能后，可以在 CLI 或 TUI 输入框键入 `$project-guide 请阅读 README.md`。单次命令使用单引号，避免 shell 展开 `$`。上面的临时库示例退出后不会留下可用技能。
+默认 `LEPUS_SKILL_ACTIVATION=explicit`。在当前项目或全局库中登记并启用技能后，可以在 CLI 或 TUI 输入框键入 `$project-guide 请阅读 README.md`。单次命令使用单引号，避免 shell 展开 `$`。
 
 ```bash
 lepus '$project-guide 请阅读 README.md'
@@ -251,7 +251,7 @@ lepus '$project/project-guide 请阅读 README.md'
 lepus '$global/project-guide 请阅读 README.md'
 ```
 
-- 仅识别输入开头的一个技能名，用空格或换行分隔任务。普通提问不扫描技能库。输入中间的 `$project-guide`、`$HOME` 和金额 `$10` 保持原样。纯数字名称请写全范围，例如 `$project/123`。
+- 输入开头用空格或换行分隔技能名和任务。显式模式下，普通提问不扫描技能库。输入中间的 `$project-guide`、`$HOME` 和金额 `$10` 保持原样。纯数字名称请写全范围，例如 `$project/123`。
 - 找不到、重名、未启用、文件已变化或预算不足时，本轮会给出原因。修改文件后请重新扫描并确认版本。启用新版本后，在下一轮重新点名才会使用它。停用或归档会撤销进行中轮次的授权。即使在工具审批结束前重新启用，原轮次仍会停止。已执行的工具操作不会自动撤销。
 - 选中的 Markdown 正文会完整发送给当前模型，仅在本轮系统提示中使用。会话记录保存去掉点名前缀的任务、工具交互和回答。下一轮需要重新点名。技能不能授予工具权限，也不会运行随附脚本。
 - 在 `.env` 设置 `LEPUS_SKILL_ACTIVATION=off` 后，点名前缀也按普通文本处理。
