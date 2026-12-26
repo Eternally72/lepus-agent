@@ -11,7 +11,7 @@ from lepus_agent.storage.locks import try_exclusive_lock
 from .registry import COMMANDS, canonical_name
 
 PREFERENCE = "command-usage.json"
-_NAMES = {cmd.name for cmd in COMMANDS} - {"/exit"}
+_NAMES = {cmd.name for cmd in COMMANDS} - {"/exit", "/home"}
 
 
 def counts(home: Path | None) -> Counter[str]:

@@ -176,6 +176,15 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         from lepus_agent.commands.completion import Menu
 
         menu = Menu("tui")
+        for surface in ("cli", "tui"):
+            editor = Menu(surface)
+            for prefix, command in (
+                ("/hom", "/home"),
+                ("/sou", "/soul"),
+                ("/profile e", "/profile edit"),
+            ):
+                editor.update(prefix, len(prefix))
+                self.assertEqual(editor.key("tab")[0], command)
         menu.update("/task", 5)
         self.assertEqual(menu.key("space"), ("/task ", 6))
         self.assertEqual(
@@ -383,9 +392,11 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.cli(stdin="/tasks\n/tasks\n/exit\n")
         app = LepusApp(Conversation("private-session"))
         async with app.run_test() as pilot:
+            before = set(self.home.rglob("*"))
             await pilot.press("slash", "t", "tab", "escape")
             self.assertEqual(app.editor.text, "/t")
-            self.assertFalse(self.home.exists())
+            self.assertEqual(set(self.home.rglob("*")), before)
+            self.assertFalse((self.home / "command-usage.json").exists())
             app.editor.load_text("/tools")
             await pilot.press("enter", "escape")
             app.editor.load_text("/help tasks")

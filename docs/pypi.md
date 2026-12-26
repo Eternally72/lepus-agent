@@ -18,6 +18,8 @@ Lepus 需要 Python 3.14.6 或更高版本。若本机默认版本较低，运�
 
 运行 `lepus` 进入命令行，或用 `lepus-tui` 打开全屏对话。首次启动时填写兼容 OpenAI Chat Completions 的服务地址、模型 ID 和 API Key。切换模型时运行 `lepus setup`。只查看命令可以运行 `lepus /help`，无需密钥。
 
+运行 `lepus info` 查看版本、程序源码和数据位置。在对话里输入 `/home` 查看路径，`/profile edit` 填写个人偏好，`/soul` 调整助手风格。编辑时按 `Ctrl+S` 保存，按 `Esc` 取消。偏好和风格跨项目共用，内容可能发送给模型服务。
+
 ## 继续上次的工作
 
 在信任的项目目录中，向支持工具调用的模型提问，然后打开同一会话。

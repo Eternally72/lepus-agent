@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_IDENTITY = (
     "你是 Lepus，一个个人 AI 助手。准确回答用户的问题，需要时使用可用工具。"
 )
+IDENTITY_LIMIT = 4000
 NO_PROGRESS = "工具调用和结果反复出现，没有新信息。说明已有证据和仍无法确认的部分，勿宣称未执行的操作已完成。"
 FINAL_ANSWER = (
     "本轮工具调用已结束。现在只用自然语言回答用户的原问题，禁止再调用工具或输出工具标记。"
@@ -32,14 +33,17 @@ def skill_instructions(skill: ActiveSkill) -> str:
 
 
 def _excerpt(source: TextIO, limit: int) -> str:
-    text = source.read(limit + 1)
-    return (text[:limit] + "\n[已截断]" if len(text) > limit else text).strip()
+    text = source.read(limit + 2)
+    # Markdown editors usually add a final newline, even at the character limit.
+    if len(text) > limit and text[limit:] != "\n":
+        return text[:limit].strip() + "\n[已截断]"
+    return text.strip()
 
 
 def _identity(home: Path) -> str:
     try:
         with (home / "SOUL.md").open(encoding="utf-8") as source:
-            return _excerpt(source, 4000) or DEFAULT_IDENTITY
+            return _excerpt(source, IDENTITY_LIMIT) or DEFAULT_IDENTITY
     except FileNotFoundError:
         return DEFAULT_IDENTITY
 

@@ -47,6 +47,8 @@ COMMANDS = (
         aliases=("/skill",),
     ),
     Command("/setup", "配置模型地址、模型 ID 和 API Key"),
+    Command("/home", "查看资料目录、版本和源码位置"),
+    Command("/soul", "编辑助手的身份和回答风格"),
     Command("/search", "搜索公开资料并列出链接，不调用模型", "关键词", "everyday"),
     Command(
         "/open",
@@ -74,7 +76,7 @@ COMMANDS = (
     Command("/connections", "查看跨会话同名线索"),
     Command("/collection", "本会话的自动整理权限，skip 跳过下一轮", "[on|off|skip]"),
     Command("/consolidate", "整理一批已授权对话，按记忆策略保存", route="consolidate"),
-    Command("/profile", "查看长期画像和来源"),
+    Command("/profile", "查看画像和来源，edit 编辑个人偏好", "[edit]"),
     Command("/stale", "查看待复核记忆"),
     Command("/review", "查看待审核记忆候选和证据", surfaces=LINE),
     Command("/declare", "声明或修改项目偏好", "键=值", surfaces=CLI),
@@ -133,6 +135,14 @@ class Request:
     def route(self) -> str:
         return self.command.route if self.command else "prompt"
 
+    @property
+    def edit_target(self) -> Literal["user", "soul"] | None:
+        if self.name == "/soul":
+            return "soul"
+        if self.name == "/profile" and self.argument == "edit":
+            return "user"
+        return None
+
 
 def parse(text: str, surface: Surface) -> Request:
     """Resolve exact names only. Unknown slash input stays on this device."""
@@ -150,6 +160,8 @@ def parse(text: str, surface: Surface) -> Request:
     if rest and not command.usage:
         raise ValueError(f"用法 {command.name}")
     argument = rest[0] if rest else ""
+    if name == "/profile" and argument not in ("", "edit"):
+        raise ValueError("用法 /profile [edit]")
     if name != command.name:
         # The former bare singular command listed disabled skills as well.
         if name == "/skill" and not rest:

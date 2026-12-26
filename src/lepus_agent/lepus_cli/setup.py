@@ -4,6 +4,7 @@ import getpass
 import sys
 import warnings
 
+from lepus_agent.commands.personal import WELCOME
 from lepus_agent.commands.setup import BASE, KEY, MODEL, ModelSetup
 from lepus_agent.config import service_url
 
@@ -38,6 +39,8 @@ def configure(form: ModelSetup) -> bool:
             file=sys.stderr,
         )
     if len(form.locked) == 3:
+        form.save("", "", "")
+        print(WELCOME, file=sys.stderr)
         return True
     try:
         base = form.base
@@ -71,5 +74,5 @@ def configure(form: ModelSetup) -> bool:
     except EOFError, KeyboardInterrupt:
         print("\n配置已取消", file=sys.stderr)
         return False
-    print("配置已保存。可随时用 /setup 修改。", file=sys.stderr)
+    print("配置已保存。可随时用 /setup 修改。\n" + WELCOME, file=sys.stderr)
     return True

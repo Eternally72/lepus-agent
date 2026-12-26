@@ -396,7 +396,7 @@ class Conversation:
     def sessions(self) -> list[SessionSummary]:
         return list_sessions(self.home, Path.cwd())
 
-    def _memory_policy(self) -> MemoryPolicy:
+    def memory_policy(self) -> MemoryPolicy:
         return MemoryPolicy.from_values(
             environment(expected_home=self.home) | (self.memory_options or {}),
             terminal=True,
@@ -444,7 +444,7 @@ class Conversation:
             with open_registry(self.home) as registry:
                 return describe_inbox(
                     registry,
-                    self._memory_policy(),
+                    self.memory_policy(),
                     self.learning_policy(),
                     show_ids=show_ids,
                 )
@@ -521,7 +521,7 @@ class Conversation:
     @contextmanager
     def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
         # The review UI also works offline, without model credentials.
-        policy = self._memory_policy()
+        policy = self.memory_policy()
         with open_local_memory(self.home) as store:
             yield store, policy
 
@@ -581,7 +581,7 @@ class Conversation:
     def session_details(self, view: str, *, show_ids: bool = True) -> str:
         from .application.session_memory import read_sessions
 
-        if self._memory_policy().read == "off":
+        if self.memory_policy().read == "off":
             raise ValueError("已关闭长期记忆读取")
         return read_sessions(self.home, Path.cwd(), time()).describe(
             view, show_ids=show_ids
@@ -598,11 +598,16 @@ class Conversation:
             )
 
     def profile_items(self) -> list[Profile]:
+        return self.profile_overview()[1]
+
+    def profile_overview(self) -> tuple[str, list[Profile]]:
         with self._inspect() as (store, policy):
             if policy.read == "off":
                 raise ValueError("已关闭长期记忆读取")
             user = MemoryStore(self.home / "memories").read("user", bounded=True)
-            return [item for item in profiles(store, user) if item.status != "rejected"]
+            return user, [
+                item for item in profiles(store, user) if item.status != "rejected"
+            ]
 
     def profile_review(self, profile_id: str, *, approve: bool) -> str:
         with self._inspect() as (store, policy):

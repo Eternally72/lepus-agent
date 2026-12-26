@@ -3,6 +3,7 @@
 from lepus_agent.observability import report
 from lepus_agent.terminal import Conversation
 
+from .personal import installation_info
 from .registry import Request, Surface, help_text
 
 
@@ -22,6 +23,8 @@ def describe(chat: Conversation, request: Request, surface: Surface) -> str:
     show_ids = surface != "tui"
     name = request.argument or None
     match request.name:
+        case "/home":
+            return installation_info(chat.home)
         case "/memory" if name:
             if name in ("dismiss", "restore"):
                 return chat.prediction_feedback(restore=name == "restore")
@@ -53,13 +56,12 @@ def describe(chat: Conversation, request: Request, surface: Surface) -> str:
         case "/stale":
             return chat.stale_details(show_ids=show_ids)
         case "/profile":
+            user, items = chat.profile_overview()
+            entries = "\n\n".join(item.describe(show_ids=show_ids) for item in items)
             return (
-                "\n\n".join(
-                    item.describe(show_ids=show_ids)
-                    for item in chat.profile_items()
-                    if item.status != "rejected"
-                )
-                or "暂无结构化画像"
+                "个人偏好 · USER.md · /profile edit 编辑\n"
+                f"{user or '尚未填写'}\n\n"
+                f"长期画像与来源\n{entries or '暂无结构化画像'}"
             )
         case _:
             raise ValueError("此命令不可用，请输入 /help 查看可用命令")

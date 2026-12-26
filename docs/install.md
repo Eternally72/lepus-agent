@@ -41,10 +41,16 @@ python -m pip install ./lepus_agent-1.0.0-py3-none-any.whl
 
 ## 配置与数据目录
 
+运行 `lepus info`，或在对话中输入 `/home`，就能看到版本、当前工作区、Python 源码目录和本机文件的实际路径。这两条命令无需密钥，也不会创建资料目录。若安装后还找不到 `.lepus`，先运行 `lepus setup` 完成配置。
+
 | 启动方式 | 模型配置 | 会话与记忆 |
 | --- | --- | --- |
 | uv tool 或 pip 安装 | `~/.lepus/.env` | `~/.lepus/state.db` |
 | 在源码仓库运行 | 仓库根目录的 `.env` | 仓库内的 `.lepus/state.db` |
+
+保存模型配置时，Lepus 会创建 `memories/USER.md`、`SOUL.md` 和空白的 `memories/MEMORY.md`。已通过环境变量配置模型的用户可直接启动对话。启动时只补齐缺失的文件，已有内容和手动留空的文件都会保留。会话数据库按需创建。
+
+在 CLI 或 TUI 里可以直接[填写个人偏好和助手风格](usage.md#个人偏好和助手风格)。如需阅读或修改程序，`lepus info` 的「程序源码」一行指向当前运行的 Python 包。安装升级可能替换包内文件，长期修改建议在[源码仓库](development.md)中进行。
 
 启动目录决定文件工具和会话的工作区。安装版不会读取其他项目的 `.env`。密钥以明文保存在本地，向导在 POSIX 系统上以 `0600` 权限保存配置文件。请勿提交或分享资料目录。
 

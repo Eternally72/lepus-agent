@@ -178,8 +178,11 @@ def main() -> None:
             PYTHONNOUSERSITE="1",
         )
         for name, arg, expected in (
+            ("lepus", "info", str(stage / ".lepus" / "memories" / "USER.md")),
+            ("lepus", "/home", str(stage / ".lepus" / "SOUL.md")),
             ("lepus", "/help", "/skills"),
             ("lepus", "/help", "/setup"),
+            ("lepus", "/help profile", "/profile edit"),
             ("lepus", "/sessions", "暂无已完成的会话"),
             ("lepus-tui", "--help", "lepus-tui"),
             ("lepus-memory", "--help", "lepus-memory"),
@@ -197,6 +200,12 @@ def main() -> None:
             )
             if result.returncode or expected not in result.stdout:
                 raise SystemExit(f"{name} {arg} 启动失败 {result.stderr}")
+            if arg == "info" and (
+                "site-packages" not in result.stdout
+                or "安装版" not in result.stdout
+                or (stage / ".lepus").exists()
+            ):
+                raise SystemExit("lepus info 应只读展示实际安装路径")
         if (work / ".lepus/state.db").exists() or (stage / ".lepus/state.db").exists():
             raise SystemExit("只读浏览不应创建资料库")
         profile = stage / ".lepus"
