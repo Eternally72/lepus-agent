@@ -30,8 +30,8 @@ jobs:
 
   sandbox:
     if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-    # Jammy's Bubblewrap 0.6 lacks the nested namespace and tmpfs limits.
-    runs-on: ubuntu-24.04
+    # Use the distribution's Bubblewrap AppArmor profile and cgroup v2 delegation.
+    runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -55,15 +55,6 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           test -S "$XDG_RUNTIME_DIR/bus"
-          systemctl show "user@$(id -u).service" -p Delegate -p DelegateControllers
-          cat /sys/fs/cgroup/cgroup.controllers
-          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
-          systemd-run --user --wait --pipe --collect --expand-environment=no --working-directory="$PWD" /bin/sh -ec '
-            unit=lepus-ci.scope
-            printf probe | systemd-run --user --scope --collect --unit="$unit" \
-              -p CPUQuota=100% -p MemoryMax=512M -p MemorySwapMax=0 -p TasksMax=48 -p RuntimeMaxSec=45s \
-              -- /usr/bin/python3 -I -B -S src/lepus_agent/tools/sandbox/_launch.py "$unit"
-          ' || { sudo journalctl -k --grep='apparmor.*bwrap' -n 4 --no-pager; exit 1; }
           # Start inside the user manager's delegated cgroup, just like a login session.
           systemd-run --user --wait --pipe --collect --working-directory="$PWD" \
             --setenv="PATH=$PATH" /bin/sh scripts/check.sh sandbox
