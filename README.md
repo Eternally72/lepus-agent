@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Eternally72/lepus-agent/actions/workflows/ci.yml"><img alt="Lepus CI" src="https://github.com/Eternally72/lepus-agent/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://pypi.org/project/lepus-agent/"><img alt="PyPI 版本" src="https://img.shields.io/pypi/v/lepus-agent?color=23836e"></a>
   <a href="pyproject.toml"><img alt="Python 3.14.6+" src="https://img.shields.io/badge/Python-3.14.6%2B-3776ab?logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="uv" src="https://img.shields.io/badge/uv-managed-724a87?logo=uv&amp;logoColor=white"></a>
   <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-23836e"></a>
@@ -28,15 +29,17 @@ Lepus 可以读项目文件、查资料，也能接着上次的对话继续工�
 
 ## 快速开始
 
-安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 [Git](https://git-scm.com/downloads) 后，在终端运行以下命令。uv 会为 Lepus 准备独立的 Python 环境。
+用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 从 [PyPI](https://pypi.org/project/lepus-agent/) 安装到独立环境。
 
 ```sh
-uv tool install --python 3.14.6 git+https://github.com/Eternally72/lepus-agent.git
+uv tool install lepus-agent
 ```
+
+Lepus 需要 Python 3.14.6 或更高版本。如果 uv 选中了较早的 Python，运行 `uv tool install --python 3.14.6 lepus-agent`。已有合适的虚拟环境时也可用 `pip install lepus-agent`。
 
 运行 `lepus` 进入命令行，或用 `lepus-tui` 打开全屏对话。首次启动时，填写兼容 OpenAI Chat Completions 的服务地址、模型 ID 和 API Key。需要更换模型时运行 `lepus setup`。
 
-还没有密钥也可以运行 `lepus info` 查看版本、源码位置和资料目录，或用 `lepus /help` 浏览命令。[安装与配置](docs/install.md)涵盖本地 wheel、环境变量和常见问题。
+无需密钥即可运行 `lepus info` 查看版本、源码位置和资料目录，或用 `lepus /help` 浏览命令。用 uv 安装后若找不到 `lepus`，运行 `uv tool update-shell` 并重开终端。更多说明见[安装与配置](docs/install.md)。
 
 ## 在全屏终端继续会话
 
