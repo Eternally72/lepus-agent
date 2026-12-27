@@ -55,6 +55,15 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           test -S "$XDG_RUNTIME_DIR/bus"
+          systemctl show "user@$(id -u).service" -p Delegate -p DelegateControllers
+          cat /sys/fs/cgroup/cgroup.controllers
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
+          systemd-run --user --wait --pipe --collect --working-directory="$PWD" /bin/sh -ec '
+            unit="lepus-ci-$$.scope"
+            printf probe | systemd-run --user --scope --collect --unit="$unit" \
+              -p CPUQuota=100% -p MemoryMax=512M -p MemorySwapMax=0 -p TasksMax=48 -p RuntimeMaxSec=45s \
+              -- /usr/bin/python3 -I -B -S src/lepus_agent/tools/sandbox/_launch.py "$unit"
+          '
           # Start inside the user manager's delegated cgroup, just like a login session.
           systemd-run --user --wait --pipe --collect --working-directory="$PWD" \
             --setenv="PATH=$PATH" /bin/sh scripts/check.sh sandbox
