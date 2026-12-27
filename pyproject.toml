@@ -4,6 +4,8 @@ version = "1.0.0"
 description = "A local-first personal AI agent with a CLI, a full-screen terminal UI and persistent memory"
 readme = "docs/pypi.md"
 authors = [{ name = "Eternally72" }]
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["agent", "terminal", "cli", "tui", "memory", "skills"]
 classifiers = [
     "Environment :: Console",

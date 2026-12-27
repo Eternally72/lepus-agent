@@ -5,9 +5,11 @@ import os
 import subprocess
 import tarfile
 import unittest
+from email.parser import BytesHeaderParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from scripts import smoke_install
 
@@ -36,6 +38,39 @@ class ReleaseTests(unittest.TestCase):
         (self.dist / "stale.whl").touch()
         with self.assertRaisesRegex(SystemExit, "清单"):
             smoke_install.check_dist(self.dist)
+
+    def test_both_packages_include_the_project_mit_license(self):
+        expected = (smoke_install.ROOT / "LICENSE").read_bytes()
+        self.assertTrue(expected.startswith(b"MIT License"))
+        with ZipFile(next(self.dist.glob("*.whl"))) as wheel:
+            metadata = next(
+                n for n in wheel.namelist() if n.endswith(".dist-info/METADATA")
+            )
+            headers = BytesHeaderParser().parsebytes(wheel.read(metadata))
+            self.assertEqual(headers["License-Expression"], "MIT")
+            self.assertEqual(headers.get_all("License-File"), ["LICENSE"])
+            info = metadata.removesuffix("/METADATA")
+            self.assertEqual(wheel.read(f"{info}/licenses/LICENSE"), expected)
+        with tarfile.open(next(self.dist.glob("*.tar.gz"))) as source:
+            license_path = next(n for n in source.getnames() if n.endswith("/LICENSE"))
+            self.assertEqual(source.extractfile(license_path).read(), expected)
+
+    def test_wheel_rejects_substituted_license_or_license_expression(self):
+        wheel = next(self.dist.glob("*.whl"))
+        original = wheel.read_bytes()
+        for suffix in ("/licenses/LICENSE", "/METADATA"):
+            with self.subTest(suffix=suffix):
+                with (
+                    ZipFile(io.BytesIO(original)) as before,
+                    ZipFile(wheel, "w") as after,
+                ):
+                    for item in before.infolist():
+                        data = before.read(item)
+                        if item.filename.endswith(suffix):
+                            data = data.replace(b"MIT", b"BSD-3-Clause")
+                        after.writestr(item, data)
+                with self.assertRaisesRegex(SystemExit, "许可"):
+                    smoke_install.check_wheel(wheel)
 
     def test_sdist_rejects_private_files_even_if_the_wheel_is_clean(self):
         source = next(self.dist.glob("*.tar.gz"))

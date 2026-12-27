@@ -2,7 +2,7 @@
 
 Lepus is a personal AI assistant for the terminal. Ask a question from the command line, continue in full-screen chat and inspect the tool calls behind the answer. Both interfaces share local sessions, memory and skills. The interface is in Chinese.
 
-[简体中文](https://github.com/Eternally72/lepus-agent#快速开始) · [English](https://github.com/Eternally72/lepus-agent/blob/main/README.en.md) · [使用文档](https://github.com/Eternally72/lepus-agent/tree/main/docs)
+[简体中文](https://github.com/Eternally72/lepus-agent#快速开始) · [English](https://github.com/Eternally72/lepus-agent/blob/main/README.en.md) · [使用文档](https://github.com/Eternally72/lepus-agent/tree/main/docs) · [MIT License](https://github.com/Eternally72/lepus-agent/blob/main/LICENSE)
 
 ## 安装
 

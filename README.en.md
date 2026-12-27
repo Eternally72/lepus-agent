@@ -13,6 +13,7 @@
   <a href="https://github.com/Eternally72/lepus-agent/actions/workflows/ci.yml"><img alt="Lepus CI" src="https://github.com/Eternally72/lepus-agent/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="pyproject.toml"><img alt="Python 3.14.6+" src="https://img.shields.io/badge/Python-3.14.6%2B-3776ab?logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="uv" src="https://img.shields.io/badge/uv-managed-724a87?logo=uv&amp;logoColor=white"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-23836e"></a>
 </p>
 
 <p align="center">
@@ -98,6 +99,10 @@ uv sync --locked
 Use `./start_tui.sh` for full-screen chat. A checkout uses its own `.env` and `.lepus/` by default. Run `sh scripts/check.sh offline` for lint, database migrations, tests and a clean install. No model key is required.
 
 [Developer guide](docs/development.md) · [Agent loop](src/lepus_agent/core/loop.py) · [Tracing](docs/observability.md) · [Report an issue](https://github.com/Eternally72/lepus-agent/issues)
+
+## License
+
+Lepus Agent is distributed under the [MIT License](LICENSE). Copyright © 2026 Eternally72.
 
 ---
 
