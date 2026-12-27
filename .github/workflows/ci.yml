@@ -30,7 +30,8 @@ jobs:
 
   sandbox:
     if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-    runs-on: ubuntu-22.04
+    # Use the distribution's Bubblewrap AppArmor profile and cgroup v2 delegation.
+    runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -41,6 +42,19 @@ jobs:
           version: "0.11.28"
           enable-cache: false
       - run: uv python install
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap libseccomp2
+      - name: Prepare Bubblewrap and the runner's systemd user session
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap libseccomp2 dbus-user-session
+          bwrap --version
+          for flag in --disable-userns --assert-userns-disabled --size; do
+            bwrap --help | grep -F -- "$flag"
+          done
+          sudo systemctl start "user@$(id -u).service"
       - name: Require working Linux isolation
-        run: sh scripts/check.sh sandbox
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          test -S "$XDG_RUNTIME_DIR/bus"
+          # Start inside the user manager's delegated cgroup, just like a login session.
+          systemd-run --user --wait --pipe --collect --working-directory="$PWD" \
+            --setenv="PATH=$PATH" /bin/sh scripts/check.sh sandbox
