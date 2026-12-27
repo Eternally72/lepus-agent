@@ -2,6 +2,24 @@
 
 [文档](README.md) · [终端命令](usage.md) · [从源码运行](development.md)
 
+## 从 PyPI 安装
+
+用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 安装 [Lepus Agent](https://pypi.org/project/lepus-agent/)，无需克隆仓库。
+
+```sh
+uv tool install lepus-agent
+```
+
+Lepus 需要 Python 3.14.6 或更高版本。若 uv 选中了更早的版本，可用 `uv tool install --python 3.14.6 lepus-agent` 指定解释器。
+
+已有满足版本要求的虚拟环境时，激活环境后用 pip 安装。
+
+```sh
+python -m pip install lepus-agent
+```
+
+运行 `lepus info` 核对版本与数据路径，不需要 API Key。升级时沿用原安装方式，运行 `uv tool upgrade lepus-agent` 或 `python -m pip install --upgrade lepus-agent`。
+
 ## 从 GitHub 安装
 
 安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 [Git](https://git-scm.com/downloads) 后运行以下命令。uv 会下载所需的 Python 和依赖，并为 Lepus 创建独立环境。
@@ -15,7 +33,7 @@ lepus /help
 
 ## 从 wheel 安装
 
-如果已有 wheel 文件，进入文件所在目录后用 uv 安装，无需 Git。
+从 [GitHub Releases](https://github.com/Eternally72/lepus-agent/releases) 下载 wheel，进入文件所在目录后用 uv 安装。以下命令适用于 v1.0.0。
 
 ```sh
 uv tool install --python 3.14.6 ./lepus_agent-1.0.0-py3-none-any.whl
