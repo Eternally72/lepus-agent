@@ -13,6 +13,7 @@
   <a href="https://github.com/Eternally72/lepus-agent/actions/workflows/ci.yml"><img alt="Lepus CI" src="https://github.com/Eternally72/lepus-agent/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="pyproject.toml"><img alt="Python 3.14.6+" src="https://img.shields.io/badge/Python-3.14.6%2B-3776ab?logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="uv" src="https://img.shields.io/badge/uv-managed-724a87?logo=uv&amp;logoColor=white"></a>
+  <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-23836e"></a>
 </p>
 
 <p align="center">
@@ -96,6 +97,10 @@ uv sync --locked
 全屏入口为 `./start_tui.sh`。源码版默认使用仓库里的 `.env` 和 `.lepus/`。运行 `sh scripts/check.sh offline` 检查代码、迁移、测试和安装包，无需模型密钥。
 
 [开发指南](docs/development.md) · [Agent Loop](src/lepus_agent/core/loop.py) · [运行追踪](docs/observability.md) · [报告问题](https://github.com/Eternally72/lepus-agent/issues)
+
+## 许可证
+
+Lepus Agent 采用 [MIT 许可证](LICENSE)。Copyright © 2026 Eternally72.
 
 ---
 

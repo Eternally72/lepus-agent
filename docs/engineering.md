@@ -58,7 +58,9 @@ uvx --from twine==7.0.0 twine check --strict "$out"/*.whl "$out"/*.tar.gz
 sha256sum "$out"/*.whl "$out"/*.tar.gz
 ```
 
-[安装检查](../scripts/smoke_install.py)要求目录中只有同一版本的 wheel、源码包和可选的 `.gitignore`。脚本对比源文件、终端资源和元数据，拒绝额外文件、重复条目和不匹配的包。检查还会搜索当前环境与仓库 `.env` 中长度至少为 8 的 `LEPUS_API_KEY`。发布前仍应检查是否有其他敏感信息。
+[安装检查](../scripts/smoke_install.py)要求目录中只有同一版本的 wheel、源码包和可选的 `.gitignore`。脚本对比源文件、终端资源和元数据，拒绝额外文件、重复条目和不匹配的包。两个包都必须声明 MIT 许可并附带与仓库 [LICENSE](../LICENSE) 一致的全文。
+
+检查还会搜索当前环境与仓库 `.env` 中长度至少为 8 的 `LEPUS_API_KEY`。发布前仍应检查是否有其他敏感信息。
 
 脚本会在独立环境中安装 wheel，清除继承的模型配置，在空工作区验证 `lepus`、`lepus-tui`、`lepus-memory` 和 `lepus-skill`。单独检查已有 wheel 可以使用以下命令。
 

@@ -46,8 +46,13 @@ def check_wheel(wheel: Path) -> bytes:
     """Reject unexpected files and accidental inclusion of the local model key."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     info = f"lepus_agent-{project['version']}.dist-info"
+    license_file = f"{info}/licenses/LICENSE"
     expected = package_files() | {
-        f"{info}/{name}" for name in ("METADATA", "WHEEL", "RECORD", "entry_points.txt")
+        f"{info}/METADATA",
+        f"{info}/WHEEL",
+        f"{info}/RECORD",
+        f"{info}/entry_points.txt",
+        license_file,
     }
     secrets = model_keys()
     with ZipFile(wheel) as archive:
@@ -58,6 +63,14 @@ def check_wheel(wheel: Path) -> bytes:
             contents = archive.read(entry)
             if any(secret in contents for secret in secrets):
                 raise SystemExit("wheel 中出现了本地模型密钥，禁止分发")
+            if entry.filename == license_file:
+                license_path = ROOT / "LICENSE"
+                if (
+                    license_path.is_symlink()
+                    or not license_path.is_file()
+                    or contents != license_path.read_bytes()
+                ):
+                    raise SystemExit("wheel 中的许可证与仓库 LICENSE 不一致")
             if entry.filename.startswith("lepus_agent/"):
                 source = ROOT / "src" / entry.filename
                 if source.is_symlink() or contents != source.read_bytes():
@@ -70,6 +83,10 @@ def check_wheel(wheel: Path) -> bytes:
             project["requires-python"],
         ):
             raise SystemExit("wheel 名称、版本或 Python 要求与项目不一致")
+        expression = headers.get_all("License-Expression")
+        license_files = headers.get_all("License-File")
+        if expression != [project.get("license")] or license_files != ["LICENSE"]:
+            raise SystemExit("wheel 的许可证声明与项目不一致")
     print(f"wheel 检查通过，共 {len(files)} 个文件。")
     return metadata
 
@@ -88,6 +105,7 @@ def check_dist(dist: Path) -> Path:
 
     metadata = check_wheel(wheel)
     expected = {
+        "LICENSE",
         "PKG-INFO",
         "pyproject.toml",
         project["readme"],
