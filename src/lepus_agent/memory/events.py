@@ -7,6 +7,7 @@ from dataclasses import replace
 from lepus_agent.learning.sources import UserSource
 from lepus_agent.shared.lexical import normalize
 
+from .claims import sentences
 from .conflict import Decision
 from .identifiers import asset_numbers
 from .provenance import unverified_automatic
@@ -21,6 +22,7 @@ _FINAL = {
     "cancelled": r"已(?:经)?取消|取消了|\bcancell?ed\b",
     "failed": r"失败了|已失败|\bfailed\b",
 }
+_OUTCOME = re.compile("|".join(_FINAL.values()), re.IGNORECASE)
 _STEP = re.compile(
     r"完成了?([\u3400-\u9fff]{2,})|\b(?:completed|finished) (?:the|a|an) ([\w -]+)",
     re.IGNORECASE,
@@ -79,14 +81,17 @@ def completed_step(text: str, subject: str) -> str:
     """In 'the exhibition completed the setup', only the setup is complete."""
     if not subject:
         return ""
-    last = re.split(r"[。！？!?；;\n]", text.rstrip("。！？!?；;\n."))[-1]
-    match = _STEP.search(last)
-    if (
-        match
-        and normalize(subject) in normalize(last[: match.start()])
-        and normalize(subject) not in normalize(match[0])
-    ):
-        return match[0].strip()
+    for line in reversed(sentences(text)):
+        match = _STEP.search(line)
+        if (
+            match
+            and not _OUTCOME.search(line, match.end())
+            and normalize(subject) in normalize(line[: match.start()])
+            and normalize(subject) not in normalize(match[0])
+        ):
+            return match[0].strip()
+        if _OUTCOME.search(line):
+            break
     return ""
 
 
@@ -97,19 +102,29 @@ def extract(row, sources):
     details = _fields(row, sources)
     state = row.get("state")
     subject = row.get("subject")
+    # Status can precede a housekeeping note in the same turn or in a batch.
+    update = next(
+        (
+            t
+            for t in reversed(sources)
+            if t.prior is None and (_OUTCOME.search(t.quote) or _STEP.search(t.quote))
+        ),
+        None,
+    )
     if (
-        isinstance(subject, str)
+        update
+        and isinstance(subject, str)
         and row["kind"] in ("event", "experience", "plan")
-        and (step := completed_step(sources[-1].quote, subject))
+        and (step := completed_step(update.quote, subject))
     ):
         details.pop("end", None)
         details.pop("result", None)
         if (
             state == "planned"
-            or sources[-1].role == "plan"
-            or _UNCONFIRMED.search(sources[-1].quote)
+            or update.role == "plan"
+            or _UNCONFIRMED.search(update.quote)
             or re.search(
-                r"计划|打算|预计|\bplan(?:s|ned)?\b", sources[-1].quote, re.IGNORECASE
+                r"计划|打算|预计|\bplan(?:s|ned)?\b", update.quote, re.IGNORECASE
             )
         ):
             details.pop("process", None)
@@ -119,24 +134,16 @@ def extract(row, sources):
         return "ongoing", details, None
     if state in ("planned", "ongoing"):
         return state, details, _occurrence(row["kind"], sources, details)
-    if isinstance(state, str) and state in _FINAL:
-        # A closing statement may precede a housekeeping note. A later denial
-        # or a different outcome must not promote an earlier assertion.
-        for t in reversed(sources):
-            if t.prior is not None or t.role in ("hypothesis", "plan"):
-                continue
-            text = t.quote
-            if not any(
-                re.search(pattern, text, re.IGNORECASE) for pattern in _FINAL.values()
-            ):
-                continue
-            if isinstance(subject, str) and subject and subject not in text:
-                break
-            if re.search(
-                _FINAL[state], text, re.IGNORECASE
-            ) and not _UNCONFIRMED.search(text):
-                return state, details, _occurrence(row["kind"], sources, details)
-            break
+    if (
+        update
+        and update.role not in ("hypothesis", "plan")
+        and isinstance(state, str)
+        and state in _FINAL
+        and (not isinstance(subject, str) or not subject or subject in update.quote)
+        and re.search(_FINAL[state], update.quote, re.IGNORECASE)
+        and not _UNCONFIRMED.search(update.quote)
+    ):
+        return state, details, _occurrence(row["kind"], sources, details)
     return (
         "planned" if row["kind"] == "plan" else "unknown",
         details,

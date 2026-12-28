@@ -282,6 +282,43 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.state, "completed")
         self.assertFalse(event.draft)
 
+    async def test_an_administrative_note_cannot_turn_a_finished_step_into_an_outcome(
+        self,
+    ):
+        step = "冬林项目的音乐会完成了彩排。"
+        for i, (lines, state) in enumerate(
+            (
+                ([step + "场地仍在南厅。"], "ongoing"),
+                ([step, "节目单用蓝色纸张。"], "ongoing"),
+                (["冬林项目的音乐会完成了彩排，音乐会已经结束。"], "completed"),
+                ([step, "音乐会已经结束。"], "completed"),
+            )
+        ):
+            sid = f"concert{i}"
+            for line in lines:
+                await self.say(line, sid=sid)
+            await self.organize(
+                {
+                    "title": "音乐会",
+                    "kind": "event",
+                    "subject": "音乐会",
+                    "summary": lines[0],
+                    "sources": list(range(1, len(lines) + 1)),
+                    "state": "completed",
+                    "result": "完成了彩排" if state == "ongoing" else "已经结束",
+                }
+            )
+            [card] = next(
+                s.cards for s in (await self.view()).sessions if s.session_id == sid
+            )
+            with self.subTest(lines=lines):
+                self.assertEqual(card.state, state)
+                if state == "ongoing":
+                    self.assertNotIn("result", card.details)
+                    self.assertEqual(card.details["process"], "完成了彩排")
+                else:
+                    self.assertEqual(card.details["result"], "已经结束")
+
     async def test_a_step_date_does_not_reschedule_the_main_event(self):
         base = {
             "title": "青禾发布会",
