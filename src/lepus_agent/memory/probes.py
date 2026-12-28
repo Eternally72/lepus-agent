@@ -2,7 +2,9 @@
 
 import json
 import re
+from collections import defaultdict
 from dataclasses import dataclass
+from time import monotonic
 
 from lepus_agent.shared.lexical import match_query, normalize, query_terms
 
@@ -100,20 +102,23 @@ def _nodes(store, *, ids=(), pivot=None, words=(), limit=64):
     return nodes
 
 
-def _pivots(node, seen, words, field):
-    """Prefer a role only when its local clause adds evidence over a namesake."""
-    clauses = normalize(node.evidence.quote).split(",")
-    support = {}
-    for key in node.evidence.entities:
-        if key in seen or key[0] == field:
-            continue
-        local = " ".join(c for c in clauses if mentions(c, key[1]))
-        support[key] = words.intersection(topic_terms(local, key[1]))
-    return [
-        key
-        for key, score in support.items()
-        if not any(score < other for other in support.values())
-    ]
+def _pivots(paths, seen, words, field):
+    """Compare roles across statements, even when they come from different cards."""
+    candidates = []
+    for path in paths:
+        statement = path[-1].evidence
+        clauses = normalize(statement.quote).split(",")
+        for key in statement.entities:
+            if key in seen or key[0] == field:
+                continue
+            local = " ".join(c for c in clauses if mentions(c, key[1]))
+            clues = words.intersection(topic_terms(local, key[1]))
+            candidates.append((key, path, clues))
+    options = defaultdict(list)
+    for key, path, clues in candidates:
+        if not any(clues < other for _, _, other in candidates):
+            options[key].append(path)
+    return options
 
 
 def _supported_paths(paths, words, direct, subjects):
@@ -144,6 +149,7 @@ def probe(store, query, hits, config):
     fields = [k for k, r in _QUESTIONS.items() if re.search(r, query)]
     if depth < 1 or len(fields) != 1 or not hits:
         return ()
+    deadline = monotonic() + config.graph_timeout_ms / 1000
     field = fields[0]
     roots = _nodes(store, ids=[h.memory.rowid for h in hits[: config.graph_seeds]])
     anchor = query_anchor(query, (tag for n in roots for tag in n.evidence.entities))
@@ -167,21 +173,21 @@ def probe(store, query, hits, config):
     if covered == words:
         return ()
     paths = [(n,) for n in roots]
+    limit = min(config.candidate_limit, 64)
     seen = {anchor}
     for _ in range(depth):
-        options = {}
-        for path in paths:
-            for key in _pivots(path[-1], seen, words, field):
-                options.setdefault(key, []).append(path)
-        if not options or len(options) > 2:
+        if len(paths) > 64 or monotonic() >= deadline:
+            return ()
+        options = _pivots(paths, seen, words, field)
+        if not options or len(options) > min(5, config.graph_neighbors):
             break
         seen.update(options)
         paths = []
         answers = []
         for pivot, parents in options.items():
-            for n in _nodes(
-                store, pivot=pivot, words=words, limit=min(config.candidate_limit, 64)
-            ):
+            for n in _nodes(store, pivot=pivot, words=words, limit=limit):
+                if monotonic() >= deadline:
+                    return ()
                 for parent in parents:
                     if any(p.item.id == n.item.id for p in parent):
                         continue
@@ -201,8 +207,11 @@ def probe(store, query, hits, config):
                                 tuple(p.evidence for p in path),
                             )
                         )
-                    elif len(paths) < 8:
+                    elif len(paths) <= limit:
                         paths.append(path)
         if answers:
-            return _supported_paths(answers, words, covered, subjects)
+            eligible = _supported_paths(answers, words, covered, subjects)
+            return eligible if monotonic() < deadline else ()
+        if len(paths) > limit:
+            break
     return ()

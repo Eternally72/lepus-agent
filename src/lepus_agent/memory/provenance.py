@@ -122,6 +122,8 @@ def statement_times(
             FROM memory_spans s JOIN memory_versions v ON v.id=s.version_id
             JOIN memories m ON m.id=v.memory_id JOIN turns t ON t.turn_id=s.turn_id
             WHERE {where} AND t.workspace=? AND t.workspace=m.workspace
+              AND NOT EXISTS (SELECT 1 FROM {store.card_sources} c
+                  WHERE c.version_id=v.id AND c.session_id<>t.session_id)
               AND s.version_id IN (SELECT value FROM json_each(?))
               AND NOT EXISTS(SELECT 1 FROM memory_forgotten f WHERE f.turn_id=t.turn_id)
             GROUP BY v.id""",
@@ -170,6 +172,8 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
         FROM memory_spans s JOIN memory_versions v ON v.id=s.version_id
         JOIN memories m ON m.id=v.memory_id JOIN turns t ON t.turn_id=s.turn_id
         WHERE {where} AND t.workspace=? AND t.workspace=m.workspace
+          AND NOT EXISTS (SELECT 1 FROM {store.card_sources} c
+              WHERE c.version_id=v.id AND c.session_id<>t.session_id)
           AND json_extract(t.messages,'$[0].role')='user'
           AND s.version_id IN (SELECT value FROM json_each(?))
           AND NOT EXISTS(SELECT 1 FROM memory_forgotten f WHERE f.turn_id=t.turn_id)

@@ -531,3 +531,63 @@ class EntityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Kayaking", sent)
         self.assertIn("Music lessons", sent)
         self.assertNotIn("Thanks, Lily", sent)
+
+    async def test_same_spelling_can_describe_a_project_and_a_book_in_a_single_card(
+        self,
+    ):
+        texts = [
+            "云岛项目交付地点是兰湾。",
+            "《云岛》的作者是孙迪。",
+            "云岛这个名字不错。",
+        ]
+        await self.record(
+            "named",
+            texts,
+            ("project", "云岛项目"),
+            ("work", "《云岛》"),
+            ("place", "兰湾"),
+            ("person", "孙迪"),
+        )
+        [card] = (await self.view()).sessions[0].cards
+        self.assertEqual(
+            [{t for t in s.entities if t[1] == "云岛"} for s in card.evidence],
+            [{("project", "云岛")}, {("work", "云岛")}, set()],
+        )
+        for q, want, avoid in [
+            ("云岛项目交付地点在哪里？", "兰湾", "孙迪"),
+            ("《云岛》的作者是谁？", "孙迪", "兰湾"),
+        ]:
+            sent = await self.ask(q)
+            self.assertIn(want, sent)
+            self.assertNotIn(avoid, sent)
+        broad = await self.ask("我在哪里用过云岛这个名字？")
+        self.assertIn("孙迪", broad)
+        self.assertIn("兰湾", broad)
+
+    async def test_roles_in_separate_sessions_disambiguate_a_busy_project(self):
+        project = ("project", "星泉")
+        for sid, name, role, office in [
+            ("a", "柯胜", "策展人", "葵花楼"),
+            ("b", "程林", "制片人", "西塘楼"),
+            ("c", "周舟", "摄影师", "小岛楼"),
+        ]:
+            person = ("person", name)
+            await self.record(sid, f"星泉项目的{role}是{name}。", project, person)
+            await self.record(
+                sid + "2", f"{name}在{office}办公。", person, ("place", office)
+            )
+        sent = await self.ask("星泉项目的策展人在哪里办公？")
+        self.assertIn("葵花楼", sent)
+        self.assertNotIn("西塘楼", sent)
+        self.assertNotIn("小岛楼", sent)
+        self.assertIn("策展人是柯胜", sent)
+
+    async def test_a_changed_source_session_severs_its_quoted_relationship(self):
+        await self.record("session-a", "南城展览由夏池安排。", ("person", "夏池"))
+        with api.open_state(self.home) as db, db:
+            db.execute(
+                "UPDATE turns SET session_id='unrelated' WHERE session_id='session-a'"
+            )
+        [card] = (await self.view()).sessions[0].cards
+        self.assertFalse(card.evidence)
+        self.assertFalse(card.entities)

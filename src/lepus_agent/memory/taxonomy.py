@@ -67,11 +67,19 @@ def supported_entities(quote, role, entities) -> tuple[tuple[str, str], ...]:
     if role == "hypothesis" or not entities:
         return ()
     text = normalize(quote)
-    return tuple(
-        (kind, name)
-        for kind, name in entities
-        if mentions(text, name) and matches_type(text, kind, name)
-    )
+    proposed = defaultdict(set)
+    for kind, name in entities:
+        proposed[name].add(kind)
+    result = []
+    for name, kinds in proposed.items():
+        if not mentions(text, name):
+            continue
+        explicit = named_types(text, name)
+        if explicit:
+            result.extend((kind, name) for kind in sorted(kinds & explicit))
+        elif len(kinds) == 1:
+            result.append((next(iter(kinds)), name))
+    return tuple(result)
 
 
 def entity_tags(tags, quotes):
@@ -102,9 +110,12 @@ def entity_tags(tags, quotes):
     result = []
     for name, kinds in proposed.items():
         explicit = set().union(*(named_types(t, name) for t in texts))
-        choices = explicit or kinds
-        if len(choices) == 1:
-            result.append((next(iter(choices)), name))
+        # The same spelling can identify both a project and a work. Bind each
+        # explicit usage at its own source and leave bare mentions ambiguous.
+        if explicit:
+            result.extend((kind, name) for kind in sorted(explicit))
+        elif len(kinds) == 1:
+            result.append((next(iter(kinds)), name))
     return tuple(result)
 
 

@@ -85,8 +85,6 @@ def _joint(scope, query, named, cards):
 def _single(scope, query, anchor, cards):
     """For parallel claims about different subjects, keep the requested one."""
     words = topic_terms(query, anchor[1])
-    if not words:
-        return
     named, specific = set(), set()
     for key, card in cards.items():
         if not any(anchor in s.entities for s in card):
@@ -100,11 +98,12 @@ def _single(scope, query, anchor, cards):
             if anchor in s.entities
             for word in topic_terms(normalize(s.quote), anchor[1])
         )
-        if not clues:
-            continue
-        specific.add(key)
+        if clues:
+            specific.add(key)
         if not any(
-            k == anchor[0] and n != anchor[1] for s in card for k, n in s.entities
+            (k, n) != anchor and (k == anchor[0] or n == anchor[1])
+            for s in card
+            for k, n in s.entities
         ):
             continue
         statements = [s for span in card for s in span.statements()]
@@ -113,8 +112,11 @@ def _single(scope, query, anchor, cards):
             for s in statements
             if anchor not in s.entities
             for kind, name in s.entities
-            if kind == anchor[0]
-            and clues.intersection(topic_terms(normalize(s.quote), name))
+            if name == anchor[1]
+            or (
+                kind == anchor[0]
+                and clues.intersection(topic_terms(normalize(s.quote), name))
+            )
         }
         if peers:
             scope.qualified[key] = tuple(s for s in statements if s not in peers)
@@ -138,15 +140,14 @@ def scope_mentions(store: AtomicStore, query: str, items: list[Memory]) -> Menti
     ids = {m.id: m.rowid for m in items if m.rowid in candidates}
     spans = approved_spans(store, (m for m in items if m.id in ids))
     tags = _named(query, (tag for s in spans for tag in s.entities))
-    scope.mismatched = {
-        ids[s.memory_id]
-        for s in spans
-        for kind, name in s.entities
-        if mentions(query, name) and not matches_type(query, kind, name)
-    }
     cards = defaultdict(list)
     for span in spans:
         cards[span.memory_id].append(span)
+    for key, card in cards.items():
+        labels = {tag for s in card for tag in s.entities}
+        wrong = {name for _, name in labels - tags if mentions(query, name)}
+        if wrong - {name for _, name in labels & tags}:
+            scope.mismatched.add(ids[key])
     # A comparison can need one source per person or per project. Co-occurrence
     # is useful when one identifier qualifies another, not for peer entities.
     if len({kind for kind, _ in tags}) > 1:
