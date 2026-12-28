@@ -113,6 +113,9 @@ for run in api.list_runs(**scope):
 | `memory.recall.note_pairs` | 可选的带标题笔记配对，按顺序记录两条直接命中的来源 ID。可用 `ranked` 核对版本。配对仅影响排序，不写入关系边，是否注入仍以 `context.prepare.injected` 为准 |
 | `memory.references` | `graph_selected` 是交给上下文预算的纯图 L0 来源数。`graph_max_sources` 是本次上限。`dropped` 里的 `graph_max_sources` 表示超额，`invalid_path` 表示路径缺少可复核的前置版本 |
 | `memory.references` 的会话检索 | `session_reordered`、`complementary_reordered` 表示对应排序是否改变顺序。执行变化补查时 `comparison_candidates` 是本次额外查询返回的候选数量。 |
+| `memory.upper` 的实体补查 | 找到候选链时，`probe_paths` 是候选链条数，`probe_depth` 是从首段引文到终点的跳数。 |
+| `memory.references.dropped[]` | `name_only` 表示存在更符合问题限定的同名证据，`invalidated` 表示准备后版本变动或自动卡片无法通过来源复核。 |
+| `context.prepare.injected[]` 的实体证据 | `qualified_mentions` 表示按所问对象摘录，`chain_root` 表示只保留各候选共有的起始引文，`unresolved_chain` 提醒回答模型不能确定终点。完整路径按 L0 或 L1 记录一组精确版本。 |
 | `memory.recall` | `topic_term_count` 是建议类问题参与词法检索的主题词数，`semantic_floor` 是卡片凭向量独立入选的下限。建议题中，低于下限的词法候选仍可用相似度辅助排序，此时 `semantic_rank` 可以为空。明确类型与卡片标签不符时，过滤原因为 `entity_type`。 |
 | `memory.references.prediction` | `basis` 为 `topic`（直接提及类别）或 `shared_subject`（两条证据与请求共享主题）。`sources` 为两条精确版本，不含特征正文。被纠正时检查 `dropped[].reason=user_feedback`。 |
 | `context.prepare.injected[]` 的 `behavior_pair` | `sources` 表示随提示补入的证据，`requires_all` 表示必须同时在场的其他精确版本。两者合计应为两个版本。只看 `memory.references.prediction` 不能确认提示是否通过预算。 |

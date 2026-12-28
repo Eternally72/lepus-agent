@@ -68,19 +68,17 @@ class ReadPlan:
 
     def select_path(self, path: Connection, *, trace: bool) -> None:
         if path not in self.paths:
-            raise ValueError("只能选择本轮的跨会话线索")
+            raise ValueError("只能选择本轮的记忆线索")
         if self.path == path:
             return
         if trace:
             if self.path:
                 self.planned[:] = [
-                    ref
-                    for ref in self.planned
-                    if ref["level"] != "L1" or ref["key"] != self.path.revision
+                    ref for ref in self.planned if ref["key"] != self.path.revision
                 ]
             self.planned.append(
                 MemoryReference(
-                    "", "L1", versions(path.members), path.revision
+                    "", path.level, versions(path.members), path.revision
                 ).metadata()
             )
         self.path = path
@@ -109,7 +107,9 @@ class ReadPlan:
         for link in (self.path, self.route):
             if link:
                 planned.append(
-                    MemoryReference("", "L1", versions(link.members), link.revision)
+                    MemoryReference(
+                        "", link.level, versions(link.members), link.revision
+                    )
                 )
         return [r.metadata() for r in planned]
 

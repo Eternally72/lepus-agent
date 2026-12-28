@@ -2,15 +2,15 @@
 
 import hashlib
 import json
-import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from lepus_agent.shared.lexical import normalize
 from lepus_agent.storage.transaction import write_transaction
 
+from .mentions import query_anchor
+from .provenance import Evidence, approved_spans
 from .store import COLUMNS, TABLES, AtomicStore, Memory
-from .taxonomy import matches_type, mentions
 from .temporal import time_label
 
 
@@ -20,31 +20,59 @@ class Connection:
     name: str
     sessions: tuple[str, ...]
     members: tuple[Memory, ...]
+    evidence: tuple[Evidence, ...] = field(default=(), repr=False)
+
+    @property
+    def level(self) -> str:
+        return "L1" if len(set(self.sessions)) > 1 else "L0"
+
+    @property
+    def excerpts(self) -> tuple[str, ...]:
+        if self.evidence:
+            return tuple(e.quote for e in self.evidence)
+        return tuple(m.content for m in self.members)
 
     @property
     def revision(self) -> str:
         versions = " ".join(f"{m.id}/{m.version}" for m in self.members)
+        if self.evidence:
+            versions += json.dumps(self.excerpts, ensure_ascii=False)
         return hashlib.sha256(
             f"{self.kind} {self.name} {versions}".encode()
         ).hexdigest()[:16]
 
-    def render(self, items: tuple[Memory, ...], statements: dict) -> str:
+    def render(
+        self, items: tuple[Memory, ...], statements: dict, *, qualified=None
+    ) -> str:
         lines = [
             f"L1 · 跨会话同名线索 · {self.kind} {self.name}。分别核对主体和时间，不跨会话补指代或推断同一身份。"
         ]
         if self.kind == "chain":
+            scope = "跨会话" if self.level == "L1" else "同会话"
             lines = [
-                f"L1 · 跨会话证据链 · {self.name}。逐步核对关系、主体和时间，不跨会话补指代。"
+                f"{self.level} · {scope}证据链 · {self.name}。逐步核对关系、主体和时间，不能仅凭同名推断身份。"
             ]
         labels = {}
-        for sid, m in zip(self.sessions, self.members, strict=True):
+        for i, (sid, m, text) in enumerate(
+            zip(self.sessions, self.members, self.excerpts, strict=True)
+        ):
             if m in items:
                 n = labels.setdefault(sid, len(labels) + 1)
-                dates = time_label(
-                    m.kind, m.occurred_at, statements.get((m.id, m.version))
+                if qualified and m.id in qualified:
+                    lines.extend(
+                        f"会话 {n} · {m.kind} {time_label(m.kind, m.occurred_at, s.stated_at)} "
+                        f"[{m.id} v{m.version}] 已批准原话「{s.quote}」"
+                        for s in qualified[m.id]
+                    )
+                    continue
+                when = (
+                    self.evidence[i].stated_at
+                    if self.evidence
+                    else statements.get((m.id, m.version))
                 )
+                dates = time_label(m.kind, m.occurred_at, when)
                 lines.append(
-                    f"会话 {n} · {m.kind} {dates} [{m.id} v{m.version}] {m.content}"
+                    f"会话 {n} · {m.kind} {dates} [{m.id} v{m.version}] {text}"
                 )
         return "\n".join(lines)
 
@@ -62,28 +90,6 @@ def connections(entries, *, cross: bool) -> tuple[Connection, ...]:
     )
 
 
-def mismatched_types(
-    store: AtomicStore, text: str, candidates: list[Memory]
-) -> set[int]:
-    """Check only the already visible candidate versions, never the entire entity index."""
-    if (
-        not candidates
-        or not re.search(r"《|项目|公司|\bproject\s", text)
-        or not store.supports_cards
-    ):
-        return set()
-    rows = store.db.execute(
-        """SELECT version_id,kind,name FROM memory_entities
-           WHERE version_id IN (SELECT value FROM json_each(?)) AND instr(?,name)>0""",
-        (json.dumps([m.rowid for m in candidates]), text),
-    )
-    return {
-        key
-        for key, kind, name in rows
-        if mentions(text, name) and not matches_type(text, kind, name)
-    }
-
-
 def routes(store: AtomicStore, query: str, *, limit: int = 3) -> tuple[Connection, ...]:
     """A bounded, exact name lookup. Fail closed on ambiguous or overly broad matches."""
     text = normalize(query)
@@ -98,16 +104,10 @@ def routes(store: AtomicStore, query: str, *, limit: int = 3) -> tuple[Connectio
     ).fetchall()
     if len(rows) > 16:
         return ()
-    matches = defaultdict(list)
-    for name, kind in rows:
-        if mentions(text, name) and matches_type(text, kind, name):
-            matches[name].append(kind)
-    if len(matches) != 1:
+    anchor = query_anchor(text, ((kind, name) for name, kind in rows))
+    if not anchor:
         return ()
-    name, kinds = next(iter(matches.items()))
-    if len(kinds) != 1:
-        return ()
-    kind = kinds[0]
+    kind, name = anchor
     rows = store.db.execute(
         f"""SELECT {COLUMNS},c.session_id FROM {TABLES}
              JOIN memory_cards c ON c.version_id=v.id JOIN memory_entities e ON e.version_id=v.id
@@ -118,10 +118,17 @@ def routes(store: AtomicStore, query: str, *, limit: int = 3) -> tuple[Connectio
     # Give different sessions a place before secondary matches in the same session.
     counts = defaultdict(int)
     entries = []
-    for row in rows:
-        sid = row[-1]
+    candidates = [(row[-1], store.memory(row[:-1])) for row in rows]
+    verified = {
+        (s.session_id, s.memory_id)
+        for s in approved_spans(store, (m for _, m in candidates))
+        if anchor in s.entities
+    }
+    for sid, item in candidates:
+        if (sid, item.id) not in verified:
+            continue
         counts[sid] += 1
-        entries.append((counts[sid], sid, store.memory(row[:-1])))
+        entries.append((counts[sid], sid, item))
     entries.sort(key=lambda e: e[0])
     return connections(
         ((sid, item, [(kind, name)]) for _, sid, item in entries[:limit]), cross=True

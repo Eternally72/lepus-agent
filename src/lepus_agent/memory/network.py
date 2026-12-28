@@ -7,10 +7,18 @@ from dataclasses import dataclass, field
 from .events import draft_open
 from .inbox import pending_count
 from .profiles import Profile, resolve_profiles
-from .provenance import Evidence, approved_spans
+from .provenance import Evidence, approved_spans, unverified_automatic
 from .routes import Connection, connections
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 from .temporal import time_label
+
+_NAMES = {
+    "person": "人物",
+    "place": "地点",
+    "project": "项目",
+    "organization": "组织",
+    "work": "作品",
+}
 
 
 @dataclass(frozen=True)
@@ -24,6 +32,7 @@ class Card:
     state: str = "unknown"
     details: dict[str, str] = field(default_factory=dict)
     draft: bool = False
+    source_invalid: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,7 +66,9 @@ class SessionMemory:
         return tuple(
             c
             for m in profile.sources
-            if (c := by_version.get((m.id, m.version))) and c.evidence
+            if (c := by_version.get((m.id, m.version)))
+            and c.evidence
+            and not c.source_invalid
         )
 
     def describe(self, view: str = "overview", *, show_ids: bool = True) -> str:
@@ -75,6 +86,8 @@ class SessionMemory:
                     m = card.memory
                     ref = f" [{m.id} v{m.version}]" if show_ids else ""
                     phase = " · 草稿" if card.draft else ""
+                    if card.source_invalid:
+                        phase = " · 来源已失效，不用于回答"
                     lines.append(f"  {card.title} · {m.kind}{ref}{phase}")
                     if card.state != "unknown" or card.details:
                         lines.append(
@@ -85,6 +98,16 @@ class SessionMemory:
                     for span in card.evidence:
                         marker = "假设" if span.role == "hypothesis" else "原话"
                         lines.append(f"  {marker}「{span.quote}」")
+                        if span.entities:
+                            lines.append(
+                                "    "
+                                + " · ".join(
+                                    f"{_NAMES.get(kind, kind)} {name}"
+                                    for kind, name in span.entities
+                                )
+                            )
+                        if span.relation:
+                            lines.append("    关系 · " + " → ".join(span.relation))
             if self.notes:
                 lines.append(f"\n独立记录 · {len(self.notes)} 条")
                 for m in self.notes:
@@ -162,15 +185,10 @@ def inspect_sessions(store: AtomicStore, instant: float, user: str) -> SessionMe
         else:
             known.append((item, row[-2], row[-1]))
     evidence = defaultdict(list)
-    for span in approved_spans(store, (m for m, _, _ in known)):
+    cards = [m for m, _, _ in known]
+    invalid = unverified_automatic(store, cards)
+    for span in approved_spans(store, cards):
         evidence[span.memory_id].append(span)
-    entities = defaultdict(list)
-    for key, tag, name in store.db.execute(
-        f"""SELECT v.id,e.kind,e.name FROM {TABLES}
-            JOIN memory_entities e ON e.version_id=v.id WHERE {where} ORDER BY e.kind,e.name""",
-        params,
-    ):
-        entities[key].append((tag, name))
     meta = {}
     if any(
         r[1] == "event_id" for r in store.db.execute("PRAGMA table_info(memory_cards)")
@@ -186,17 +204,23 @@ def inspect_sessions(store: AtomicStore, instant: float, user: str) -> SessionMe
     for item, sid, title in known:
         eid, revision, state, details = meta.get(item.rowid, (None, 1, "unknown", "{}"))
         last = max((s.stated_at for s in evidence[item.id]), default=item.recorded_at)
+        stale = item.rowid in invalid
         groups[sid].append(
             Card(
                 title,
                 item,
                 tuple(evidence[item.id]),
-                tuple(entities[item.rowid]),
+                ()
+                if stale
+                else tuple(
+                    sorted({tag for s in evidence[item.id] for tag in s.entities})
+                ),
                 eid or item.id,
                 revision,
                 state,
                 json.loads(details),
-                draft_open(item.kind, state, last, instant),
+                not stale and draft_open(item.kind, state, last, instant),
+                source_invalid=stale,
             )
         )
     return SessionMemory(

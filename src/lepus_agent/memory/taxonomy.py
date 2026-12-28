@@ -53,6 +53,35 @@ def matches_type(text: str, kind: str, name: str) -> bool:
     return not hints or kind in hints
 
 
+def _literal_name(kind: str, label: str) -> str:
+    # Only strip explicit type markers, never guess nicknames or abbreviations.
+    if kind == "project":
+        label = label.removesuffix("项目").removeprefix("project ").strip()
+    if kind == "work" and label.startswith("《") and label.endswith("》"):
+        label = label[1:-1].strip()
+    return label
+
+
+def supported_entities(quote, role, entities) -> tuple[tuple[str, str], ...]:
+    """A name elsewhere in a card cannot label this particular quotation."""
+    if role == "hypothesis" or not entities:
+        return ()
+    text = normalize(quote)
+    proposed = defaultdict(set)
+    for kind, name in entities:
+        proposed[name].add(kind)
+    result = []
+    for name, kinds in proposed.items():
+        if not mentions(text, name):
+            continue
+        explicit = named_types(text, name)
+        if explicit:
+            result.extend((kind, name) for kind in sorted(kinds & explicit))
+        elif len(kinds) == 1:
+            result.append((next(iter(kinds)), name))
+    return tuple(result)
+
+
 def entity_tags(tags, quotes):
     """Use the model's proposal only for literal names with a single consistent type."""
     if not isinstance(tags, list):
@@ -69,19 +98,24 @@ def entity_tags(tags, quotes):
             or not 2 <= len(label.strip()) <= 80
         ):
             continue
-        name = normalize(label)
+        literal = normalize(label)
+        name = _literal_name(tag["type"], literal)
         if (
-            name not in _GENERIC_NAMES
+            len(name) >= 2
+            and name not in _GENERIC_NAMES
             and not sensitive(label)
-            and any(mentions(t, name) for t in texts)
+            and any(mentions(t, literal) and mentions(t, name) for t in texts)
         ):
             proposed[name].add(tag["type"])
     result = []
     for name, kinds in proposed.items():
         explicit = set().union(*(named_types(t, name) for t in texts))
-        choices = explicit or kinds
-        if len(choices) == 1:
-            result.append((next(iter(choices)), name))
+        # The same spelling can identify both a project and a work. Bind each
+        # explicit usage at its own source and leave bare mentions ambiguous.
+        if explicit:
+            result.extend((kind, name) for kind in sorted(explicit))
+        elif len(kinds) == 1:
+            result.append((next(iter(kinds)), name))
     return tuple(result)
 
 

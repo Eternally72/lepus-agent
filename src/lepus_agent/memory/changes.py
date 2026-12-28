@@ -9,7 +9,8 @@ from lepus_agent.shared.lexical import normalize
 from .cards import Draft, Turn, alignment
 from .choices import retraction, stated_choice
 from .conflict import Decision
-from .events import continuation, independent_event, suggested_prior
+from .events import completed_step, continuation, independent_event, suggested_prior
+from .provenance import approved_spans
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 
 
@@ -36,9 +37,18 @@ def _targets(
     ).fetchall()
     if len(rows) > 64:
         return ()
-    return tuple(
+    candidates = tuple(
         store.memory(r) for r in rows if r[5] in kinds and matches_value(value, r[4])
     )
+    # A grouped plan can mention two projects with different activities.
+    # A subject and entity from separate statements cannot retire the whole card.
+    supported = {
+        s.memory_id
+        for span in approved_spans(store, candidates)
+        for s in span.statements()
+        if entity in s.entities and matches_value(value, s.quote)
+    }
+    return tuple(item for item in candidates if item.id in supported)
 
 
 def _correction(store: AtomicStore, t: Turn) -> Draft | None:
@@ -105,7 +115,11 @@ def _status(store: AtomicStore, draft: Draft) -> Draft:
     subject = draft.subject
     if not subject and (match := _OCCASION.search(text)):
         subject = normalize(match[0])
-    if not subject or subject not in normalize(draft.summary):
+    if (
+        not subject
+        or subject not in normalize(draft.summary)
+        or (action == "update" and completed_step(text, subject))
+    ):
         return draft
     kinds = (
         ("plan",)

@@ -7,8 +7,9 @@ from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.shared.references import MemoryReference
 
 from .choices import inference_signal
+from .mentions import MentionScope, scope_mentions
 from .profiles import profiles
-from .provenance import approved_spans, statement_times
+from .provenance import approved_spans, statement_times, unverified_automatic
 from .read_plan import ReadPlan, versions
 from .retention import still_shelved
 from .retrieval import Hit
@@ -34,7 +35,9 @@ class Admission:
         self.raw_count = 0
         self.excluded: dict[str, str] = {}
         self.candidates = plan.candidates()
-        self.disputed = disputed_versions(store, self.candidates)
+        self.invalid: set[int] = set()
+        self.disputed: set[tuple[str, int]] = set()
+        self.check_sources((*self.candidates, *plan.previous.values()))
         if self.disputed:
             self.references.append(
                 MemoryReference(
@@ -60,10 +63,17 @@ class Admission:
         self.uncovered = plan.words.copy()
         self.statements: dict[tuple[str, int], float] = {}
         self.quotes: dict[int, str] = {}
+        self.mentions = MentionScope()
 
     @property
     def room(self) -> int:
         return self.config.max_sources - len(self.sources) - self.raw_count
+
+    def check_sources(self, items: Iterable[Memory]) -> None:
+        """Check planned sources and later supplements in the same read snapshot."""
+        batch = tuple(items)
+        self.invalid.update(unverified_automatic(self.store, batch))
+        self.disputed.update(disputed_versions(self.store, batch))
 
     def drop(
         self, level: str, reason: str, items: Iterable[Memory] = (), key: str = ""
@@ -146,13 +156,25 @@ class Admission:
     def _exclusion(self, m: Memory, adjacent: bool) -> str | None:
         if m.id in self.sources:
             return "duplicate"
+        if m.rowid in self.invalid:
+            return "invalidated"
         if m.id in self.excluded:
             return self.excluded[m.id]
         if (m.id, m.version) in self.disputed:
             return "pending_conflict"
+        # A known participant can interrupt the literal subject ("X 由 Y 负责").
+        # Keep that partial evidence without relaxing requests for exact quotes.
+        detail = self.plan.focus.detail
         if reason := self.plan.focus.exclusion(
             m,
-            linked=adjacent or m.rowid in self.plan.snapshot.relation_rows,
+            linked=adjacent
+            or m.id in self.mentions.joint
+            or (
+                m.id in self.mentions.specific
+                and detail is not None
+                and detail.matches_action(m)
+            )
+            or m.rowid in self.plan.snapshot.relation_rows,
             verbatim=(m.id, m.version, m.content) in self.verbatim,
         ):
             return reason
@@ -172,6 +194,19 @@ class Admission:
         if not self.plan.focus.state and not self.plan.previous:
             # Speaker time and approval time may fall on different days.
             self.statements = statement_times(self.store, self.candidates)
+        if not (
+            self.plan.dialogue
+            or self.plan.focus.state
+            or self.plan.focus.events
+            or self.plan.focus.choice
+            or self.plan.previous
+            or self.plan.lookup
+            or self.plan.recommend
+            or self.disputed
+        ):
+            self.mentions = scope_mentions(self.store, self.plan.query, self.candidates)
+            for key in self.mentions.excluded:
+                self.excluded[key] = "name_only"
         hits = []
         for hit in self.plan.snapshot.hits:
             if not self.eligible(hit.memory):
@@ -239,7 +274,11 @@ class Admission:
             current = self.store.get(prior.id, version=prior.version, history=True)
         except ValueError:
             current = None
-        if current != prior or prior.closed_by != "superseded":
+        if (
+            current != prior
+            or prior.rowid in self.invalid
+            or prior.closed_by != "superseded"
+        ):
             self.drop("L0", "invalidated", (prior,))
             return
         self.add(
@@ -250,6 +289,15 @@ class Admission:
 
     def _add_content(self, hit: Hit) -> None:
         item = hit.memory
+        if spans := self.mentions.qualified.get(item.id):
+            lines = [hit.reference(quote=s.quote, stated_at=s.stated_at) for s in spans]
+            self.add(
+                "[按所问对象摘录，请核对主体]\n" + "\n".join(lines),
+                "L0",
+                (item,),
+                "qualified_mentions",
+            )
+            return
         stamp = self.statements.get((item.id, item.version))
         quote = self.quotes.get(item.rowid)
         compact = None

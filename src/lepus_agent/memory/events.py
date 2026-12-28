@@ -7,21 +7,56 @@ from dataclasses import replace
 from lepus_agent.learning.sources import UserSource
 from lepus_agent.shared.lexical import normalize
 
+from .claims import sentences
 from .conflict import Decision
 from .identifiers import asset_numbers
-from .temporal import quoted_day
+from .provenance import unverified_automatic
+from .taxonomy import mentions
+from .temporal import event_range, quoted_day
 
 DRAFT_WINDOW = 72 * 3600
 TERMINAL = {"completed", "cancelled", "failed"}
 FIELDS = ("start", "end", "location", "actor", "reason", "goal", "process", "result")
 _FINAL = {
-    "completed": r"完成了|已(?:经)?完成|已结束|成功了|修好了|\b(?:completed|finished|succeeded)\b",
+    "completed": r"完成了|已(?:经)?完成|已(?:经)?结束|成功了|修好了|\b(?:completed|finished|succeeded)\b",
     "cancelled": r"已(?:经)?取消|取消了|\bcancell?ed\b",
     "failed": r"失败了|已失败|\bfailed\b",
 }
+_OUTCOME = re.compile("|".join(_FINAL.values()), re.IGNORECASE)
+_STEP = re.compile(
+    r"完成了?([\u3400-\u9fff]{2,})|\b(?:completed|finished) (?:the|a|an) ([\w -]+)",
+    re.IGNORECASE,
+)
+_UNCONFIRMED = re.compile(
+    r"未|没|不|如果|可能|假如|[?？]|\b(if|not|might|never)\b",
+    re.IGNORECASE,
+)
 
 
-def extract(row, sources):
+def _occurrence(kind, sources, details):
+    days = {
+        day
+        for t in sources
+        if (day := quoted_day(t.quote, t.source.text, kind, t.stated_at)) is not None
+    }
+    if kind in {"event", "experience", "plan"}:
+        periods = {
+            (start, end): labels
+            for t in sources
+            if (period := event_range(t.quote, t.stated_at))
+            for labels, start, end in [period]
+        }
+        if len(periods) == 1:
+            (start, stop), labels = next(iter(periods.items()))
+            if all(start <= day <= stop for day in days):
+                details["start"], details["end"] = labels
+                return start
+        if periods:
+            return None
+    return next(iter(days)) if len(days) == 1 else None
+
+
+def _fields(row, sources):
     details = {}
     for key in FIELDS:
         value = row.get(key)
@@ -39,31 +74,81 @@ def extract(row, sources):
             and any(value in t.quote for t in sources)
         ):
             details[key] = value
-    state = row.get("state")
-    if state in ("planned", "ongoing"):
-        return state, details
-    if isinstance(state, str) and state in _FINAL:
-        subject = row.get("subject")
-        # A closing statement may precede a housekeeping note. A later denial
-        # or a different outcome must not promote an earlier assertion.
-        for t in reversed(sources):
-            if t.prior is not None or t.role in ("hypothesis", "plan"):
-                continue
-            text = t.quote
-            if not any(
-                re.search(pattern, text, re.IGNORECASE) for pattern in _FINAL.values()
-            ):
-                continue
-            if isinstance(subject, str) and subject and subject not in text:
-                break
-            if re.search(_FINAL[state], text, re.IGNORECASE) and not re.search(
-                r"未|没|不|如果|可能|假如|[?？]|\b(if|not|might|never)\b",
-                text,
-                re.IGNORECASE,
-            ):
-                return state, details
+    return details
+
+
+def completed_step(text: str, subject: str) -> str:
+    """In 'the exhibition completed the setup', only the setup is complete."""
+    if not subject:
+        return ""
+    for line in reversed(sentences(text)):
+        match = _STEP.search(line)
+        if (
+            match
+            and not _OUTCOME.search(line, match.end())
+            and normalize(subject) in normalize(line[: match.start()])
+            and normalize(subject) not in normalize(match[0])
+        ):
+            return match[0].strip()
+        if _OUTCOME.search(line):
             break
-    return ("planned" if row["kind"] == "plan" else "unknown"), details
+    return ""
+
+
+def extract(row, sources):
+    """A status and its date must describe the same event as the cited outcome."""
+    if not sources:
+        return "unknown", {}, None
+    details = _fields(row, sources)
+    state = row.get("state")
+    subject = row.get("subject")
+    # Status can precede a housekeeping note in the same turn or in a batch.
+    update = next(
+        (
+            t
+            for t in reversed(sources)
+            if t.prior is None and (_OUTCOME.search(t.quote) or _STEP.search(t.quote))
+        ),
+        None,
+    )
+    if (
+        update
+        and isinstance(subject, str)
+        and row["kind"] in ("event", "experience", "plan")
+        and (step := completed_step(update.quote, subject))
+    ):
+        details.pop("end", None)
+        details.pop("result", None)
+        if (
+            state == "planned"
+            or update.role == "plan"
+            or _UNCONFIRMED.search(update.quote)
+            or re.search(
+                r"计划|打算|预计|\bplan(?:s|ned)?\b", update.quote, re.IGNORECASE
+            )
+        ):
+            details.pop("process", None)
+            return "unknown", details, None
+        if len(step) <= 180:
+            details["process"] = step
+        return "ongoing", details, None
+    if state in ("planned", "ongoing"):
+        return state, details, _occurrence(row["kind"], sources, details)
+    if (
+        update
+        and update.role not in ("hypothesis", "plan")
+        and isinstance(state, str)
+        and state in _FINAL
+        and (not isinstance(subject, str) or not subject or subject in update.quote)
+        and re.search(_FINAL[state], update.quote, re.IGNORECASE)
+        and not _UNCONFIRMED.search(update.quote)
+    ):
+        return state, details, _occurrence(row["kind"], sources, details)
+    return (
+        "planned" if row["kind"] == "plan" else "unknown",
+        details,
+        _occurrence(row["kind"], sources, details),
+    )
 
 
 def draft_open(kind, state, last, at):
@@ -179,6 +264,7 @@ def continuation(store, draft):
         return draft
     if old.occurred_at is not None and any(
         (t is last or not draft.subject or draft.subject in normalize(t.quote))
+        and not completed_step(t.quote, draft.subject)
         and (day := quoted_day(t.quote, t.source.text, draft.kind, t.stated_at))
         is not None
         and old.occurred_at != day
@@ -187,11 +273,11 @@ def continuation(store, draft):
         return draft
     if old.valid_from >= last.stated_at or row[-2] in TERMINAL:
         return draft
-    shared = set(draft.entities).intersection(
-        store.db.execute(
-            "SELECT kind,name FROM memory_entities WHERE version_id=?", (prior,)
-        )
-    )
+    retained = store.db.execute(
+        "SELECT kind,name FROM memory_entities WHERE version_id=? ORDER BY kind,name",
+        (prior,),
+    ).fetchall()
+    shared = set(draft.entities).intersection(retained)
     statements = [
         normalize(t.quote)
         for t in draft.turns
@@ -201,7 +287,7 @@ def continuation(store, draft):
         name
         for kind, name in shared
         if kind in ("project", "work", "organization", "place")
-        and any(name in s for s in statements)
+        and any(mentions(s, name) for s in statements)
     ]
     if not names or not any(
         t.prior == prior and t.quote in old.content for t in draft.turns
@@ -239,6 +325,8 @@ def continuation(store, draft):
     ):
         return draft
     # The prompt carries a small window. Rebuild the complete chain locally.
+    if unverified_automatic(store, (old,)):
+        return replace(draft, blocked=True)
     history = []
     for key, start, stop, stamp, role in store.db.execute(
         """SELECT turn_id,start,stop,stated_at,role FROM memory_spans
@@ -262,11 +350,19 @@ def continuation(store, draft):
                 segment=(start, stop),
             )
         )
+    # A continuation inherits the live index, not the model's retelling of old
+    # turns. In particular a detached name needs a fresh mention to reappear.
+    added = [
+        (kind, name)
+        for kind, name in draft.entities
+        if (kind, name) not in retained and any(mentions(s, name) for s in statements)
+    ]
     return replace(
         draft,
         decision=Decision("update", (old,)),
         effective_at=last.stated_at,
         turns=(*history, *(t for t in draft.turns if t.prior is None)),
+        entities=(*retained, *added),
         details=previous | draft.details,
         occurred_at=draft.occurred_at or old.occurred_at,
         state=row[-2] if draft.state == "unknown" else draft.state,

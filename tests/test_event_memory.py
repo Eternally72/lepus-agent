@@ -193,6 +193,193 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(current.evidence), 3)
         self.assertIn("南馆", current.memory.content)
 
+    async def test_continuation_keeps_earlier_names_without_restoring_detached_ones(
+        self,
+    ):
+        project = {"type": "project", "name": "织云"}
+        hall = {"type": "place", "name": "南馆"}
+        speaker = {"type": "person", "name": "林舟"}
+        first = "织云项目的展览设在南馆，由林舟主持。"
+        await self.say(first)
+        event = {"title": "织云展览", "kind": "event", "subject": "展览"}
+        await self.organize(
+            dict(event, summary=first, sources=[1], entities=[project, hall, speaker])
+        )
+        [old] = (await self.view()).sessions[0].cards
+        with api.open_state(self.home) as db:
+            store = api.AtomicStore(db, self.workspace, "edit", now=lambda: self.now)
+            api.disconnect(store, old.memory.id, 1, "person", "林舟")
+        self.now += 3600
+        update = "织云项目的展览开始发放纸票。"
+        await self.say(update)
+        await self.organize(
+            dict(
+                event,
+                summary=update,
+                sources=[1, 2],
+                continues=1,
+                entities=[project, speaker],
+            )
+        )
+        [card] = (await self.view()).sessions[0].cards
+        self.assertEqual(card.revision, 2)
+        self.assertEqual([s.quote for s in card.evidence], [first, update])
+        self.assertEqual(set(card.entities), {("project", "织云"), ("place", "南馆")})
+
+    async def test_a_completed_step_is_not_the_end_of_the_parent_event(self):
+        base = {
+            "title": "鹿港展览",
+            "kind": "event",
+            "entities": [{"type": "project", "name": "鹿港"}],
+            "subject": "展览",
+        }
+        first = "鹿港项目的展览正在筹备，会场设在白鹭馆。"
+        await self.say(first)
+        await self.organize(
+            dict(base, summary=first, sources=[1], state="ongoing", location="白鹭馆")
+        )
+        self.now += 3600
+        step = "鹿港项目的展览已于2026年12月20日完成了布展。"
+        await self.say(step)
+        await self.organize(
+            dict(
+                base,
+                summary=step,
+                sources=[1, 2],
+                continues=1,
+                roles=["plan", "result"],
+                state="completed",
+                end="2026年12月20日",
+                result="完成了布展",
+            )
+        )
+        [event] = (await self.view()).sessions[0].cards
+        self.assertEqual(event.revision, 2)
+        self.assertEqual(event.state, "ongoing")
+        self.assertTrue(event.draft)
+        self.assertNotIn("end", event.details)
+        self.assertNotIn("result", event.details)
+        self.assertIsNone(event.memory.occurred_at)
+        self.assertEqual(event.details["location"], "白鹭馆")
+        self.assertIn("完成了布展", event.details["process"])
+        self.assertEqual(event.evidence[-1].quote, step)
+
+        self.now += 3600
+        final = "鹿港项目的展览已经结束。"
+        await self.say(final)
+        await self.organize(
+            dict(
+                base,
+                summary=final,
+                sources=[2, 3],
+                continues=2,
+                state="completed",
+                result="已经结束",
+            )
+        )
+        [event] = (await self.view()).sessions[0].cards
+        self.assertEqual(event.revision, 3)
+        self.assertEqual(event.state, "completed")
+        self.assertFalse(event.draft)
+
+    async def test_an_administrative_note_cannot_turn_a_finished_step_into_an_outcome(
+        self,
+    ):
+        step = "冬林项目的音乐会完成了彩排。"
+        for i, (lines, state) in enumerate(
+            (
+                ([step + "场地仍在南厅。"], "ongoing"),
+                ([step, "节目单用蓝色纸张。"], "ongoing"),
+                (["冬林项目的音乐会完成了彩排，音乐会已经结束。"], "completed"),
+                ([step, "音乐会已经结束。"], "completed"),
+            )
+        ):
+            sid = f"concert{i}"
+            for line in lines:
+                await self.say(line, sid=sid)
+            await self.organize(
+                {
+                    "title": "音乐会",
+                    "kind": "event",
+                    "subject": "音乐会",
+                    "summary": lines[0],
+                    "sources": list(range(1, len(lines) + 1)),
+                    "state": "completed",
+                    "result": "完成了彩排" if state == "ongoing" else "已经结束",
+                }
+            )
+            [card] = next(
+                s.cards for s in (await self.view()).sessions if s.session_id == sid
+            )
+            with self.subTest(lines=lines):
+                self.assertEqual(card.state, state)
+                if state == "ongoing":
+                    self.assertNotIn("result", card.details)
+                    self.assertEqual(card.details["process"], "完成了彩排")
+                else:
+                    self.assertEqual(card.details["result"], "已经结束")
+
+    async def test_a_step_date_does_not_reschedule_the_main_event(self):
+        base = {
+            "title": "青禾发布会",
+            "kind": "event",
+            "entities": [{"type": "project", "name": "青禾"}],
+            "subject": "发布会",
+        }
+        for i, update in enumerate(
+            [
+                "青禾项目的发布会已经在2026年12月25日启动。",
+                "青禾项目的发布会于2026年12月28日完成了设备验收。",
+            ]
+        ):
+            await self.say(update)
+            await self.organize(
+                dict(
+                    base,
+                    summary=update,
+                    sources=[1, 2] if i else [1],
+                    continues=i,
+                    state="completed" if i else "ongoing",
+                )
+            )
+            if not i:
+                [first] = (await self.view()).sessions[0].cards
+                self.assertIsNotNone(first.memory.occurred_at)
+            self.now += 3600
+        [latest] = (await self.view()).sessions[0].cards
+        self.assertEqual(latest.event_id, first.event_id)
+        self.assertEqual(latest.state, "ongoing")
+        self.assertEqual(latest.memory.occurred_at, first.memory.occurred_at)
+        self.assertIn("完成了设备验收", latest.details["process"])
+
+    async def test_a_qualified_step_never_records_an_asserted_result(self):
+        for i, text in enumerate(
+            (
+                "晚会还没完成彩排。",
+                "晚会计划周五完成彩排。",
+                "晚会完成彩排了吗？",
+            )
+        ):
+            sid = f"case{i}"
+            await self.say(text, sid=sid)
+            await self.organize(
+                {
+                    "kind": "event",
+                    "title": "晚会",
+                    "summary": text,
+                    "subject": "晚会",
+                    "sources": [1],
+                    "state": "completed",
+                    "result": "完成彩排",
+                }
+            )
+            [card] = next(
+                s.cards for s in (await self.view()).sessions if s.session_id == sid
+            )
+            self.assertNotIn(card.state, {"completed", "ongoing"})
+            self.assertNotIn("result", card.details)
+            self.assertNotIn("process", card.details)
+
     async def test_memory_agent_uses_only_assigned_receipts_and_does_not_infer_success(
         self,
     ):

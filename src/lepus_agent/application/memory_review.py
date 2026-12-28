@@ -26,7 +26,7 @@ async def review(memory, query, policy, provider, budget, trace):
         "delegate_task",
         json.dumps(
             {
-                "task": "只读复核本次问题的跨会话记忆候选，向当前模型发送问题和相关原话，最多一次请求。"
+                "task": "只读复核本次问题的记忆候选，向当前模型发送问题和相关原话，最多一次请求。"
             },
             ensure_ascii=False,
         ),
@@ -36,7 +36,7 @@ async def review(memory, query, policy, provider, budget, trace):
     data = json.dumps(
         {
             "query": query,
-            "groups": [[m.content for m in path.members] for path in choices],
+            "groups": [path.excerpts for path in choices],
         },
         ensure_ascii=False,
     )

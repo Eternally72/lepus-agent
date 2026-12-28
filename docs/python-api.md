@@ -419,7 +419,10 @@ async def example():
         with api.open_local_memory(**scope) as store:
             print(api.automatic_changes(store, policy))
         state = await api.session_memory(policy=policy, **scope)
-        assert len(state.sessions[0].cards[0].evidence) == 2
+        card = state.sessions[0].cards[0]
+        assert len(card.evidence) == 2 and not card.source_invalid
+        assert ("place", "杭州") in card.evidence[0].entities
+        assert not card.evidence[1].entities
         print(state.describe("episodes", show_ids=False))
 
 
@@ -429,6 +432,14 @@ asyncio.run(example())
 `api.session_memory` 只读重建当前投影。`sessions[].cards` 给出 L0 内容与原话，`sessions[].links` 是会话内同名线索，`connections` 是 L1 跨会话线索，`profiles` 含待核对、有效和有冲突的画像，使用前检查 `active`。`user` 保留限长的手写内容，`notes` 列出无会话归属的独立记录。检查结果可能含私人资料。
 
 每张卡的 `event_id` 标识同一事项，`revision` 记录修订顺序，`state`、`draft`、`details` 分别给出状态、能否按草稿处理及有原话支持的字段。用 `state.supporting_cards(profile)` 定位当前画像的原始卡片。用 `api.read_execution(turn_id, home=home, workspace=work)` 只读查询已授权的执行记录。敏感内容行的 `redacted` 为真，调用参数与正文均为空。
+
+| 字段 | 含义 |
+| --- | --- |
+| `card.source_invalid` | 为真时，自动卡片的正文已无法由原会话中的有效引文还原。仍可在本地查看，不能继续作为整卡证据。 |
+| `card.entities` | 当前卡片可用的实体集合，元素是归一化的 `(类型, 名称)`。 |
+| `card.evidence[i].entities` | 第 i 段引文实际支持的实体。不能用整张卡片的全部标签替代。 |
+| `card.evidence[i].relation` | 保留原文写法的三元组，如 `("春涧项目", "联系人", "孟羽")`。未标注或无法独立核实时为 `None`。 |
+| `engine.paths` | `prepare()` 后本轮可用的候选证据链。每条链的 `level` 标识 L0 或 L1，`evidence` 和 `excerpts` 分别给出按顺序排列的来源和引文。实际送达模型的内容以 `context.prepare.injected` 为准。 |
 
 正常问答会自动尝试[本地语义检索](session-memory.md#本地-minilm)。在隔离的资料库中可单独检查选入的证据，下面的函数接收本轮记忆策略与已解析的工作区路径。
 

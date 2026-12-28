@@ -145,6 +145,42 @@ class TerminalMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("暂无", self.run_cli("/connections"))
         self.assertEqual(self.complete.await_count, 2)
 
+    def test_both_terminals_show_the_cited_relationship_locally(self):
+        text = "野泉项目的联系人是殷沐。"
+        self.run_cli("--session", "internal-filename", text)
+        self.complete.return_value = api.AssistantMessage(
+            json.dumps(
+                {
+                    "episodes": [
+                        {
+                            "title": "联络",
+                            "summary": text,
+                            "kind": "fact",
+                            "sources": [1],
+                            "entities": [{"type": "project", "name": "野泉"}],
+                        }
+                    ]
+                }
+            )
+        )
+        self.run_cli("/consolidate")
+        cli = self.run_cli("/episodes")
+
+        async def read_panel():
+            app = LepusApp(Conversation(None, {}))
+            async with app.run_test(size=(82, 25)) as pilot:
+                await pilot.press("ctrl+r", "2")
+                return str(app.screen.body.content)
+
+        tui = asyncio.run(read_panel())
+        for report in (cli, tui):
+            self.assertIn(text, report)
+            self.assertIn("项目 野泉", report)
+            self.assertIn("野泉项目 → 联系人 → 殷沐", report)
+            self.assertNotIn("人物 殷沐", report)
+        self.assertNotIn("internal-filename", tui)
+        self.assertEqual(self.complete.await_count, 2)
+
     async def test_tui_startup_check_and_review(self):
         os.environ["LEPUS_MEMORY_WRITE"] = "review"
         chat = Conversation("internal-session", {})

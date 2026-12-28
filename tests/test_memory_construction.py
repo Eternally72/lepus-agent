@@ -242,6 +242,31 @@ class ConstructionTests(unittest.IsolatedAsyncioTestCase):
         await self.say("青鸟号停靠城市的代表树木是什么？", sid="off")
         self.assertNotIn("红杉", self.model.complete.call_args.args[0][0].content)
 
+    async def test_a_missing_note_cannot_supply_a_bridge_after_ranking(self):
+        for note in (
+            "钟山号\n停靠在白水港。",
+            "白水港\n归属清和市。",
+            "清和市\n市树是柳树。",
+        ):
+            await self.say("请原样保存这条笔记：\n" + note)
+        self.assertEqual(await self.organize(), 3)
+        with api.open_state(self.home) as db:
+            engine = api.MemoryEngine(
+                db,
+                self.home,
+                self.workspace,
+                "query",
+                self.policy,
+                now=lambda: self.now,
+            )
+            engine.prepare("钟山号停靠城市的代表树木是什么？")
+            self.assertIn("柳树", str(engine.references()))
+            with db:
+                db.execute(
+                    "DELETE FROM turns WHERE instr(json_extract(messages, '$[0].content'), '归属清和市')"
+                )
+            self.assertNotIn("柳树", str(engine.references()))
+
     async def test_retracted_preference_is_not_injected_into_another_session(self):
         await self.say("I prefer silver wristwatches.")
         await self.organize(

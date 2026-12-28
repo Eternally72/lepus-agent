@@ -89,6 +89,10 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
             [entry.quote for entry in card.evidence],
             ["我家在杭州。", "周六打算坐飞机回去。"],
         )
+        self.assertEqual(
+            [entry.entities for entry in card.evidence],
+            [(("place", "杭州"),), ()],
+        )
 
     async def test_invalid_batch_retried_no_unreviewed_facts_or_forgotten_sources(self):
         await self.say("昨天在湖滨看房。")

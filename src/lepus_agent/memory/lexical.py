@@ -8,6 +8,21 @@ from .claims import qualified_choice, tentative_quote
 from .store import Memory
 
 
+def stem(word: str) -> str:
+    # Only stem English words. Keep identifiers, dates and short names intact.
+    if len(word) > 4 and word.isascii() and word.isalpha():
+        if word.endswith("ies"):
+            return word[:-3] + "y"
+        if word.endswith("ing") and len(word) > 5:
+            root = word[:-3]
+            return root[:-1] if root[-1] == root[-2] else root
+        if word.endswith("ed") and len(word) > 5:
+            return word[:-2]
+        if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+            return word[:-1]
+    return word
+
+
 def fused_order(lexical, semantic, *, text_weight=1.0, vector_weight=1.0):
     """Reciprocal rank fusion. Keep lexical order on ties, then semantic order."""
     weights = {key: text_weight / (60 + rank) for key, rank in lexical.items()}

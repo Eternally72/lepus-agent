@@ -59,6 +59,12 @@ def _statement(text: str) -> str:
 
 
 _BOUNDARY = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
+
+
+def sentences(text: str) -> list[str]:
+    return [part.strip() for part in _BOUNDARY.split(text) if part.strip()]
+
+
 _TIME_LIMIT = re.compile(
     r"以前|曾经|以往|过去|最近|不再|仅在|只在|那时|当时|暂时|这次|本次|限定|直到|为止"
     r"|\b(?:used to|no longer|only (?:in|on|when|during|until)|previously|temporarily|"
@@ -110,7 +116,7 @@ def containing_sentence(prompt: str, text: str) -> str:
 
 def ordered_sentences(prompt: str, text: str) -> bool:
     """Every sentence must occur exactly once, in the cited order."""
-    parts = [s.strip() for s in _BOUNDARY.split(text) if s.strip()]
+    parts = sentences(text)
     if len(parts) < 2:
         return False
     positions = {}
@@ -147,3 +153,47 @@ def identify(text: str) -> Claim | None:
         if all(parts):
             return Claim(*parts)
     return None
+
+
+_CONTEXT_BOUND = re.compile(
+    r"那边|那里|可能|假如|如果|大概|不确定|未确认|曾经|以前|原来|原先|原本|临时|暂时"
+    r"|不再|[不未没曾暂]在|"
+    r"\b(?:there|maybe|if|previously|formerly|not|no longer|used to|temporarily)\b",
+    re.IGNORECASE,
+)
+_LOCATION = re.compile(
+    r"([\w· -]{1,80}?)(?:的|['’]s\s+)([\w -]{1,48}?)"
+    r"(?:[设定]?在|\s+is\s+(?:at|in)\s+)([\w· -]{2,60})[。.!！]?",
+    re.IGNORECASE,
+)
+
+
+def linkable_statement(text: str) -> bool:
+    """A conditional or a former address may be quoted, but cannot complete a link."""
+    return not (_CONTEXT_BOUND.search(text) or tentative_quote(text, text))
+
+
+def assignment(text: str) -> Claim | None:
+    """Only a literal, unqualified assignment can name a lookup value."""
+    if _TIME_LIMIT.search(text) or not linkable_statement(text):
+        return None
+    # A locative phrase is only useful to the mention index. Do not widen
+    # the single-valued claims used to update or supersede existing records.
+    location = _LOCATION.fullmatch(text)
+    claim = Claim(*location.groups()) if location else identify(text)
+    if not claim or not re.fullmatch(r"[\w· -]{2,60}", claim.value):
+        return None
+    if re.search(_QUALIFIER, claim.attribute) or claim.attribute.endswith(
+        ("之前", "现", "正", "还", "仍")
+    ):
+        return None
+    if claim.value.casefold() in {
+        "未知",
+        "待定",
+        "不确定",
+        "未定",
+        "unknown",
+        "tbd",
+    }:
+        return None
+    return claim

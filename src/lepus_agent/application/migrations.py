@@ -109,6 +109,7 @@ MIGRATIONS = (
     memory.RAW_RECALL,
     memory.PREDICTION_FEEDBACK,
     memory.SESSION_EVIDENCE,
+    memory.ENTITY_MENTIONS,
 )
 
 
