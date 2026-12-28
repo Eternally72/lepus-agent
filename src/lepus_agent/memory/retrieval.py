@@ -637,11 +637,18 @@ def recall(
             hits = [lexical[next(order)] if h.lexical_rank else h for h in hits]
             if trace:
                 diversity["elapsed_ms"] = (perf_counter_ns() - diversity_start) / 1e6
-        if subjects.joint and current_prompt and not events:
+        # Keep a named starting point in a narrow window. An unrelated record
+        # can match the end of a question exactly without naming its subject.
+        preferred = subjects.joint
+        if subjects.specific and not any(
+            h.memory.id in subjects.specific for h in hits[:limit]
+        ):
+            preferred = subjects.specific
+        if preferred and current_prompt and not events:
             hits.sort(
                 key=lambda h: (
                     exact not in h.memory.aliases,
-                    h.memory.id not in subjects.joint,
+                    h.memory.id not in preferred,
                 )
             )
         if reranked and current_prompt and all(h.direct for h in hits):

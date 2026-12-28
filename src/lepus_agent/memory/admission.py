@@ -152,10 +152,18 @@ class Admission:
             return self.excluded[m.id]
         if (m.id, m.version) in self.disputed:
             return "pending_conflict"
+        # A known participant can interrupt the literal subject ("X 由 Y 负责").
+        # Keep that partial evidence without relaxing requests for exact quotes.
+        detail = self.plan.focus.detail
         if reason := self.plan.focus.exclusion(
             m,
             linked=adjacent
             or m.id in self.mentions.joint
+            or (
+                m.id in self.mentions.specific
+                and detail is not None
+                and detail.matches_action(m)
+            )
             or m.rowid in self.plan.snapshot.relation_rows,
             verbatim=(m.id, m.version, m.content) in self.verbatim,
         ):

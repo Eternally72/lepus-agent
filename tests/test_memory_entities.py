@@ -696,3 +696,56 @@ class EntityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(view.sessions), 7)
         for session in view.sessions:
             self.assertIsNone(session.cards[0].evidence[0].relation)
+
+    async def test_incomplete_answer_keeps_only_the_known_part_of_a_named_action(self):
+        await self.record(
+            "request",
+            "文川项目由许唯负责筹备招待会。",
+            ("project", "文川"),
+            ("person", "许唯"),
+        )
+        await self.record(
+            "walk", "许唯去凤凰城旅游。", ("person", "许唯"), ("place", "凤凰城")
+        )
+        await self.record(
+            "other",
+            "文川项目由年君负责整理文档。",
+            ("project", "文川"),
+            ("person", "年君"),
+        )
+        sent = await self.ask("文川项目负责筹备招待会的人在哪里工作？")
+        self.assertIn("许唯负责筹备招待会", sent)
+        self.assertNotIn("凤凰城", sent)
+        self.assertNotIn("年君", sent)
+
+    async def test_named_subject_seeds_the_path_before_an_unrelated_field_match(self):
+        for person in ("徐可", "张丹", "高理"):
+            await self.record(
+                person,
+                f"{person}参与了远星项目。",
+                ("project", "远星"),
+                ("person", person),
+            )
+        await self.record(
+            "design",
+            "远星项目的设计师是黎千。",
+            ("project", "远星"),
+            ("person", "黎千"),
+        )
+        await self.record(
+            "office", "黎千在宁苑楼工作。", ("person", "黎千"), ("place", "宁苑楼")
+        )
+        for office, company in (("宁苑楼", "南园公司"), ("紫夜城", "知微公司")):
+            await self.record(
+                office,
+                f"{office}的大楼由{company}管理。",
+                ("place", office),
+                ("organization", company),
+            )
+        sent = await self.ask(
+            "远星项目设计师工作的大楼由哪家公司管理？", recall_limit=1
+        )
+        self.assertIn("设计师是黎千", sent)
+        self.assertIn("宁苑楼工作", sent)
+        self.assertIn("南园公司", sent)
+        self.assertNotIn("知微公司", sent)

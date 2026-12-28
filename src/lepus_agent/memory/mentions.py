@@ -43,6 +43,7 @@ _NAMESAKES = re.compile(
 class MentionScope:
     mismatched: set[int] = field(default_factory=set)
     joint: set[str] = field(default_factory=set)
+    specific: set[str] = field(default_factory=set)
     excluded: set[str] = field(default_factory=set)
     qualified: dict[str, tuple[Evidence, ...]] = field(default_factory=dict)
 
@@ -80,7 +81,7 @@ def _joint(scope, query, named, cards):
 def _single(scope, query, anchor, cards):
     """For parallel claims about different subjects, keep the requested one."""
     words = topic_terms(query, anchor[1])
-    named, specific = set(), set()
+    named = set()
     for key, card in cards.items():
         if not any(anchor in s.entities for s in card):
             continue
@@ -94,7 +95,7 @@ def _single(scope, query, anchor, cards):
             for word in topic_terms(normalize(s.quote), anchor[1])
         )
         if clues:
-            specific.add(key)
+            scope.specific.add(key)
         if not any(
             (k, n) != anchor and (k == anchor[0] or n == anchor[1])
             for s in card
@@ -115,8 +116,8 @@ def _single(scope, query, anchor, cards):
         }
         if peers:
             scope.qualified[key] = tuple(s for s in statements if s not in peers)
-    if specific:
-        scope.excluded = named - specific
+    if scope.specific:
+        scope.excluded = named - scope.specific
 
 
 def scope_mentions(store: AtomicStore, query: str, items: list[Memory]) -> MentionScope:
