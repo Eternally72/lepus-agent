@@ -9,6 +9,7 @@ from time import monotonic
 from lepus_agent.shared.lexical import match_query, normalize, query_terms
 
 from .claims import tentative_quote
+from .lexical import stem
 from .mentions import query_anchor, topic_terms
 from .provenance import Evidence, approved_spans
 from .routes import Connection
@@ -29,6 +30,9 @@ _UNSAFE = re.compile(
     re.IGNORECASE,
 )
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+_ACTIVITY = re.compile(
+    r"(?:(?:哪儿|哪里|什么地方)([\u3400-\u9fff]{2,8})|\bwhere (?:do|does|did) .+ ([a-z]{4,}))\??$"
+)
 
 
 @dataclass(frozen=True)
@@ -102,13 +106,34 @@ def _nodes(store, *, ids=(), pivot=None, words=(), limit=64):
     return nodes
 
 
-def _pivots(paths, seen, words, field):
+def _resolved_value(store, value):
+    """An untyped literal can borrow a search key only from an independent mention."""
+    where, params = store.view().predicate()
+    kinds = store.db.execute(
+        f"""SELECT DISTINCT e.kind FROM memory_entities e
+        JOIN memory_versions v ON v.id=e.version_id JOIN memories m ON m.id=v.memory_id
+        WHERE {where} AND m.workspace=? AND e.name=? LIMIT 2""",
+        (*params, store.workspace, value),
+    ).fetchall()
+    return (kinds[0][0], value) if len(kinds) == 1 else None
+
+
+def _pivots(store, paths, seen, words, field, query):
     """Compare roles across statements, even when they come from different cards."""
     candidates = []
     for path in paths:
         statement = path[-1].evidence
         clauses = normalize(statement.quote).split(",")
-        for key in statement.entities:
+        tags = statement.entities
+        if statement.relation:
+            _, attribute, value = map(normalize, statement.relation)
+            if (
+                attribute in query
+                and not any(name == value for _, name in tags)
+                and (resolved := _resolved_value(store, value))
+            ):
+                tags = (*tags, resolved)
+        for key in tags:
             if key in seen or key[0] == field:
                 continue
             local = " ".join(c for c in clauses if mentions(c, key[1]))
@@ -121,15 +146,22 @@ def _pivots(paths, seen, words, field):
     return options
 
 
-def _supported_paths(paths, words, direct, subjects):
+def _supported_paths(paths, words, direct, subjects, activity):
     """A matching terminal beats a type alone. Extra words cannot resolve conflicts."""
     candidates = []
     specific = []
     for path in dict.fromkeys(paths):
         prefix = words.intersection(
-            word for e in path.evidence[:-1] for word in query_terms(e.quote)
+            stem(word) for e in path.evidence[:-1] for word in query_terms(e.quote)
         )
-        terminal = words.intersection(query_terms(path.evidence[-1].quote))
+        terminal = words.intersection(map(stem, query_terms(path.evidence[-1].quote)))
+        # A trip destination alone cannot establish where someone works.
+        if (
+            activity
+            and activity.isdisjoint(prefix | terminal)
+            and not terminal - prefix
+        ):
+            continue
         # A typed destination cannot replace a direct match for the actual
         # subject of the question, even when the latter has no field label.
         if any(clues > (prefix | terminal) for clues in subjects):
@@ -156,16 +188,20 @@ def probe(store, query, hits, config):
     if not anchor:
         return ()
     words = topic_terms(query, anchor[1])
+    action = _ACTIVITY.search(query) if field == "place" else None
+    # Generic terms like "工作" carry meaning as the verb of a location question.
+    activity = set(map(stem, query_terms(action[1] or action[2]))) if action else set()
+    words.update(activity)
     roots = [n for n in roots if anchor in n.evidence.entities]
     subjects = [
-        words.intersection(query_terms(h.memory.content))
+        words.intersection(map(stem, query_terms(h.memory.content)))
         for h in hits
         if h.direct and mentions(normalize(h.memory.content), anchor[1])
     ]
     direct = [n for n in roots if n.supplies(field, query)]
     covered = (
         words.intersection(
-            word for n in direct for word in query_terms(n.evidence.quote)
+            stem(word) for n in direct for word in query_terms(n.evidence.quote)
         )
         if direct
         else None
@@ -178,7 +214,7 @@ def probe(store, query, hits, config):
     for _ in range(depth):
         if len(paths) > 64 or monotonic() >= deadline:
             return ()
-        options = _pivots(paths, seen, words, field)
+        options = _pivots(store, paths, seen, words, field, query)
         if not options or len(options) > min(5, config.graph_neighbors):
             break
         seen.update(options)
@@ -210,7 +246,7 @@ def probe(store, query, hits, config):
                     elif len(paths) <= limit:
                         paths.append(path)
         if answers:
-            eligible = _supported_paths(answers, words, covered, subjects)
+            eligible = _supported_paths(answers, words, covered, subjects, activity)
             return eligible if monotonic() < deadline else ()
         if len(paths) > limit:
             break

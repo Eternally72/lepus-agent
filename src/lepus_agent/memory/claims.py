@@ -153,3 +153,22 @@ def identify(text: str) -> Claim | None:
         if all(parts):
             return Claim(*parts)
     return None
+
+
+def assignment(text: str) -> Claim | None:
+    """Only a literal, unqualified assignment can name a lookup value."""
+    if _TIME_LIMIT.search(text) or tentative_quote(text, text):
+        return None
+    claim = identify(text)
+    if not claim or not re.fullmatch(r"[\w· -]{2,60}", claim.value):
+        return None
+    if re.search(_QUALIFIER, claim.attribute) or claim.value.casefold() in {
+        "未知",
+        "待定",
+        "不确定",
+        "未定",
+        "unknown",
+        "tbd",
+    }:
+        return None
+    return claim

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from lepus_agent.shared.lexical import normalize, query_terms
 
-from .lexical import topic_words
+from .lexical import stem, topic_words
 from .provenance import Evidence, approved_spans
 from .store import AtomicStore, Memory
 from .taxonomy import matches_type, mentions
@@ -30,13 +30,8 @@ def topic_terms(query: str, name: str) -> set[str]:
     # Removing the name *before* tokenization also removes CJK bigrams
     # straddling its boundary. "林舟的" alone is not a shared subject.
     text = query.replace(f"{name}项目", " ").replace(f"project {name}", " ")
-    return topic_words(set(query_terms(text.replace(name, " ")))) - {
-        "get",
-        "got",
-        "her",
-        "him",
-        "them",
-    }
+    words = topic_words(set(query_terms(text.replace(name, " "))))
+    return {stem(word) for word in words - {"get", "got", "her", "him", "them"}}
 
 
 _NAMESAKES = re.compile(

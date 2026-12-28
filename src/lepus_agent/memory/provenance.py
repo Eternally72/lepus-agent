@@ -7,8 +7,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from lepus_agent.learning.sources import UserSource, locate_quote
+from lepus_agent.shared.lexical import normalize
 
-from .claims import sentences
+from .claims import assignment, sentences
 from .store import AtomicStore, Memory
 from .taxonomy import supported_entities
 
@@ -46,12 +47,47 @@ class Evidence:
     previous_turn: str | None = field(default=None, repr=False, compare=False)
     role: str = "context"
     entities: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    relation: tuple[str, str, str] | None = field(default=None, repr=False)
 
     def statements(self) -> Iterable[Evidence]:
         """Narrow to complete sentences, retaining the source and its qualification."""
         for text in sentences(self.quote):
             tags = supported_entities(text, self.role, self.entities)
             yield replace(self, quote=text, entities=tags)
+
+
+def _relation(quote, role, tags):
+    """Index an explicit assignment by offsets. Never invent a type for its value."""
+    if not tags or role not in {"context", "fact"}:
+        return None, None
+    if not (claim := assignment(quote)):
+        return None, None
+    subject = normalize(claim.entity)
+    if not any(
+        subject == name
+        or (kind == "project" and subject in (f"{name}项目", f"project {name}"))
+        for kind, name in tags
+    ):
+        return None, None
+    relation = (claim.entity, claim.attribute, claim.value)
+    positions = []
+    cursor = 0
+    for part in relation:
+        start = quote.find(part, cursor)
+        if start < 0:
+            return None, None
+        positions.append((start, start + len(part)))
+        cursor = start + len(part)
+    # An unresolved qualifier or another statement can change the assignment.
+    verb = normalize(quote[positions[1][1] : positions[2][0]])
+    if (
+        positions[0][0]
+        or quote[cursor:].strip(" 。.!！")
+        or verb not in {"是", "为", "叫", "is", ":", "设在", "定在"}
+    ):
+        return None, None
+    named = any(name == normalize(claim.value) for _, name in tags)
+    return relation, json.dumps({"relation": positions, "named": named})
 
 
 def bind_span(
@@ -69,20 +105,8 @@ def bind_span(
     start, stop = locate_quote(source.text[offset:], quote)
     start += offset
     stop += offset
-    store.db.execute(
-        """INSERT OR IGNORE INTO memory_spans
-        (version_id,turn_id,start,stop,digest,stated_at,role) VALUES(?,?,?,?,?,?,?)""",
-        (
-            item.rowid,
-            source.turn_id,
-            start,
-            stop,
-            hashlib.sha256(quote.encode()).hexdigest(),
-            stated_at,
-            role,
-        ),
-    )
     tags = supported_entities(quote, role, entities)
+    _, parts = _relation(quote, role, tags)
     if prior is not None and tags:
         # Recheck at publication: the user can detach a name during review.
         retained = set(
@@ -93,6 +117,29 @@ def bind_span(
             )
         )
         tags = tuple(tag for tag in tags if tag in retained)
+        if (
+            parts
+            and not store.db.execute(
+                """SELECT 1 FROM memory_spans
+               WHERE version_id=? AND turn_id=? AND start=? AND stop=? AND parts=?""",
+                (prior, source.turn_id, start, stop, parts),
+            ).fetchone()
+        ):
+            parts = None
+    store.db.execute(
+        """INSERT OR IGNORE INTO memory_spans
+        (version_id,turn_id,start,stop,digest,stated_at,role,parts) VALUES(?,?,?,?,?,?,?,?)""",
+        (
+            item.rowid,
+            source.turn_id,
+            start,
+            stop,
+            hashlib.sha256(quote.encode()).hexdigest(),
+            stated_at,
+            role,
+            parts,
+        ),
+    )
     if tags:
         store.db.executemany(
             "INSERT OR IGNORE INTO memory_entities VALUES(?,?,?)",
@@ -168,7 +215,7 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
         f"""SELECT m.id,v.version,s.turn_id,t.session_id,s.stated_at,
            substr(json_extract(t.messages,'$[0].content'),s.start+1,s.stop-s.start),s.digest,
            (SELECT p.turn_id FROM turns p WHERE p.session_id=t.session_id AND p.workspace=t.workspace
-            AND p.id<t.id ORDER BY p.id DESC LIMIT 1),{role},({names})
+            AND p.id<t.id ORDER BY p.id DESC LIMIT 1),{role},({names}),s.parts
         FROM memory_spans s JOIN memory_versions v ON v.id=s.version_id
         JOIN memories m ON m.id=v.memory_id JOIN turns t ON t.turn_id=s.turn_id
         WHERE {where} AND t.workspace=? AND t.workspace=m.workspace
@@ -180,13 +227,17 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
         ORDER BY s.stated_at,t.id,s.start,v.id""",
         (*params, store.workspace, json.dumps(ids)),
     )
-    return tuple(
-        Evidence(
-            *row[:6],
-            row[7],
-            row[8],
-            supported_entities(row[5], row[8], json.loads(row[9])),
-        )
-        for row in rows
-        if row[5] and hashlib.sha256(row[5].encode()).hexdigest() == row[6]
-    )
+    result = []
+    for row in rows:
+        quote, digest, previous, purpose, raw_names, parts = row[5:]
+        if not quote or hashlib.sha256(quote.encode()).hexdigest() != digest:
+            continue
+        tags = supported_entities(quote, purpose, json.loads(raw_names))
+        relation = None
+        if parts:
+            claim, checked = _relation(quote, purpose, tags)
+            # Losing an endpoint must not create an apparently unlabelled value.
+            if parts == checked:
+                relation = claim
+        result.append(Evidence(*row[:6], previous, purpose, tags, relation))
+    return tuple(result)

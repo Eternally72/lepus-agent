@@ -591,3 +591,108 @@ class EntityTests(unittest.IsolatedAsyncioTestCase):
         [card] = (await self.view()).sessions[0].cards
         self.assertFalse(card.evidence)
         self.assertFalse(card.entities)
+
+    async def test_an_unlabelled_value_needs_a_unique_independent_named_source(self):
+        project = ("project", "春涧")
+        await self.record("origin", "春涧项目的联系人是孟羽。", project)
+        question = "春涧项目的联系人在哪里办公？"
+        [origin] = (await self.view()).sessions[0].cards
+        self.assertEqual(origin.entities, (project,))
+        [source] = origin.evidence
+        self.assertEqual(source.relation, ("春涧项目", "联系人", "孟羽"))
+        with api.open_state(self.home) as db:
+            parts = json.loads(
+                db.execute("SELECT parts FROM memory_spans").fetchone()[0]
+            )
+            self.assertEqual(
+                tuple(source.quote[i:j] for i, j in parts["relation"]), source.relation
+            )
+        await self.record(
+            "office", "孟羽的办公室在五号院。", ("person", "孟羽"), ("place", "五号院")
+        )
+        self.assertIn("五号院", await self.ask(question, recall_limit=1))
+        self.assertNotIn(
+            "五号院", await self.ask("春涧项目的设计师在哪里办公？", recall_limit=1)
+        )
+        self.assertNotIn(
+            "五号院", await self.ask(question, graph=False, recall_limit=1)
+        )
+        await self.record("shop", "《孟羽》有一场签售会。", ("work", "孟羽"))
+        self.assertNotIn("五号院", await self.ask(question, recall_limit=1))
+
+    async def test_a_manually_detached_value_does_not_turn_into_an_unlabelled_bridge(
+        self,
+    ):
+        project, person = ("project", "明峰"), ("person", "文旭")
+        await self.record("origin", "明峰项目的联络人是文旭。", project, person)
+        await self.record("office", "文旭在栖岩楼办公。", person, ("place", "栖岩楼"))
+        q = "明峰项目的联络人在哪里办公？"
+        self.assertIn("栖岩楼", await self.ask(q, recall_limit=1))
+        card = (await self.view()).sessions[0].cards[0]
+        with api.open_state(self.home) as db:
+            store = api.AtomicStore(db, self.root, "edit", now=self.clock)
+            api.disconnect(store, card.memory.id, 1, *person)
+        self.assertNotIn("栖岩楼", await self.ask(q, recall_limit=1))
+        self.assertIsNone((await self.view()).sessions[0].cards[0].evidence[0].relation)
+
+    async def test_an_english_role_can_match_an_inflected_action(self):
+        person = ("person", "Avery")
+        await self.record(
+            "lead", "Avery is the manager of Project Lynx.", person, ("project", "Lynx")
+        )
+        await self.record(
+            "office", "Avery works in Danton.", person, ("place", "Danton")
+        )
+        await self.record(
+            "trip", "Avery recently visited North Bay.", person, ("place", "North Bay")
+        )
+        for q in (
+            "Where does the manager of Project Lynx work?",
+            "Where does Avery work?",
+        ):
+            sent = await self.ask(q)
+            self.assertIn("Danton", sent)
+            self.assertNotIn("North Bay", sent)
+
+    async def test_a_travel_destination_alone_does_not_establish_a_work_location(self):
+        person = ("person", "许唯")
+        await self.record(
+            "lead", "微澜项目的负责人是许唯。", ("project", "微澜"), person
+        )
+        await self.record("trip", "许唯去榕州看了画展。", person, ("place", "榕州"))
+        sent = await self.ask("微澜项目的负责人在哪里工作？")
+        self.assertIn("许唯", sent)
+        self.assertNotIn("榕州", sent)
+
+    async def test_disagreement_only_hides_the_uncertain_end_of_a_chain(self):
+        person = ("person", "白江")
+        await self.record(
+            "lead", "苍山项目的制片人是白江。", ("project", "苍山"), person
+        )
+        for sid, name in [("a", "红树湾"), ("b", "盐溪")]:
+            await self.record(sid, f"白江的工作室在{name}。", person, ("place", name))
+        sent = await self.ask("苍山项目制片人的工作室在哪里？")
+        self.assertIn("制片人是白江", sent)
+        self.assertIn("无法唯一核实", sent)
+        self.assertNotIn("红树湾", sent)
+        self.assertNotIn("盐溪", sent)
+
+    async def test_negative_conditional_and_qualified_values_do_not_get_a_relation(
+        self,
+    ):
+        for i, text in enumerate(
+            (
+                "星门项目的联系人不是张岚。",
+                "星门项目的联系人可能是张岚。",
+                "星门项目的联系人是张岚吗？",
+                "星门项目的联系人是张岚，不过还没定。",
+                "星门项目的联系人曾经是张岚。",
+                "星门项目的联系人是张岚。已换人。",
+                "星门项目的联系人是待定。",
+            )
+        ):
+            await self.record(f"c{i}", text, ("project", "星门"))
+        view = await self.view()
+        self.assertEqual(len(view.sessions), 7)
+        for session in view.sessions:
+            self.assertIsNone(session.cards[0].evidence[0].relation)

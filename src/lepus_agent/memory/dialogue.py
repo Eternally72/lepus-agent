@@ -10,6 +10,7 @@ from itertools import islice
 from lepus_agent.shared.lexical import normalize, query_terms, terms
 
 from .dialogue_search import SearchPlan, comparison, explore, followup_terms, inventory
+from .lexical import stem
 from .policy import RetrievalConfig
 from .slots import Slots, reports_event
 
@@ -87,21 +88,6 @@ def exploratory(query: str) -> bool:
     )
 
 
-def _stem(word: str) -> str:
-    # Only stem English words. Keep identifiers, dates and short names intact.
-    if len(word) > 4 and word.isascii() and word.isalpha():
-        if word.endswith("ies"):
-            return word[:-3] + "y"
-        if word.endswith("ing") and len(word) > 5:
-            root = word[:-3]
-            return root[:-1] if root[-1] == root[-2] else root
-        if word.endswith("ed") and len(word) > 5:
-            return word[:-2]
-        if word.endswith("s") and not word.endswith(("ss", "us", "is")):
-            return word[:-1]
-    return word
-
-
 def _ordered(scores: Mapping[int, float], limit: int) -> list[int]:
     return sorted(scores, key=lambda i: (-scores[i], i))[:limit]
 
@@ -133,7 +119,7 @@ class DialogueRanker:
         for i, turn in enumerate(turns):
             if self.speakers[i] == "user" and _PREFERENCE.search(normalize(turn.text)):
                 self.preferences[turn.session].append(i)
-            counter = Counter(_stem(w) for w in terms(turn.text) if len(w) > 1)
+            counter = Counter(stem(w) for w in terms(turn.text) if len(w) > 1)
             counts.append(counter)
             self.words.append(frozenset(counter))
             for name in sorted(
@@ -316,7 +302,7 @@ class DialogueRanker:
         targets = plan.targets if plan else self.people & raw
         reply = bool(_REPLY.search(question))
         recommend = asks_for_suggestions(question)
-        words = {_stem(w) for w in raw - targets - _COMMON}
+        words = {stem(w) for w in raw - targets - _COMMON}
         bm25 = self._lexical(words)
         ranks = {i: k for k, i in enumerate(_ordered(bm25, config.candidate_limit), 1)}
         peak = max(bm25.values(), default=1.0)

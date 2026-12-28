@@ -76,7 +76,7 @@ def _selected_path(out: Admission) -> None:
             root = first.members[0]
             if all(
                 choice.evidence[0] == first.evidence[0] for choice in plan.paths
-            ) and out.eligible(root):
+            ) and out.eligible(root, adjacent_field=True):
                 out.add(first.excerpts[0], "L0", (root,), "chain_root")
         out.references.append(
             MemoryReference(
