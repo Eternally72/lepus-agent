@@ -9,7 +9,7 @@ from lepus_agent.shared.lexical import normalize
 from .cards import Draft, Turn, alignment
 from .choices import retraction, stated_choice
 from .conflict import Decision
-from .events import continuation, independent_event, suggested_prior
+from .events import completed_step, continuation, independent_event, suggested_prior
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 
 
@@ -105,7 +105,11 @@ def _status(store: AtomicStore, draft: Draft) -> Draft:
     subject = draft.subject
     if not subject and (match := _OCCASION.search(text)):
         subject = normalize(match[0])
-    if not subject or subject not in normalize(draft.summary):
+    if (
+        not subject
+        or subject not in normalize(draft.summary)
+        or (action == "update" and completed_step(text, subject))
+    ):
         return draft
     kinds = (
         ("plan",)

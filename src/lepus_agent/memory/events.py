@@ -10,19 +10,50 @@ from lepus_agent.shared.lexical import normalize
 from .conflict import Decision
 from .identifiers import asset_numbers
 from .taxonomy import mentions
-from .temporal import quoted_day
+from .temporal import event_range, quoted_day
 
 DRAFT_WINDOW = 72 * 3600
 TERMINAL = {"completed", "cancelled", "failed"}
 FIELDS = ("start", "end", "location", "actor", "reason", "goal", "process", "result")
 _FINAL = {
-    "completed": r"完成了|已(?:经)?完成|已结束|成功了|修好了|\b(?:completed|finished|succeeded)\b",
+    "completed": r"完成了|已(?:经)?完成|已(?:经)?结束|成功了|修好了|\b(?:completed|finished|succeeded)\b",
     "cancelled": r"已(?:经)?取消|取消了|\bcancell?ed\b",
     "failed": r"失败了|已失败|\bfailed\b",
 }
+_STEP = re.compile(
+    r"完成了?([\u3400-\u9fff]{2,})|\b(?:completed|finished) (?:the|a|an) ([\w -]+)",
+    re.IGNORECASE,
+)
+_UNCONFIRMED = re.compile(
+    r"未|没|不|如果|可能|假如|[?？]|\b(if|not|might|never)\b",
+    re.IGNORECASE,
+)
 
 
-def extract(row, sources):
+def _occurrence(kind, sources, details):
+    days = {
+        day
+        for t in sources
+        if (day := quoted_day(t.quote, t.source.text, kind, t.stated_at)) is not None
+    }
+    if kind in {"event", "experience", "plan"}:
+        periods = {
+            (start, end): labels
+            for t in sources
+            if (period := event_range(t.quote, t.stated_at))
+            for labels, start, end in [period]
+        }
+        if len(periods) == 1:
+            (start, stop), labels = next(iter(periods.items()))
+            if all(start <= day <= stop for day in days):
+                details["start"], details["end"] = labels
+                return start
+        if periods:
+            return None
+    return next(iter(days)) if len(days) == 1 else None
+
+
+def _fields(row, sources):
     details = {}
     for key in FIELDS:
         value = row.get(key)
@@ -40,11 +71,52 @@ def extract(row, sources):
             and any(value in t.quote for t in sources)
         ):
             details[key] = value
+    return details
+
+
+def completed_step(text: str, subject: str) -> str:
+    """In 'the exhibition completed the setup', only the setup is complete."""
+    if not subject:
+        return ""
+    last = re.split(r"[。！？!?；;\n]", text.rstrip("。！？!?；;\n."))[-1]
+    match = _STEP.search(last)
+    if (
+        match
+        and normalize(subject) in normalize(last[: match.start()])
+        and normalize(subject) not in normalize(match[0])
+    ):
+        return match[0].strip()
+    return ""
+
+
+def extract(row, sources):
+    """A status and its date must describe the same event as the cited outcome."""
+    if not sources:
+        return "unknown", {}, None
+    details = _fields(row, sources)
     state = row.get("state")
+    subject = row.get("subject")
+    if (
+        isinstance(subject, str)
+        and row["kind"] in ("event", "experience", "plan")
+        and (step := completed_step(sources[-1].quote, subject))
+    ):
+        details.pop("end", None)
+        details.pop("result", None)
+        if (
+            state == "planned"
+            or sources[-1].role == "plan"
+            or _UNCONFIRMED.search(sources[-1].quote)
+            or re.search(r"计划|打算|预计|\bplan(?:s|ned)?\b", sources[-1].quote, re.I)
+        ):
+            details.pop("process", None)
+            return "unknown", details, None
+        if len(step) <= 180:
+            details["process"] = step
+        return "ongoing", details, None
     if state in ("planned", "ongoing"):
-        return state, details
+        return state, details, _occurrence(row["kind"], sources, details)
     if isinstance(state, str) and state in _FINAL:
-        subject = row.get("subject")
         # A closing statement may precede a housekeeping note. A later denial
         # or a different outcome must not promote an earlier assertion.
         for t in reversed(sources):
@@ -57,14 +129,16 @@ def extract(row, sources):
                 continue
             if isinstance(subject, str) and subject and subject not in text:
                 break
-            if re.search(_FINAL[state], text, re.IGNORECASE) and not re.search(
-                r"未|没|不|如果|可能|假如|[?？]|\b(if|not|might|never)\b",
-                text,
-                re.IGNORECASE,
-            ):
-                return state, details
+            if re.search(
+                _FINAL[state], text, re.IGNORECASE
+            ) and not _UNCONFIRMED.search(text):
+                return state, details, _occurrence(row["kind"], sources, details)
             break
-    return ("planned" if row["kind"] == "plan" else "unknown"), details
+    return (
+        "planned" if row["kind"] == "plan" else "unknown",
+        details,
+        _occurrence(row["kind"], sources, details),
+    )
 
 
 def draft_open(kind, state, last, at):
@@ -180,6 +254,7 @@ def continuation(store, draft):
         return draft
     if old.occurred_at is not None and any(
         (t is last or not draft.subject or draft.subject in normalize(t.quote))
+        and not completed_step(t.quote, draft.subject)
         and (day := quoted_day(t.quote, t.source.text, draft.kind, t.stated_at))
         is not None
         and old.occurred_at != day
