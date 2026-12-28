@@ -841,3 +841,74 @@ class EntityTests(unittest.IsolatedAsyncioTestCase):
         materials = self.model.complete.await_args.args[0][-1].content
         self.assertIn("开始售票", materials)
         self.assertNotIn("完全无关", materials)
+
+    async def test_qualified_place_has_a_verbatim_owner_field_and_value(self):
+        for sid, text, who, where, expected in (
+            (
+                "office",
+                "阮云的办公室在金原楼。",
+                "阮云",
+                "金原楼",
+                ("阮云", "办公室", "金原楼"),
+            ),
+            (
+                "other",
+                "Noah's studio is in Clover Park.",
+                "Noah",
+                "Clover Park",
+                ("Noah", "studio", "Clover Park"),
+            ),
+            ("negative", "张启的办公室不在朝阳巷。", "张启", "朝阳巷", None),
+            ("prior", "杨霞的工作室原来在临溪楼。", "杨霞", "临溪楼", None),
+            ("temporary", "李楠的教室暂在北街。", "李楠", "北街", None),
+            (
+                "venue",
+                "文惜的会场设在西风馆。",
+                "文惜",
+                "西风馆",
+                ("文惜", "会场", "西风馆"),
+            ),
+            ("old", "杨羽的工作室以前在烟雨楼。", "杨羽", "烟雨楼", None),
+            ("hearsay", "谷青的工作室可能在南林阁。", "谷青", "南林阁", None),
+            ("visit", "温文去长安桥看画展。", "温文", "长安桥", None),
+        ):
+            await self.record(sid, text, ("person", who), ("place", where))
+            with self.subTest(sid=sid):
+                card = (await self.view()).sessions[-1].cards[0]
+                self.assertEqual(card.evidence[0].relation, expected)
+        await self.record("no_tag", "连清的办公室在凌霄楼。", ("person", "连清"))
+        self.assertIsNone(
+            (await self.view()).sessions[-1].cards[0].evidence[0].relation
+        )
+        with api.open_state(self.home) as db:
+            parts = json.loads(
+                db.execute(
+                    "SELECT parts FROM memory_spans WHERE version_id=1"
+                ).fetchone()[0]
+            )
+            self.assertNotIn("金原楼", str(parts))
+            self.assertEqual(parts["relation"], [[0, 2], [3, 6], [7, 10]])
+            self.assertTrue(parts["named"])
+
+    async def test_a_past_or_negated_address_cannot_complete_a_present_location(self):
+        for i, qualifier in enumerate(("原来", "不", "暂时")):
+            project = f"珊瑚{i}"
+            name = f"童欣{i}"
+            await self.record(
+                f"root{i}",
+                f"{project}项目的翻译是{name}。",
+                ("project", project),
+                ("person", name),
+            )
+            await self.record(
+                f"place{i}",
+                f"{name}的办公室{qualifier}在溪湖馆。",
+                ("person", name),
+                ("place", "溪湖馆"),
+            )
+            with self.subTest(qualifier=qualifier):
+                sent = await self.ask(
+                    f"{project}项目的翻译现在在哪里办公？", recall_limit=1
+                )
+                self.assertIn(name, sent)
+                self.assertNotIn("溪湖馆", sent)

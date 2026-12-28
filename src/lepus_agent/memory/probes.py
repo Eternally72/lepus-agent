@@ -8,7 +8,7 @@ from time import monotonic
 
 from lepus_agent.shared.lexical import match_query, normalize, query_terms
 
-from .claims import tentative_quote
+from .claims import linkable_statement
 from .lexical import stem
 from .mentions import query_anchor, topic_terms
 from .provenance import Evidence, approved_spans
@@ -25,10 +25,6 @@ _QUESTIONS = {
     "time": r"何时|什么时候|哪天|哪一年|几号|\bwhen\b",
     "result": r"结果如何|结果是什么|成功了吗|\boutcome\b",
 }
-_UNSAFE = re.compile(
-    r"那边|那里|可能|假如|如果|大概|不确定|未确认|曾经|以前|\b(?:there|maybe|if|previously)\b",
-    re.IGNORECASE,
-)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _ACTIVITY = re.compile(
     r"(?:(?:哪儿|哪里|什么地方)([\u3400-\u9fff]{2,8})|\bwhere (?:do|does|did) .+ ([a-z]{4,}))\??$"
@@ -99,8 +95,7 @@ def _nodes(store, *, ids=(), pivot=None, words=(), limit=64):
         for statement in span.statements():
             if not statement.entities or (pivot and pivot not in statement.entities):
                 continue
-            text = statement.quote
-            if _UNSAFE.search(text) or tentative_quote(text, text):
+            if not linkable_statement(statement.quote):
                 continue
             nodes.append(Node(item, statement, details))
     return nodes

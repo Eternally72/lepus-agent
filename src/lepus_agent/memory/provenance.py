@@ -81,14 +81,15 @@ def _relation(quote, role, tags):
         cursor = start + len(part)
     # An unresolved qualifier or another statement can change the assignment.
     verb = normalize(quote[positions[1][1] : positions[2][0]])
-    if (
-        positions[0][0]
-        or quote[cursor:].strip(" 。.!！")
-        or verb not in {"是", "为", "叫", "is", ":", "设在", "定在"}
-    ):
+    if positions[0][0] or quote[cursor:].strip(" 。.!！"):
         return None, None
-    named = any(name == normalize(claim.value) for _, name in tags)
-    return relation, json.dumps({"relation": positions, "named": named})
+    types = {k for k, name in tags if name == normalize(claim.value)}
+    if verb in {"在", "is at", "is in"}:
+        if types != {"place"}:
+            return None, None
+    elif verb not in {"是", "为", "叫", "is", ":", "设在", "定在"}:
+        return None, None
+    return relation, json.dumps({"relation": positions, "named": bool(types)})
 
 
 def bind_span(
