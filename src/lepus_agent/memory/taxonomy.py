@@ -53,6 +53,15 @@ def matches_type(text: str, kind: str, name: str) -> bool:
     return not hints or kind in hints
 
 
+def _literal_name(kind: str, label: str) -> str:
+    # Only strip explicit type markers, never guess nicknames or abbreviations.
+    if kind == "project":
+        label = label.removesuffix("项目").removeprefix("project ").strip()
+    if kind == "work" and label.startswith("《") and label.endswith("》"):
+        label = label[1:-1].strip()
+    return label
+
+
 def supported_entities(quote, role, entities) -> tuple[tuple[str, str], ...]:
     """A name elsewhere in a card cannot label this particular quotation."""
     if role == "hypothesis" or not entities:
@@ -81,11 +90,13 @@ def entity_tags(tags, quotes):
             or not 2 <= len(label.strip()) <= 80
         ):
             continue
-        name = normalize(label)
+        literal = normalize(label)
+        name = _literal_name(tag["type"], literal)
         if (
-            name not in _GENERIC_NAMES
+            len(name) >= 2
+            and name not in _GENERIC_NAMES
             and not sensitive(label)
-            and any(mentions(t, name) for t in texts)
+            and any(mentions(t, literal) and mentions(t, name) for t in texts)
         ):
             proposed[name].add(tag["type"])
     result = []

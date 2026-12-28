@@ -2,17 +2,21 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from lepus_agent.shared.lexical import normalize
+from lepus_agent.shared.lexical import match_query, normalize, query_terms
 
-from .routes import Connection
+from .claims import sentences, tentative_quote
+from .provenance import Evidence, approved_spans
+from .routes import Connection, query_anchor, topic_terms
 from .selection import disputed_versions
 from .store import COLUMNS, TABLES, Memory
-from .taxonomy import matches_type, mentions
+from .taxonomy import mentions, supported_entities
+from .temporal import quoted_day
 
 _QUESTIONS = {
     "place": r"在哪|哪里|哪儿|哪座城市|什么地方|\bwhere\b",
+    "organization": r"哪[家个所]?(?:公司|组织|机构|学校)|\b(?:which|what) (?:company|organi[sz]ation|school)\b",
     "person": r"谁|哪位|\bwho\b",
     "time": r"何时|什么时候|哪天|哪一年|几号|\bwhen\b",
     "result": r"结果如何|结果是什么|成功了吗|\boutcome\b",
@@ -27,48 +31,109 @@ _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 @dataclass(frozen=True)
 class Node:
     item: Memory
-    sid: str
-    tags: tuple[tuple[str, str], ...]
+    evidence: Evidence
     details: dict
 
     def supplies(self, field, query):
+        text = self.evidence.quote
         if field == "time":
-            return self.item.occurred_at is not None or "start" in self.details
+            return ("start" in self.details and self.details["start"] in text) or (
+                self.item.occurred_at is not None
+                and quoted_day(text, text, self.item.kind, self.evidence.stated_at)
+                == self.item.occurred_at
+            )
         if field == "result":
-            return "result" in self.details
-        return any(k == field and name not in query for k, name in self.tags)
+            return "result" in self.details and self.details["result"] in text
+        return any(
+            k == field and name not in query for k, name in self.evidence.entities
+        )
 
 
-def _nodes(store, *, ids=(), pivot=None):
+def _nodes(store, *, ids=(), pivot=None, words=(), limit=64):
     where, params = store.view().predicate()
     if pivot:
-        cond = "v.id IN (SELECT version_id FROM memory_entities WHERE name=?)"
-        arg = pivot[1]
+        cond = (
+            "v.id IN (SELECT version_id FROM memory_entities WHERE kind=? AND name=?)"
+        )
+        args = pivot
     else:
         cond = "v.id IN (SELECT value FROM json_each(?))"
-        arg = json.dumps(ids)
+        args = (json.dumps(ids),)
+    base = f"""SELECT {COLUMNS},c.session_id,c.details
+               FROM {TABLES} JOIN memory_cards c ON c.version_id=v.id"""
+    scope = f"""WHERE {where} AND m.workspace=? AND v.declared=0 AND v.signal=''
+                AND {cond}"""
+    params = (*params, store.workspace, *args)
     rows = store.db.execute(
-        f"""SELECT {COLUMNS},c.session_id,c.details,
-        (SELECT json_group_array(json_array(kind,name)) FROM memory_entities WHERE version_id=v.id)
-        FROM {TABLES} JOIN memory_cards c ON c.version_id=v.id
-        WHERE {where} AND m.workspace=? AND v.declared=0 AND v.signal='' AND {cond}
-        ORDER BY v.id DESC LIMIT 17""",
-        (*params, store.workspace, arg),
+        f"{base} {scope} ORDER BY v.id DESC LIMIT ?", (*params, limit + 1)
     ).fetchall()
-    if len(rows) > 16:
-        return []
+    if len(rows) > limit and pivot:
+        # A frequent name is a poor discriminator. Search *within* its active
+        # versions using the rest of the question, including older matches.
+        match = match_query(" ".join(sorted(words)))
+        if not match:
+            return []
+        rows = store.db.execute(
+            f"""{base} JOIN memory_fts ON memory_fts.rowid=v.id
+                {scope} AND memory_fts MATCH ?
+                ORDER BY bm25(memory_fts),v.id DESC LIMIT ?""",
+            (*params, match, limit + 1),
+        ).fetchall()
+        if len(rows) > limit:
+            return []  # A truncated tie is not a unique answer.
+    cards = {r[1]: (store.memory(r[:-2]), r[-2], json.loads(r[-1])) for r in rows}
+    items = [card[0] for card in cards.values()]
+    conflicts = disputed_versions(store, items)
     nodes = []
-    for row in rows:
-        item = store.memory(row[:-3])
-        names = tuple(
-            (k, n) for k, n in json.loads(row[-1]) if n in normalize(item.content)
+    for span in approved_spans(store, items):
+        item, sid, details = cards[span.memory_id]
+        if sid != span.session_id or (item.id, item.version) in conflicts:
+            continue
+        for text in sentences(span.quote):
+            tags = supported_entities(text, span.role, span.entities)
+            if not tags or (pivot and pivot not in tags):
+                continue
+            if _UNSAFE.search(text) or tentative_quote(text, text):
+                continue
+            nodes.append(Node(item, replace(span, quote=text, entities=tags), details))
+    return nodes
+
+
+def _pivots(node, seen, words, field):
+    """Prefer a role only when its local clause adds evidence over a namesake."""
+    clauses = normalize(node.evidence.quote).split(",")
+    support = {}
+    for key in node.evidence.entities:
+        if key in seen or key[0] == field:
+            continue
+        local = " ".join(c for c in clauses if mentions(c, key[1]))
+        support[key] = words.intersection(topic_terms(local, key[1]))
+    return [
+        key
+        for key, score in support.items()
+        if not any(score < other for other in support.values())
+    ]
+
+
+def _supported_paths(paths, words, direct, subjects):
+    """A matching terminal beats a type alone. Extra words cannot resolve conflicts."""
+    candidates = []
+    specific = []
+    for path in dict.fromkeys(paths):
+        prefix = words.intersection(
+            word for e in path.evidence[:-1] for word in query_terms(e.quote)
         )
-        if pivot and pivot not in names:
-            return []  # Collision or revoked typed membership
-        if names and not _UNSAFE.search(item.content):
-            nodes.append(Node(item, row[-3], names, json.loads(row[-2])))
-    conflicts = disputed_versions(store, (n.item for n in nodes))
-    return [n for n in nodes if (n.item.id, n.item.version) not in conflicts]
+        terminal = words.intersection(query_terms(path.evidence[-1].quote))
+        # A typed destination cannot replace a direct match for the actual
+        # subject of the question, even when the latter has no field label.
+        if any(clues > (prefix | terminal) for clues in subjects):
+            continue
+        if direct is not None and not (prefix | terminal) > direct:
+            continue
+        candidates.append(path)
+        if terminal - prefix:
+            specific.append(path)
+    return tuple((specific or candidates)[:4])
 
 
 def probe(store, query, hits, config):
@@ -80,59 +145,63 @@ def probe(store, query, hits, config):
         return ()
     field = fields[0]
     roots = _nodes(store, ids=[h.memory.rowid for h in hits[: config.graph_seeds]])
-    named = {
-        tag
-        for n in roots
-        for tag in n.tags
-        if mentions(query, tag[1]) and matches_type(query, *tag)
-    }
-    if len(named) != 1:
+    anchor = query_anchor(query, (tag for n in roots for tag in n.evidence.entities))
+    if not anchor:
         return ()
-    anchor = named.pop()
-    roots = [n for n in roots if anchor in n.tags]
-    if not roots or any(n.supplies(field, query) for n in roots):
+    words = topic_terms(query, anchor[1])
+    roots = [n for n in roots if anchor in n.evidence.entities]
+    subjects = [
+        words.intersection(query_terms(h.memory.content))
+        for h in hits
+        if h.direct and mentions(normalize(h.memory.content), anchor[1])
+    ]
+    direct = [n for n in roots if n.supplies(field, query)]
+    covered = (
+        words.intersection(
+            word for n in direct for word in query_terms(n.evidence.quote)
+        )
+        if direct
+        else None
+    )
+    if covered == words:
         return ()
     paths = [(n,) for n in roots]
     seen = {anchor}
     for _ in range(depth):
         options = {}
         for path in paths:
-            for key in path[-1].tags:
-                if key not in seen and key[0] in (
-                    "project",
-                    "work",
-                    "organization",
-                    "person",
-                ):
-                    options.setdefault(key, []).append(path)
+            for key in _pivots(path[-1], seen, words, field):
+                options.setdefault(key, []).append(path)
         if not options or len(options) > 2:
             break
         seen.update(options)
         paths = []
         answers = []
         for pivot, parents in options.items():
-            for n in _nodes(store, pivot=pivot):
+            for n in _nodes(
+                store, pivot=pivot, words=words, limit=min(config.candidate_limit, 64)
+            ):
                 for parent in parents:
                     if any(p.item.id == n.item.id for p in parent):
                         continue
                     path = (*parent, n)
                     years = set(_YEAR.findall(query))
                     for p in path:
-                        years.update(_YEAR.findall(p.item.content))
+                        years.update(_YEAR.findall(p.evidence.quote))
                     if len(years) > 1:
                         continue
                     if n.supplies(field, query):
-                        if len({p.sid for p in path}) > 1:
-                            answers.append(
-                                Connection(
-                                    "chain",
-                                    anchor[1],
-                                    tuple(p.sid for p in path),
-                                    tuple(p.item for p in path),
-                                )
+                        answers.append(
+                            Connection(
+                                "chain",
+                                anchor[1],
+                                tuple(p.evidence.session_id for p in path),
+                                tuple(p.item for p in path),
+                                tuple(p.evidence for p in path),
                             )
+                        )
                     elif len(paths) < 8:
                         paths.append(path)
         if answers:
-            return tuple(dict.fromkeys(answers))[:4]
+            return _supported_paths(answers, words, covered, subjects)
     return ()

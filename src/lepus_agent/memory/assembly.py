@@ -59,20 +59,28 @@ def _selected_path(out: Admission) -> None:
     # An unresolved terminal must not leak back as an independent lexical hit.
     plan = out.plan
     path = plan.path
+    unchanged = plan.current_paths(out.store) == plan.paths
     if (
         path
-        and plan.current_paths(out.store) == plan.paths
+        and unchanged
         and len(path.members) <= out.room
         and not out.disputed.intersection(versions(path.members))
     ):
         text = path.render(
             path.members, statements=statement_times(out.store, path.members)
         )
-        out.add(text, "L1", path.members, path.revision)
+        out.add(text, path.level, path.members, path.revision)
     else:
+        if unchanged and not path and out.room:
+            first = plan.paths[0]
+            root = first.members[0]
+            if all(
+                choice.evidence[0] == first.evidence[0] for choice in plan.paths
+            ) and out.eligible(root):
+                out.add(first.excerpts[0], "L0", (root,), "chain_root")
         out.references.append(
             MemoryReference(
-                "跨会话线索无法唯一核实，请说明缺少的证据，勿猜测。",
+                "记忆线索无法唯一核实，请说明缺少的证据，勿猜测。",
                 "fixed",
                 key="unresolved_chain",
             )

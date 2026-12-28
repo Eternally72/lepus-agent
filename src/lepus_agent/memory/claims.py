@@ -59,6 +59,12 @@ def _statement(text: str) -> str:
 
 
 _BOUNDARY = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
+
+
+def sentences(text: str) -> list[str]:
+    return [part.strip() for part in _BOUNDARY.split(text) if part.strip()]
+
+
 _TIME_LIMIT = re.compile(
     r"以前|曾经|以往|过去|最近|不再|仅在|只在|那时|当时|暂时|这次|本次|限定|直到|为止"
     r"|\b(?:used to|no longer|only (?:in|on|when|during|until)|previously|temporarily|"
@@ -110,7 +116,7 @@ def containing_sentence(prompt: str, text: str) -> str:
 
 def ordered_sentences(prompt: str, text: str) -> bool:
     """Every sentence must occur exactly once, in the cited order."""
-    parts = [s.strip() for s in _BOUNDARY.split(text) if s.strip()]
+    parts = sentences(text)
     if len(parts) < 2:
         return False
     positions = {}
