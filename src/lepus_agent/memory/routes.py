@@ -6,9 +6,11 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 
-from lepus_agent.shared.lexical import normalize
+from lepus_agent.shared.lexical import normalize, query_terms
 from lepus_agent.storage.transaction import write_transaction
 
+from .lexical import topic_words
+from .provenance import approved_spans
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 from .taxonomy import matches_type, mentions
 from .temporal import time_label
@@ -62,6 +64,39 @@ def connections(entries, *, cross: bool) -> tuple[Connection, ...]:
     )
 
 
+def query_anchor(query: str, tags) -> tuple[str, str] | None:
+    named = {
+        (kind, name)
+        for kind, name in tags
+        if mentions(query, name) and matches_type(query, kind, name)
+    }
+    return named.pop() if len(named) == 1 else None
+
+
+def topic_terms(query: str, name: str) -> set[str]:
+    # Removing the name *before* tokenization also removes CJK bigrams
+    # straddling its boundary. "林舟的" alone is not a shared subject.
+    return topic_words(set(query_terms(query.replace(name, " "))))
+
+
+def name_only(store: AtomicStore, query: str, items: list[Memory]) -> set[str]:
+    """Discard a name-only match only when stronger evidence is already available."""
+    if len(items) < 2 or not store.supports_cards:
+        return set()
+    spans = approved_spans(store, items)
+    anchor = query_anchor(query, (tag for s in spans for tag in s.entities))
+    if not anchor or not (words := topic_terms(query, anchor[1])):
+        return set()
+    named = set()
+    specific = set()
+    for s in spans:
+        if anchor in s.entities:
+            named.add(s.memory_id)
+            if words.intersection(topic_terms(normalize(s.quote), anchor[1])):
+                specific.add(s.memory_id)
+    return named - specific if specific else set()
+
+
 def mismatched_types(
     store: AtomicStore, text: str, candidates: list[Memory]
 ) -> set[int]:
@@ -98,16 +133,10 @@ def routes(store: AtomicStore, query: str, *, limit: int = 3) -> tuple[Connectio
     ).fetchall()
     if len(rows) > 16:
         return ()
-    matches = defaultdict(list)
-    for name, kind in rows:
-        if mentions(text, name) and matches_type(text, kind, name):
-            matches[name].append(kind)
-    if len(matches) != 1:
+    anchor = query_anchor(text, ((kind, name) for name, kind in rows))
+    if not anchor:
         return ()
-    name, kinds = next(iter(matches.items()))
-    if len(kinds) != 1:
-        return ()
-    kind = kinds[0]
+    kind, name = anchor
     rows = store.db.execute(
         f"""SELECT {COLUMNS},c.session_id FROM {TABLES}
              JOIN memory_cards c ON c.version_id=v.id JOIN memory_entities e ON e.version_id=v.id

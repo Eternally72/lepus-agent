@@ -12,6 +12,7 @@ from .provenance import approved_spans, statement_times
 from .read_plan import ReadPlan, versions
 from .retention import still_shelved
 from .retrieval import Hit
+from .routes import name_only
 from .selection import disputed_versions
 from .store import AtomicStore, Memory
 
@@ -172,6 +173,16 @@ class Admission:
         if not self.plan.focus.state and not self.plan.previous:
             # Speaker time and approval time may fall on different days.
             self.statements = statement_times(self.store, self.candidates)
+        if not (
+            self.plan.dialogue
+            or self.plan.focus.focused
+            or self.plan.previous
+            or self.plan.lookup
+            or self.plan.recommend
+            or self.disputed
+        ):
+            for key in name_only(self.store, self.plan.query, self.candidates):
+                self.excluded[key] = "name_only"
         hits = []
         for hit in self.plan.snapshot.hits:
             if not self.eligible(hit.memory):

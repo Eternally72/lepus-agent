@@ -139,3 +139,26 @@ class EntityTests(unittest.IsolatedAsyncioTestCase):
                     db.execute("PRAGMA integrity_check").fetchone(), ("ok",)
                 )
             self.assertEqual(before, await self.view())
+
+    async def ask(self, text, *, graph="auto", **options):
+        policy = api.MemoryPolicy(
+            write="off", graph=graph, retrieval=api.RetrievalConfig(**options)
+        )
+        return await self.say(text, f"query-{self.model.complete.await_count}", policy)
+
+    async def test_name_only_is_not_a_topic_but_a_broad_request_keeps_variety(self):
+        person = ("person", "林舟")
+        await self.record("work", "林舟的办公室在银帆楼。", person, ("place", "银帆楼"))
+        await self.record("music", "林舟报名了钢琴课。", person)
+        await self.record("walk", "林舟今天在江堤散步。", person, ("place", "江堤"))
+        for mode, limit in [("auto", 1), ("auto", 8), (False, 8)]:
+            with self.subTest(mode=mode, limit=limit):
+                sent = await self.ask(
+                    "林舟的办公室在哪栋楼？", graph=mode, recall_limit=limit
+                )
+                self.assertIn("银帆楼", sent)
+                self.assertNotIn("钢琴课", sent)
+                self.assertNotIn("江堤", sent)
+        broad = await self.ask("回顾林舟的近况", recall_limit=1)
+        for text in ("银帆楼", "钢琴课", "江堤"):
+            self.assertIn(text, broad)
