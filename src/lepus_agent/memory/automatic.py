@@ -54,11 +54,12 @@ def can_publish(store: AtomicStore, draft: Draft, quotes: str) -> bool:
         return len(projects) <= 1
     if len(projects) != 1:
         return False
-    if not store.db.execute(
-        """SELECT 1 FROM memory_auto_saves JOIN memory_entities USING(version_id)
-           WHERE version_id=? AND kind='project' AND name=?""",
-        (old.rowid, projects[0]),
-    ).fetchone():
+    old_projects = store.db.execute(
+        """SELECT name FROM memory_auto_saves JOIN memory_entities USING(version_id)
+           WHERE version_id=? AND kind='project'""",
+        (old.rowid,),
+    ).fetchall()
+    if old_projects != [(projects[0],)]:
         return False
     if draft.decision.action == "correct":
         # Require both statements to identify the same choice without model labels.

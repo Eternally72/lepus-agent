@@ -2,16 +2,17 @@
 
 import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from lepus_agent.shared.lexical import match_query, normalize, query_terms
 
-from .claims import sentences, tentative_quote
+from .claims import tentative_quote
+from .mentions import query_anchor, topic_terms
 from .provenance import Evidence, approved_spans
-from .routes import Connection, query_anchor, topic_terms
+from .routes import Connection
 from .selection import disputed_versions
 from .store import COLUMNS, TABLES, Memory
-from .taxonomy import mentions, supported_entities
+from .taxonomy import mentions
 from .temporal import quoted_day
 
 _QUESTIONS = {
@@ -89,13 +90,13 @@ def _nodes(store, *, ids=(), pivot=None, words=(), limit=64):
         item, sid, details = cards[span.memory_id]
         if sid != span.session_id or (item.id, item.version) in conflicts:
             continue
-        for text in sentences(span.quote):
-            tags = supported_entities(text, span.role, span.entities)
-            if not tags or (pivot and pivot not in tags):
+        for statement in span.statements():
+            if not statement.entities or (pivot and pivot not in statement.entities):
                 continue
+            text = statement.quote
             if _UNSAFE.search(text) or tentative_quote(text, text):
                 continue
-            nodes.append(Node(item, replace(span, quote=text, entities=tags), details))
+            nodes.append(Node(item, statement, details))
     return nodes
 
 

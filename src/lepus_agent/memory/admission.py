@@ -7,12 +7,12 @@ from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.shared.references import MemoryReference
 
 from .choices import inference_signal
+from .mentions import MentionScope, scope_mentions
 from .profiles import profiles
 from .provenance import approved_spans, statement_times
 from .read_plan import ReadPlan, versions
 from .retention import still_shelved
 from .retrieval import Hit
-from .routes import name_only
 from .selection import disputed_versions
 from .store import AtomicStore, Memory
 
@@ -61,6 +61,7 @@ class Admission:
         self.uncovered = plan.words.copy()
         self.statements: dict[tuple[str, int], float] = {}
         self.quotes: dict[int, str] = {}
+        self.mentions = MentionScope()
 
     @property
     def room(self) -> int:
@@ -153,7 +154,9 @@ class Admission:
             return "pending_conflict"
         if reason := self.plan.focus.exclusion(
             m,
-            linked=adjacent or m.rowid in self.plan.snapshot.relation_rows,
+            linked=adjacent
+            or m.id in self.mentions.joint
+            or m.rowid in self.plan.snapshot.relation_rows,
             verbatim=(m.id, m.version, m.content) in self.verbatim,
         ):
             return reason
@@ -175,13 +178,16 @@ class Admission:
             self.statements = statement_times(self.store, self.candidates)
         if not (
             self.plan.dialogue
-            or self.plan.focus.focused
+            or self.plan.focus.state
+            or self.plan.focus.events
+            or self.plan.focus.choice
             or self.plan.previous
             or self.plan.lookup
             or self.plan.recommend
             or self.disputed
         ):
-            for key in name_only(self.store, self.plan.query, self.candidates):
+            self.mentions = scope_mentions(self.store, self.plan.query, self.candidates)
+            for key in self.mentions.excluded:
                 self.excluded[key] = "name_only"
         hits = []
         for hit in self.plan.snapshot.hits:
@@ -261,6 +267,15 @@ class Admission:
 
     def _add_content(self, hit: Hit) -> None:
         item = hit.memory
+        if spans := self.mentions.qualified.get(item.id):
+            lines = [hit.reference(quote=s.quote, stated_at=s.stated_at) for s in spans]
+            self.add(
+                "[按所问对象摘录，请核对主体]\n" + "\n".join(lines),
+                "L0",
+                (item,),
+                "qualified_mentions",
+            )
+            return
         stamp = self.statements.get((item.id, item.version))
         quote = self.quotes.get(item.rowid)
         compact = None

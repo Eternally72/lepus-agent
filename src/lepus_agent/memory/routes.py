@@ -2,17 +2,15 @@
 
 import hashlib
 import json
-import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from lepus_agent.shared.lexical import normalize, query_terms
+from lepus_agent.shared.lexical import normalize
 from lepus_agent.storage.transaction import write_transaction
 
-from .lexical import topic_words
+from .mentions import query_anchor
 from .provenance import Evidence, approved_spans
 from .store import COLUMNS, TABLES, AtomicStore, Memory
-from .taxonomy import matches_type, mentions
 from .temporal import time_label
 
 
@@ -43,7 +41,9 @@ class Connection:
             f"{self.kind} {self.name} {versions}".encode()
         ).hexdigest()[:16]
 
-    def render(self, items: tuple[Memory, ...], statements: dict) -> str:
+    def render(
+        self, items: tuple[Memory, ...], statements: dict, *, qualified=None
+    ) -> str:
         lines = [
             f"L1 · 跨会话同名线索 · {self.kind} {self.name}。分别核对主体和时间，不跨会话补指代或推断同一身份。"
         ]
@@ -58,6 +58,13 @@ class Connection:
         ):
             if m in items:
                 n = labels.setdefault(sid, len(labels) + 1)
+                if qualified and m.id in qualified:
+                    lines.extend(
+                        f"会话 {n} · {m.kind} {time_label(m.kind, m.occurred_at, s.stated_at)} "
+                        f"[{m.id} v{m.version}] 已批准原话「{s.quote}」"
+                        for s in qualified[m.id]
+                    )
+                    continue
                 when = (
                     self.evidence[i].stated_at
                     if self.evidence
@@ -81,68 +88,6 @@ def connections(entries, *, cross: bool) -> tuple[Connection, ...]:
         for (tag, name), rows in groups.items()
         if len(rows) > 1 and (not cross or len({s for s, _ in rows}) > 1)
     )
-
-
-def query_anchor(query: str, tags) -> tuple[str, str] | None:
-    named = {
-        (kind, name)
-        for kind, name in tags
-        if mentions(query, name) and matches_type(query, kind, name)
-    }
-    return named.pop() if len(named) == 1 else None
-
-
-def topic_terms(query: str, name: str) -> set[str]:
-    # Removing the name *before* tokenization also removes CJK bigrams
-    # straddling its boundary. "林舟的" alone is not a shared subject.
-    text = query.replace(f"{name}项目", " ").replace(f"project {name}", " ")
-    return topic_words(set(query_terms(text.replace(name, " ")))) - {
-        "get",
-        "got",
-        "her",
-        "him",
-        "them",
-    }
-
-
-def name_only(store: AtomicStore, query: str, items: list[Memory]) -> set[str]:
-    """Discard a name-only match only when stronger evidence is already available."""
-    if len(items) < 2 or not store.supports_cards:
-        return set()
-    spans = approved_spans(store, items)
-    anchor = query_anchor(query, (tag for s in spans for tag in s.entities))
-    if not anchor or not (words := topic_terms(query, anchor[1])):
-        return set()
-    named = set()
-    specific = set()
-    for s in spans:
-        if anchor in s.entities:
-            named.add(s.memory_id)
-            if words.intersection(topic_terms(normalize(s.quote), anchor[1])):
-                specific.add(s.memory_id)
-    return named - specific if specific else set()
-
-
-def mismatched_types(
-    store: AtomicStore, text: str, candidates: list[Memory]
-) -> set[int]:
-    """Check only the already visible candidate versions, never the entire entity index."""
-    if (
-        not candidates
-        or not re.search(r"《|项目|公司|\bproject\s", text)
-        or not store.supports_cards
-    ):
-        return set()
-    rows = store.db.execute(
-        """SELECT version_id,kind,name FROM memory_entities
-           WHERE version_id IN (SELECT value FROM json_each(?)) AND instr(?,name)>0""",
-        (json.dumps([m.rowid for m in candidates]), text),
-    )
-    return {
-        key
-        for key, kind, name in rows
-        if mentions(text, name) and not matches_type(text, kind, name)
-    }
 
 
 def routes(store: AtomicStore, query: str, *, limit: int = 3) -> tuple[Connection, ...]:
@@ -173,10 +118,17 @@ def routes(store: AtomicStore, query: str, *, limit: int = 3) -> tuple[Connectio
     # Give different sessions a place before secondary matches in the same session.
     counts = defaultdict(int)
     entries = []
-    for row in rows:
-        sid = row[-1]
+    candidates = [(row[-1], store.memory(row[:-1])) for row in rows]
+    verified = {
+        (s.session_id, s.memory_id)
+        for s in approved_spans(store, (m for _, m in candidates))
+        if anchor in s.entities
+    }
+    for sid, item in candidates:
+        if (sid, item.id) not in verified:
+            continue
         counts[sid] += 1
-        entries.append((counts[sid], sid, store.memory(row[:-1])))
+        entries.append((counts[sid], sid, item))
     entries.sort(key=lambda e: e[0])
     return connections(
         ((sid, item, [(kind, name)]) for _, sid, item in entries[:limit]), cross=True

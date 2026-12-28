@@ -20,9 +20,9 @@ from .grounding import DetailRequest, NamedLookup, destination
 from .identifiers import IDENTIFIER, references
 from .lexical import card_ranks, prioritize_subjects, topic_words, weak_overlap
 from .lifecycle import Signals, assess
+from .mentions import MentionScope, scope_mentions
 from .policy import DEFAULT_POLICY, RetrievalConfig, graph_mode
 from .query import GraphPlan, is_relational, plan_graph
-from .routes import mismatched_types
 from .semantic import fuse
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
 from .temporal import EventWindow, time_label
@@ -391,11 +391,12 @@ def recall(
             ]
             if not events:
                 prioritize_subjects(normalize(query), direct)
-        mismatches = (
-            mismatched_types(store, normalize(query), direct)
+        subjects = (
+            scope_mentions(store, normalize(query), direct)
             if automatic and not history
-            else set()
+            else MentionScope()
         )
+        mismatches = subjects.mismatched
         if mismatches:
             direct = [m for m in direct if m.rowid not in mismatches]
         if trace:
@@ -636,6 +637,13 @@ def recall(
             hits = [lexical[next(order)] if h.lexical_rank else h for h in hits]
             if trace:
                 diversity["elapsed_ms"] = (perf_counter_ns() - diversity_start) / 1e6
+        if subjects.joint and current_prompt and not events:
+            hits.sort(
+                key=lambda h: (
+                    exact not in h.memory.aliases,
+                    h.memory.id not in subjects.joint,
+                )
+            )
         if reranked and current_prompt and all(h.direct for h in hits):
             hits.sort(
                 key=lambda hit: (

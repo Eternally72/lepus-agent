@@ -107,7 +107,9 @@ def extract(row, sources):
             state == "planned"
             or sources[-1].role == "plan"
             or _UNCONFIRMED.search(sources[-1].quote)
-            or re.search(r"计划|打算|预计|\bplan(?:s|ned)?\b", sources[-1].quote, re.I)
+            or re.search(
+                r"计划|打算|预计|\bplan(?:s|ned)?\b", sources[-1].quote, re.IGNORECASE
+            )
         ):
             details.pop("process", None)
             return "unknown", details, None

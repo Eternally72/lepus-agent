@@ -4,10 +4,11 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from lepus_agent.learning.sources import UserSource, locate_quote
 
+from .claims import sentences
 from .store import AtomicStore, Memory
 from .taxonomy import supported_entities
 
@@ -45,6 +46,12 @@ class Evidence:
     previous_turn: str | None = field(default=None, repr=False, compare=False)
     role: str = "context"
     entities: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+
+    def statements(self) -> Iterable[Evidence]:
+        """Narrow to complete sentences, retaining the source and its qualification."""
+        for text in sentences(self.quote):
+            tags = supported_entities(text, self.role, self.entities)
+            yield replace(self, quote=text, entities=tags)
 
 
 def bind_span(

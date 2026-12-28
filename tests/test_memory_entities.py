@@ -370,3 +370,164 @@ class EntityTests(unittest.IsolatedAsyncioTestCase):
         sent = await self.ask("总结松风项目的进展", recall_limit=1)
         self.assertIn("月港", sent)
         self.assertIn("周末", sent)
+
+    async def test_one_project_can_have_different_venue_questions(self):
+        project = ("project", "苍山")
+        await self.record(
+            "hike", "苍山项目的徒步活动在南岭。", project, ("place", "南岭")
+        )
+        await self.record("talk", "苍山项目的讲座在西馆。", project, ("place", "西馆"))
+        sent = await self.ask("苍山项目的讲座在哪儿举行？")
+        self.assertIn("西馆", sent)
+        self.assertNotIn("南岭", sent)
+
+    async def test_a_project_and_a_person_select_the_right_utterances_in_a_mixed_card(
+        self,
+    ):
+        texts = [
+            "两位同事都叫江遥。",
+            "设计师江遥参与松石项目。",
+            "销售部也有位江遥，住在金澜市。",
+            "我不知道设计师江遥住哪里。",
+        ]
+        await self.record(
+            "mixed", texts, ("person", "江遥"), ("project", "松石"), ("place", "金澜市")
+        )
+        sent = await self.ask("松石项目的设计师江遥住在哪座城市？")
+        self.assertIn("设计师江遥参与松石项目", sent)
+        self.assertIn("不知道设计师江遥住哪里", sent)
+        self.assertNotIn("金澜市", sent)
+        [card] = (await self.view()).sessions[0].cards
+        self.assertEqual([s.quote for s in card.evidence], texts)
+        self.assertIn("金澜市", await self.ask("帮我回顾两位江遥的情况"))
+
+    async def test_two_named_anchors_survive_a_tight_context_and_strong_word_matches(
+        self,
+    ):
+        project = ("project", "烛火")
+        person = ("person", "方渔")
+        await self.record(
+            "confirmed",
+            "烛火项目由方渔负责，他的证件留在雪川馆。",
+            project,
+            person,
+            ("place", "雪川馆"),
+        )
+        self.now += 185 * 86400
+        await self.record("other", "烛火项目负责人的证件存放位置不在表里。", project)
+        await self.record("team", "上周有人问过方渔负责人的证件存放位置。", person)
+        question = "烛火项目负责人方渔的证件存放位置在哪儿？"
+        self.assertIn("雪川馆", await self.ask(question, recall_limit=1))
+
+    async def test_qualified_statement_does_not_leak_the_address_in_a_single_turn(self):
+        text = "我的两个朋友同名。赵辰负责冬石项目的宣传。萨克斯手也叫赵辰，他家在雨岛。我不知道负责宣传的赵辰住哪儿。"
+        await self.record(
+            "one", text, ("person", "赵辰"), ("project", "冬石"), ("place", "雨岛")
+        )
+        sent = await self.ask("负责冬石项目宣传的赵辰住在哪儿？")
+        self.assertIn("赵辰负责冬石项目的宣传", sent)
+        self.assertIn("不知道负责宣传的赵辰住哪儿", sent)
+        self.assertNotIn("雨岛", sent)
+        self.assertIn(text, await self.ask("我认识哪些叫赵辰的人？"))
+
+    async def test_only_verified_mentions_can_supply_a_cross_session_route(self):
+        await self.record("recent", "海棠项目已经开始了。", ("project", "海棠"))
+        await self.record("other", "我去图书馆还书。", ("place", "图书馆"))
+        with api.open_state(self.home) as db, db:
+            # An old card-level tag without a citeable span must never link the sessions.
+            db.execute(
+                "INSERT INTO memory_entities VALUES((SELECT max(version_id) FROM memory_cards),'project','海棠')"
+            )
+        self.assertFalse((await self.view()).connections)
+        self.assertNotIn(
+            "图书馆", await self.ask("海棠项目有哪些进展？", recall_limit=1)
+        )
+
+    async def test_a_single_card_can_report_the_same_attribute_for_different_works(
+        self,
+    ):
+        source = ["我收到了名单。", "《云梯》的作者是许河。", "《雪国》的作者是苏暮。"]
+        await self.record(
+            "books",
+            source,
+            ("work", "云梯"),
+            ("work", "雪国"),
+            ("person", "许河"),
+            ("person", "苏暮"),
+        )
+        sent = await self.ask("《云梯》的作者是谁？")
+        self.assertIn("许河", sent)
+        self.assertNotIn("苏暮", sent)
+        both = await self.ask("《云梯》和《雪国》的作者分别是谁？")
+        self.assertIn("许河", both)
+        self.assertIn("苏暮", both)
+
+    async def test_a_specific_joint_subject_leaves_word_matches_out_of_the_request(
+        self,
+    ):
+        await self.record(
+            "team",
+            "我认识两位同名的葛琳。独角兽项目的制片人是葛琳。另一位葛琳家在北湖。我不知道制片人葛琳的住址。",
+            ("project", "独角兽"),
+            ("person", "葛琳"),
+            ("place", "北湖"),
+        )
+        await self.record("guest", "制片人邀请编剧参加晚会。")
+        await self.record("address", "请柬上没有住址。")
+        sent = await self.ask("独角兽项目制片人葛琳住址在哪座城市？")
+        self.assertIn("制片人葛琳的住址", sent)
+        for bad in ("北湖", "晚会", "请柬"):
+            self.assertNotIn(bad, sent)
+
+    async def test_another_projects_demo_cannot_cancel_a_grouped_plan(self):
+        east, west = ("project", "东山"), ("project", "西山")
+        await self.record(
+            "plans",
+            ["东山项目周一培训。", "西山项目周四演示。"],
+            east,
+            west,
+            kind="plan",
+        )
+        await self.record(
+            "news", "东山项目周四演示已取消。", east, kind="event", subject="演示"
+        )
+        view = await self.view()
+        self.assertIn("西山项目周四演示", view.describe("episodes"))
+        self.assertIn("东山项目周一培训", view.describe("episodes"))
+        with api.open_state(self.home) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM memory_changes").fetchone(), (0,)
+            )
+        self.assertIn("西山项目周四演示", await self.ask("西山项目的演示安排是什么？"))
+
+    async def test_a_speaker_does_not_have_to_repeat_their_name_in_each_sentence(self):
+        person = ("person", "Robin")
+        await self.record(
+            "answer",
+            "Robin: The dates are set. Our kayaking trip starts August 7.",
+            person,
+        )
+        await self.record(
+            "noise", "Robin: My kayak broke during the last kayaking trip.", person
+        )
+        sent = await self.ask("When is Robin going on a kayaking trip?")
+        self.assertIn("August 7", sent)
+        self.assertIn("Robin: The dates are set.", sent)
+
+    async def test_a_comparison_does_not_prioritize_the_two_speakers_greeting_each_other(
+        self,
+    ):
+        lily, rob = ("person", "Lily"), ("person", "Robin")
+        await self.record(
+            "music", "Lily: Music lessons are my favorite outdoor activity.", lily
+        )
+        await self.record(
+            "kayak", "Robin: Kayaking is my favorite outdoor activity.", rob
+        )
+        await self.record("thanks", "Robin: Thanks, Lily!", lily, rob)
+        sent = await self.ask(
+            "Compare Lily and Robin's favorite outdoor activity.", recall_limit=2
+        )
+        self.assertIn("Kayaking", sent)
+        self.assertIn("Music lessons", sent)
+        self.assertNotIn("Thanks, Lily", sent)

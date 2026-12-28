@@ -306,7 +306,12 @@ def _route(out: Admission) -> None:
         return
     extra = tuple(m for m in route.members if out.eligible(m, "L1"))[: out.room]
     if extra:
-        out.add(route.render(extra, out.statements), "L1", extra, route.revision)
+        out.add(
+            route.render(extra, out.statements, qualified=out.mentions.qualified),
+            "L1",
+            extra,
+            route.revision,
+        )
         out.graph_selected += len(extra)
 
 
