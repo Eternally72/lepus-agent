@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from lepus_agent.learning.sources import UserSource, locate_quote
 
 from .store import AtomicStore, Memory
+from .taxonomy import supported_entities
 
 ROLES = ("context", "fact", "plan", "hypothesis", "preference", "result", "correction")
 _CONDITIONAL = re.compile(
@@ -43,6 +44,7 @@ class Evidence:
     quote: str = field(repr=False)
     previous_turn: str | None = field(default=None, repr=False, compare=False)
     role: str = "context"
+    entities: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 def bind_span(
@@ -54,6 +56,8 @@ def bind_span(
     *,
     offset: int = 0,
     role: str = "context",
+    entities=(),
+    prior: int | None = None,
 ) -> None:
     start, stop = locate_quote(source.text[offset:], quote)
     start += offset
@@ -71,6 +75,26 @@ def bind_span(
             role,
         ),
     )
+    tags = supported_entities(quote, role, entities)
+    if prior is not None and tags:
+        # Recheck at publication: the user can detach a name during review.
+        retained = set(
+            store.db.execute(
+                """SELECT kind,name FROM memory_mentions
+                   WHERE version_id=? AND turn_id=? AND start<=? AND stop>=?""",
+                (prior, source.turn_id, start, stop),
+            )
+        )
+        tags = tuple(tag for tag in tags if tag in retained)
+    if tags:
+        store.db.executemany(
+            "INSERT OR IGNORE INTO memory_entities VALUES(?,?,?)",
+            ((item.rowid, *tag) for tag in tags),
+        )
+        store.db.executemany(
+            "INSERT OR IGNORE INTO memory_mentions VALUES(?,?,?,?,?,?)",
+            ((item.rowid, source.turn_id, start, stop, *tag) for tag in tags),
+        )
 
 
 def statement_times(
@@ -118,11 +142,24 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
         )
         else "'context'"
     )
+    indexed = store.db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='memory_mentions'"
+    ).fetchone()
+    names = (
+        """SELECT json_group_array(json_array(kind,name)) FROM memory_mentions e
+           WHERE e.version_id=s.version_id AND e.turn_id=s.turn_id
+             AND e.start=s.start AND e.stop=s.stop"""
+        if indexed
+        else """SELECT json_group_array(json_array(kind,name)) FROM memory_entities e
+                WHERE e.version_id=s.version_id"""
+        if store.supports_cards
+        else "SELECT '[]'"
+    )
     rows = store.db.execute(
         f"""SELECT m.id,v.version,s.turn_id,t.session_id,s.stated_at,
            substr(json_extract(t.messages,'$[0].content'),s.start+1,s.stop-s.start),s.digest,
            (SELECT p.turn_id FROM turns p WHERE p.session_id=t.session_id AND p.workspace=t.workspace
-            AND p.id<t.id ORDER BY p.id DESC LIMIT 1),{role}
+            AND p.id<t.id ORDER BY p.id DESC LIMIT 1),{role},({names})
         FROM memory_spans s JOIN memory_versions v ON v.id=s.version_id
         JOIN memories m ON m.id=v.memory_id JOIN turns t ON t.turn_id=s.turn_id
         WHERE {where} AND t.workspace=? AND t.workspace=m.workspace
@@ -133,7 +170,12 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
         (*params, store.workspace, json.dumps(ids)),
     )
     return tuple(
-        Evidence(*row[:6], row[7], row[8])
+        Evidence(
+            *row[:6],
+            row[7],
+            row[8],
+            supported_entities(row[5], row[8], json.loads(row[9])),
+        )
         for row in rows
         if row[5] and hashlib.sha256(row[5].encode()).hexdigest() == row[6]
     )

@@ -53,6 +53,18 @@ def matches_type(text: str, kind: str, name: str) -> bool:
     return not hints or kind in hints
 
 
+def supported_entities(quote, role, entities) -> tuple[tuple[str, str], ...]:
+    """A name elsewhere in a card cannot label this particular quotation."""
+    if role == "hypothesis" or not entities:
+        return ()
+    text = normalize(quote)
+    return tuple(
+        (kind, name)
+        for kind, name in entities
+        if mentions(text, name) and matches_type(text, kind, name)
+    )
+
+
 def entity_tags(tags, quotes):
     """Use the model's proposal only for literal names with a single consistent type."""
     if not isinstance(tags, list):

@@ -193,6 +193,39 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(current.evidence), 3)
         self.assertIn("南馆", current.memory.content)
 
+    async def test_continuation_keeps_earlier_names_without_restoring_detached_ones(
+        self,
+    ):
+        project = {"type": "project", "name": "织云"}
+        hall = {"type": "place", "name": "南馆"}
+        speaker = {"type": "person", "name": "林舟"}
+        first = "织云项目的展览设在南馆，由林舟主持。"
+        await self.say(first)
+        event = {"title": "织云展览", "kind": "event", "subject": "展览"}
+        await self.organize(
+            dict(event, summary=first, sources=[1], entities=[project, hall, speaker])
+        )
+        [old] = (await self.view()).sessions[0].cards
+        with api.open_state(self.home) as db:
+            store = api.AtomicStore(db, self.workspace, "edit", now=lambda: self.now)
+            api.disconnect(store, old.memory.id, 1, "person", "林舟")
+        self.now += 3600
+        update = "织云项目的展览开始发放纸票。"
+        await self.say(update)
+        await self.organize(
+            dict(
+                event,
+                summary=update,
+                sources=[1, 2],
+                continues=1,
+                entities=[project, speaker],
+            )
+        )
+        [card] = (await self.view()).sessions[0].cards
+        self.assertEqual(card.revision, 2)
+        self.assertEqual([s.quote for s in card.evidence], [first, update])
+        self.assertEqual(set(card.entities), {("project", "织云"), ("place", "南馆")})
+
     async def test_memory_agent_uses_only_assigned_receipts_and_does_not_infer_success(
         self,
     ):

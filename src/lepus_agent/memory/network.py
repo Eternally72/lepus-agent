@@ -12,6 +12,14 @@ from .routes import Connection, connections
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 from .temporal import time_label
 
+_NAMES = {
+    "person": "人物",
+    "place": "地点",
+    "project": "项目",
+    "organization": "组织",
+    "work": "作品",
+}
+
 
 @dataclass(frozen=True)
 class Card:
@@ -85,6 +93,14 @@ class SessionMemory:
                     for span in card.evidence:
                         marker = "假设" if span.role == "hypothesis" else "原话"
                         lines.append(f"  {marker}「{span.quote}」")
+                        if span.entities:
+                            lines.append(
+                                "    "
+                                + " · ".join(
+                                    f"{_NAMES.get(kind, kind)} {name}"
+                                    for kind, name in span.entities
+                                )
+                            )
             if self.notes:
                 lines.append(f"\n独立记录 · {len(self.notes)} 条")
                 for m in self.notes:
@@ -164,13 +180,6 @@ def inspect_sessions(store: AtomicStore, instant: float, user: str) -> SessionMe
     evidence = defaultdict(list)
     for span in approved_spans(store, (m for m, _, _ in known)):
         evidence[span.memory_id].append(span)
-    entities = defaultdict(list)
-    for key, tag, name in store.db.execute(
-        f"""SELECT v.id,e.kind,e.name FROM {TABLES}
-            JOIN memory_entities e ON e.version_id=v.id WHERE {where} ORDER BY e.kind,e.name""",
-        params,
-    ):
-        entities[key].append((tag, name))
     meta = {}
     if any(
         r[1] == "event_id" for r in store.db.execute("PRAGMA table_info(memory_cards)")
@@ -191,7 +200,7 @@ def inspect_sessions(store: AtomicStore, instant: float, user: str) -> SessionMe
                 title,
                 item,
                 tuple(evidence[item.id]),
-                tuple(entities[item.rowid]),
+                tuple(sorted({tag for s in evidence[item.id] for tag in s.entities})),
                 eid or item.id,
                 revision,
                 state,

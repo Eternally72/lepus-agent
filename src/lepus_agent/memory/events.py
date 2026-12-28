@@ -9,6 +9,7 @@ from lepus_agent.shared.lexical import normalize
 
 from .conflict import Decision
 from .identifiers import asset_numbers
+from .taxonomy import mentions
 from .temporal import quoted_day
 
 DRAFT_WINDOW = 72 * 3600
@@ -187,11 +188,11 @@ def continuation(store, draft):
         return draft
     if old.valid_from >= last.stated_at or row[-2] in TERMINAL:
         return draft
-    shared = set(draft.entities).intersection(
-        store.db.execute(
-            "SELECT kind,name FROM memory_entities WHERE version_id=?", (prior,)
-        )
-    )
+    retained = store.db.execute(
+        "SELECT kind,name FROM memory_entities WHERE version_id=? ORDER BY kind,name",
+        (prior,),
+    ).fetchall()
+    shared = set(draft.entities).intersection(retained)
     statements = [
         normalize(t.quote)
         for t in draft.turns
@@ -201,7 +202,7 @@ def continuation(store, draft):
         name
         for kind, name in shared
         if kind in ("project", "work", "organization", "place")
-        and any(name in s for s in statements)
+        and any(mentions(s, name) for s in statements)
     ]
     if not names or not any(
         t.prior == prior and t.quote in old.content for t in draft.turns
@@ -262,11 +263,19 @@ def continuation(store, draft):
                 segment=(start, stop),
             )
         )
+    # A continuation inherits the live index, not the model's retelling of old
+    # turns. In particular a detached name needs a fresh mention to reappear.
+    added = [
+        (kind, name)
+        for kind, name in draft.entities
+        if (kind, name) not in retained and any(mentions(s, name) for s in statements)
+    ]
     return replace(
         draft,
         decision=Decision("update", (old,)),
         effective_at=last.stated_at,
         turns=(*history, *(t for t in draft.turns if t.prior is None)),
+        entities=(*retained, *added),
         details=previous | draft.details,
         occurred_at=draft.occurred_at or old.occurred_at,
         state=row[-2] if draft.state == "unknown" else draft.state,

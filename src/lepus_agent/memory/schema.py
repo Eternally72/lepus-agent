@@ -341,3 +341,49 @@ SESSION_EVIDENCE = (
     "DROP INDEX versions_by_domain",
     "ALTER TABLE memory_candidates RENAME COLUMN topics TO entity_names",
 )
+
+
+def _bind_existing_mentions(db):
+    """Index only already cited text. Never discover new names during an upgrade."""
+    import hashlib
+
+    from .taxonomy import supported_entities
+
+    rows = db.execute(
+        """SELECT s.version_id,s.turn_id,s.start,s.stop,e.kind,e.name,
+                  substr(json_extract(t.messages,'$[0].content'),s.start+1,s.stop-s.start),
+                  s.digest,s.role
+           FROM memory_spans s JOIN memory_entities e USING(version_id)
+           JOIN memory_cards c USING(version_id)
+           JOIN memory_versions v ON v.id=s.version_id JOIN memories m ON m.id=v.memory_id
+           JOIN turns t ON t.turn_id=s.turn_id AND t.workspace=m.workspace
+               AND t.session_id=c.session_id
+           WHERE s.role!='hypothesis' AND json_extract(t.messages,'$[0].role')='user'
+             AND NOT EXISTS(SELECT 1 FROM memory_forgotten f WHERE f.turn_id=t.turn_id)"""
+    )
+    db.executemany(
+        "INSERT INTO memory_mentions VALUES(?,?,?,?,?,?)",
+        (
+            row[:6]
+            for row in rows
+            if row[6]
+            and hashlib.sha256(row[6].encode()).hexdigest() == row[7]
+            and supported_entities(row[6], row[8], [row[4:6]])
+        ),
+    )
+
+
+# Incidence only. Neither graph edges nor a second copy of the user's words.
+ENTITY_MENTIONS = (
+    """CREATE TABLE memory_mentions (
+        version_id INTEGER NOT NULL, turn_id TEXT NOT NULL,
+        start INTEGER NOT NULL, stop INTEGER NOT NULL,
+        kind TEXT NOT NULL, name TEXT NOT NULL,
+        PRIMARY KEY(version_id,turn_id,start,stop,kind,name),
+        FOREIGN KEY(version_id,turn_id,start,stop)
+            REFERENCES memory_spans(version_id,turn_id,start,stop) ON DELETE CASCADE,
+        FOREIGN KEY(version_id,kind,name)
+            REFERENCES memory_entities(version_id,kind,name) ON DELETE CASCADE
+    ) WITHOUT ROWID""",
+    _bind_existing_mentions,
+)

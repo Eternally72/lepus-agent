@@ -427,10 +427,6 @@ def save_card(
             if ref.get("prior") is not None
         ),
     )
-    store.db.executemany(
-        "INSERT INTO memory_entities VALUES(?,?,?)",
-        ((item.rowid, tag, name) for tag, name in meta["entities"]),
-    )
     for source, ref in sources:
         if source.turn_id != store.turn_id:
             store.db.execute(
@@ -446,6 +442,8 @@ def save_card(
             ref["time"],
             offset=start,
             role=ref.get("role", "context"),
+            entities=meta["entities"],
+            prior=ref.get("prior"),
         )
     return item
 
