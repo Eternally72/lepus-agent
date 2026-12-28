@@ -15,7 +15,6 @@ from .identifiers import IDENTIFIER
 from .provenance import Supplement, statement_times
 from .read_plan import ReadPlan, versions
 from .retrieval import Hit
-from .selection import disputed_versions
 from .store import AtomicStore
 
 
@@ -64,6 +63,7 @@ def _selected_path(out: Admission) -> None:
         path
         and unchanged
         and len(path.members) <= out.room
+        and not any(m.rowid in out.invalid for m in path.members)
         and not out.disputed.intersection(versions(path.members))
     ):
         text = path.render(
@@ -103,7 +103,7 @@ def _field_chain(out: Admission) -> bool:
     )
     if not chain:
         return False
-    out.disputed.update(disputed_versions(out.store, chain))
+    out.check_sources(chain)
     if not all(out.eligible(m, adjacent_field=True) for m in chain):
         return False
     out.add(
@@ -281,7 +281,7 @@ def _notes(out: Admission, anchor: Hit, deadline: float) -> None:
     linked = note_references(
         out.store, anchor.memory, out.plan.query, out.config, deadline
     )
-    out.disputed.update(disputed_versions(out.store, (p[-1] for p in linked)))
+    out.check_sources(p[-1] for p in linked)
     for path in linked:
         if out.room <= 0 or out.graph_selected >= out.graph_limit:
             break
@@ -331,7 +331,7 @@ def _supplement(out: Admission, order: _Order) -> None:
         supplement = adjacent(out.store, anchors, plan.focus.detail, plan.words)
     if supplement and supplement.anchor.id in out.sources and out.room:
         anchor, item = supplement.anchor, supplement.item
-        out.disputed.update(disputed_versions(out.store, [item]))
+        out.check_sources((item,))
         if out.eligible(item, adjacent_field=True):
             out.add(
                 f"[{supplement.label}] {supplement.quote}",
@@ -346,11 +346,8 @@ def _supplement(out: Admission, order: _Order) -> None:
 def _prediction(out: Admission, need: Prediction) -> None:
     pair = need.sources
     missing = tuple(m for m in pair if m.id not in out.sources)
-    if (
-        len(missing) <= out.room
-        and not disputed_versions(out.store, pair)
-        and all(out.eligible(m) for m in missing)
-    ):
+    out.check_sources(missing)
+    if len(missing) <= out.room and all(out.eligible(m) for m in missing):
         if out.store.trace:
             out.info["prediction"] = {"basis": need.basis, "sources": versions(pair)}
         out.add(

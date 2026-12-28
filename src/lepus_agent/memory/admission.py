@@ -9,7 +9,7 @@ from lepus_agent.shared.references import MemoryReference
 from .choices import inference_signal
 from .mentions import MentionScope, scope_mentions
 from .profiles import profiles
-from .provenance import approved_spans, statement_times
+from .provenance import approved_spans, statement_times, unverified_automatic
 from .read_plan import ReadPlan, versions
 from .retention import still_shelved
 from .retrieval import Hit
@@ -35,7 +35,9 @@ class Admission:
         self.raw_count = 0
         self.excluded: dict[str, str] = {}
         self.candidates = plan.candidates()
-        self.disputed = disputed_versions(store, self.candidates)
+        self.invalid: set[int] = set()
+        self.disputed: set[tuple[str, int]] = set()
+        self.check_sources((*self.candidates, *plan.previous.values()))
         if self.disputed:
             self.references.append(
                 MemoryReference(
@@ -66,6 +68,12 @@ class Admission:
     @property
     def room(self) -> int:
         return self.config.max_sources - len(self.sources) - self.raw_count
+
+    def check_sources(self, items: Iterable[Memory]) -> None:
+        """Check planned sources and later supplements in the same read snapshot."""
+        batch = tuple(items)
+        self.invalid.update(unverified_automatic(self.store, batch))
+        self.disputed.update(disputed_versions(self.store, batch))
 
     def drop(
         self, level: str, reason: str, items: Iterable[Memory] = (), key: str = ""
@@ -148,6 +156,8 @@ class Admission:
     def _exclusion(self, m: Memory, adjacent: bool) -> str | None:
         if m.id in self.sources:
             return "duplicate"
+        if m.rowid in self.invalid:
+            return "invalidated"
         if m.id in self.excluded:
             return self.excluded[m.id]
         if (m.id, m.version) in self.disputed:
@@ -264,7 +274,11 @@ class Admission:
             current = self.store.get(prior.id, version=prior.version, history=True)
         except ValueError:
             current = None
-        if current != prior or prior.closed_by != "superseded":
+        if (
+            current != prior
+            or prior.rowid in self.invalid
+            or prior.closed_by != "superseded"
+        ):
             self.drop("L0", "invalidated", (prior,))
             return
         self.add(

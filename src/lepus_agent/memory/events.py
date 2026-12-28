@@ -9,6 +9,7 @@ from lepus_agent.shared.lexical import normalize
 
 from .conflict import Decision
 from .identifiers import asset_numbers
+from .provenance import unverified_automatic
 from .taxonomy import mentions
 from .temporal import event_range, quoted_day
 
@@ -317,6 +318,8 @@ def continuation(store, draft):
     ):
         return draft
     # The prompt carries a small window. Rebuild the complete chain locally.
+    if unverified_automatic(store, (old,)):
+        return replace(draft, blocked=True)
     history = []
     for key, start, stop, stamp, role in store.db.execute(
         """SELECT turn_id,start,stop,stated_at,role FROM memory_spans

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from .events import draft_open
 from .inbox import pending_count
 from .profiles import Profile, resolve_profiles
-from .provenance import Evidence, approved_spans
+from .provenance import Evidence, approved_spans, unverified_automatic
 from .routes import Connection, connections
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 from .temporal import time_label
@@ -32,6 +32,7 @@ class Card:
     state: str = "unknown"
     details: dict[str, str] = field(default_factory=dict)
     draft: bool = False
+    source_invalid: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,9 @@ class SessionMemory:
         return tuple(
             c
             for m in profile.sources
-            if (c := by_version.get((m.id, m.version))) and c.evidence
+            if (c := by_version.get((m.id, m.version)))
+            and c.evidence
+            and not c.source_invalid
         )
 
     def describe(self, view: str = "overview", *, show_ids: bool = True) -> str:
@@ -83,6 +86,8 @@ class SessionMemory:
                     m = card.memory
                     ref = f" [{m.id} v{m.version}]" if show_ids else ""
                     phase = " · 草稿" if card.draft else ""
+                    if card.source_invalid:
+                        phase = " · 来源已失效，不用于回答"
                     lines.append(f"  {card.title} · {m.kind}{ref}{phase}")
                     if card.state != "unknown" or card.details:
                         lines.append(
@@ -180,7 +185,9 @@ def inspect_sessions(store: AtomicStore, instant: float, user: str) -> SessionMe
         else:
             known.append((item, row[-2], row[-1]))
     evidence = defaultdict(list)
-    for span in approved_spans(store, (m for m, _, _ in known)):
+    cards = [m for m, _, _ in known]
+    invalid = unverified_automatic(store, cards)
+    for span in approved_spans(store, cards):
         evidence[span.memory_id].append(span)
     meta = {}
     if any(
@@ -197,17 +204,23 @@ def inspect_sessions(store: AtomicStore, instant: float, user: str) -> SessionMe
     for item, sid, title in known:
         eid, revision, state, details = meta.get(item.rowid, (None, 1, "unknown", "{}"))
         last = max((s.stated_at for s in evidence[item.id]), default=item.recorded_at)
+        stale = item.rowid in invalid
         groups[sid].append(
             Card(
                 title,
                 item,
                 tuple(evidence[item.id]),
-                tuple(sorted({tag for s in evidence[item.id] for tag in s.entities})),
+                ()
+                if stale
+                else tuple(
+                    sorted({tag for s in evidence[item.id] for tag in s.entities})
+                ),
                 eid or item.id,
                 revision,
                 state,
                 json.loads(details),
-                draft_open(item.kind, state, last, instant),
+                not stale and draft_open(item.kind, state, last, instant),
+                source_invalid=stale,
             )
         )
     return SessionMemory(

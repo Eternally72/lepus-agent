@@ -1,8 +1,9 @@
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from lepus_agent.memory.display import describe, describe_recall, timestamp
 from lepus_agent.memory.profiles import profiles
-from lepus_agent.memory.provenance import statement_times
+from lepus_agent.memory.provenance import statement_times, unverified_automatic
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.routes import routes
 from lepus_agent.memory.store import KINDS, RELATIONS
@@ -80,7 +81,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             found = routes(
                 store, query.removeprefix("entity:"), limit=policy.retrieval.max_sources
             )
-            if not found:
+            if not found or unverified_automatic(store, found[0].members):
                 return "暂无明确的跨会话线索"
             group = found[0]
             track("L1", group.members)
@@ -108,6 +109,8 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
         instant = timestamp(at)
         if len(query) == 32 and all(ch in "0123456789abcdef" for ch in query):
             item = store.get(query, history=history, at=instant)
+            if unverified_automatic(store, (item,)):
+                raise ValueError("记忆来源已失效")
             track("L0", [item])
             return describe(
                 item,
@@ -125,6 +128,12 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             config=policy.retrieval,
             lifecycle=policy.lifecycle,
         )
+        invalid = unverified_automatic(store, (h.memory for h in result.hits))
+        if invalid:
+            result = replace(
+                result,
+                hits=tuple(h for h in result.hits if h.memory.rowid not in invalid),
+            )
         track("L0", (hit.memory for hit in result.hits))
         return describe_recall(result)
 

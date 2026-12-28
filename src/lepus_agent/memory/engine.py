@@ -16,6 +16,7 @@ from .dialogue_index import DialogueIndex
 from .grounding import detail_warning, requested_details
 from .notes import MemoryStore
 from .policy import MemoryPolicy
+from .provenance import unverified_automatic
 from .read_plan import ReadPlan, plan_read
 from .retrieval import Recall
 from .routes import Connection
@@ -76,10 +77,15 @@ class MemoryEngine:
         ]
 
     def restore_sources(self, versions) -> None:
+        restored = []
         for key, version, latest, status, searched in versions:
             item = self.store.get(key, version=version, history=True)
             if item.latest != latest or item.status() != status:
                 raise ValueError("引用的记忆已变化，不能继续原任务")
+            restored.append((item, searched))
+        if unverified_automatic(self.store, (m for m, _ in restored)):
+            raise ValueError("引用的记忆已变化，不能继续原任务")
+        for item, searched in restored:
             self.track([item], search=searched)
 
     def citations(self, *texts: str, replay: Iterable[Source] = ()) -> list[Citation]:

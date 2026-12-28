@@ -19,6 +19,7 @@ from .cards import Draft, Turn, active_antecedent
 from .changes import changes
 from .policy import MemoryPolicy
 from .privacy import declined
+from .provenance import matches_digest
 from .store import AtomicStore
 from .verbatim import separate_notes, supplements
 from .withdrawal import withdraw
@@ -65,7 +66,7 @@ def antecedents(
     """A small overlap with active cards. Exclude rejected and pending text."""
     where, params = store.view().predicate()
     rows = store.db.execute(
-        f"""SELECT s.turn_id,s.stated_at,v.id,s.start,s.stop FROM memory_spans s
+        f"""SELECT s.turn_id,s.stated_at,v.id,s.start,s.stop,s.digest FROM memory_spans s
         JOIN memory_versions v ON s.version_id=v.id JOIN memories m ON m.id=v.memory_id
         JOIN memory_cards c ON c.version_id=v.id JOIN turns t ON t.turn_id=s.turn_id
         WHERE {where} AND m.workspace=? AND c.session_id=? AND t.id<(SELECT id FROM turns WHERE turn_id=?)
@@ -81,13 +82,17 @@ def antecedents(
         ),
     )
     result = {}
-    for key, stamp, version, start, stop in rows:
+    for key, stamp, version, start, stop, digest in rows:
         if key in result:
             continue
         source = UserSource.load(
             store.db, store.workspace, key, session_id=first.source.session_id
         )
-        if not source or declined(source.text):
+        if (
+            not source
+            or declined(source.text)
+            or not matches_digest(source.text[start:stop], digest)
+        ):
             continue
         turn = Turn(source, stamp, "", version, source.text[start:stop])
         cost = _size(turn)

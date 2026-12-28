@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
@@ -151,6 +152,51 @@ def bind_span(
         )
 
 
+def matches_digest(quote: str | None, digest: str) -> bool:
+    return (
+        isinstance(quote, str) and hashlib.sha256(quote.encode()).hexdigest() == digest
+    )
+
+
+def unverified_automatic(store: AtomicStore, items: Iterable[Memory]) -> set[int]:
+    """An automatic card is the original ordered quotes, including qualifications.
+
+    Check the whole version before using its text or a derived preference. Manual
+    revisions have their own authority. The caller decides historical visibility.
+    """
+    content = {m.rowid: m.content for m in items}
+    if (
+        not content
+        or not store.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='memory_auto_saves'"
+        ).fetchone()
+    ):
+        return set()
+    rows = store.db.execute(
+        """SELECT a.version_id,s.digest,
+               substr(json_extract(t.messages,'$[0].content'),s.start+1,s.stop-s.start)
+           FROM memory_auto_saves a JOIN memory_cards c ON c.version_id=a.version_id
+           LEFT JOIN memory_spans s ON s.version_id=a.version_id
+           LEFT JOIN turns t ON t.turn_id=s.turn_id AND t.workspace=?
+             AND t.session_id=c.session_id AND json_extract(t.messages,'$[0].role')='user'
+             AND NOT EXISTS(SELECT 1 FROM memory_forgotten f WHERE f.turn_id=t.turn_id)
+           WHERE a.version_id IN (SELECT value FROM json_each(?))
+           ORDER BY a.version_id,s.rowid""",
+        (store.workspace, json.dumps(list(content))),
+    )
+    quotes = defaultdict(list)
+    invalid = set()
+    for version, digest, quote in rows:
+        if not matches_digest(quote, digest):
+            invalid.add(version)
+        else:
+            quotes[version].append(quote)
+    invalid.update(
+        key for key, parts in quotes.items() if "\n".join(parts).strip() != content[key]
+    )
+    return invalid
+
+
 def statement_times(
     store: AtomicStore, items: Iterable[Memory]
 ) -> dict[tuple[str, int], float]:
@@ -230,7 +276,7 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
     result = []
     for row in rows:
         quote, digest, previous, purpose, raw_names, parts = row[5:]
-        if not quote or hashlib.sha256(quote.encode()).hexdigest() != digest:
+        if not matches_digest(quote, digest):
             continue
         tags = supported_entities(quote, purpose, json.loads(raw_names))
         relation = None

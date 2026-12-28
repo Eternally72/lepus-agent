@@ -14,6 +14,7 @@ from .choices import enduring_change, inference_signal, personal_choice
 from .evidence import independent
 from .policy import MemoryPolicy
 from .profile_hints import verify_choices
+from .provenance import unverified_automatic
 from .selection import disputed_versions
 from .store import (
     COLUMNS,
@@ -306,6 +307,14 @@ def resolve_profiles(
 ) -> list[Profile]:
     """Resolve independent keys using the same read snapshot as the given views."""
     claims = _claims(store, discover=discover)
+    invalid = unverified_automatic(store, (m for p in claims for m in p.sources))
+    if invalid:
+        claims = [
+            replace(p, conflict="原话已失效")
+            if any(m.rowid in invalid for m in p.sources)
+            else p
+            for p in claims
+        ]
     paused = disputed_versions(store, (m for p in claims for m in p.sources))
     if paused:
         claims = [

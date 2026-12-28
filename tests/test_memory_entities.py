@@ -749,3 +749,95 @@ class EntityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("宁苑楼工作", sent)
         self.assertIn("南园公司", sent)
         self.assertNotIn("知微公司", sent)
+
+    async def test_a_stale_quote_cannot_survive_by_falling_back_to_full_card_content(
+        self,
+    ):
+        first = "零杉项目的备份保存在霜林机房。"
+        second = "我保留了校验副本。"
+        await self.record("backup", [first, second], ("project", "零杉"))
+        question = "零杉项目的备份保存在哪里？"
+        with api.open_state(self.home) as db:
+            engine = api.MemoryEngine(
+                db, self.home, self.root, "check", self.policy, now=self.clock
+            )
+            engine.prepare(question)
+            self.assertIn(first, str(engine.references()))
+            with db:
+                db.execute(
+                    """UPDATE turns SET messages=json_set(messages, '$[0].content','这是另一个任务。')
+                              WHERE session_id='backup' AND json_extract(messages,'$[0].content')=?""",
+                    (second,),
+                )
+            self.assertNotIn(second, str(engine.references()))
+            self.assertIn(
+                second, db.execute("SELECT content FROM memory_versions").fetchone()[0]
+            )
+        self.assertNotIn(second, await self.ask(question))
+        inspected = await self.view()
+        [card] = inspected.sessions[0].cards
+        self.assertTrue(card.source_invalid)
+        self.assertNotIn(("project", "零杉"), card.entities)
+        self.assertIn("来源已失效", inspected.describe("episodes", show_ids=False))
+
+    async def test_a_profile_loses_support_when_one_of_its_sources_changes(self):
+        for sid, text in (
+            ("a", "我偏好深色主题，写代码更舒服。"),
+            ("b", "我一直喜欢深色主题，配置开发环境时用它。"),
+        ):
+            await self.record(sid, text, kind="preference", signal="主题=深色")
+        [profile] = (await self.view()).profiles
+        self.assertTrue(profile.active)
+        with api.open_state(self.home) as db, db:
+            db.execute("UPDATE turns SET session_id='unrelated' WHERE session_id='a'")
+        self.assertFalse(any(p.active for p in (await self.view()).profiles))
+        self.assertNotIn("开发主题=深色", await self.ask("推荐我用什么开发主题？"))
+
+    async def test_deleted_evidence_never_returns_from_agent_search_or_resume(self):
+        text = "烁阳项目的迎新会在玉子楼举行。"
+        await self.record("launch", text, ("project", "烁阳"))
+        await self.record("more", "烁阳项目招收志愿者。", ("project", "烁阳"))
+        [first] = (await self.view()).sessions[0].cards
+        with api.open_state(self.home) as db, db:
+            db.execute("DELETE FROM turns WHERE session_id='launch'")
+        queries = ["迎新会", first.memory.id, "entity:烁阳"]
+        self.model.complete.side_effect = [
+            api.AssistantMessage(
+                tool_calls=tuple(
+                    api.ToolCall(f"t{i}", "memory_search", json.dumps({"query": q}))
+                    for i, q in enumerate(queries)
+                )
+            ),
+            api.AssistantMessage("完成"),
+        ]
+        await self.ask("检查之前的活动")
+        results = [
+            m.content
+            for m in self.model.complete.await_args.args[0]
+            if isinstance(m, api.ToolResult)
+        ]
+        self.assertEqual(len(results), len(queries))
+        for q, reply in zip(queries, results, strict=True):
+            with self.subTest(query=q):
+                self.assertNotIn("玉子楼", reply)
+        with api.open_state(self.home) as db:
+            engine = api.MemoryEngine(
+                db, self.home, self.root, "resume", self.policy, now=self.clock
+            )
+            with self.assertRaisesRegex(ValueError, "记忆已变化"):
+                engine.restore_sources([(first.memory.id, 1, 1, "active", True)])
+
+    async def test_content_changed_outside_a_card_is_never_an_antecedent(self):
+        await self.record("expo", "银帆项目的展览在绿谷举行。", ("project", "银帆"))
+        with api.open_state(self.home) as db, db:
+            db.execute("""UPDATE turns SET messages=json_set(messages, '$[0].content','完全无关的未经整理的新内容。')
+                          WHERE session_id='expo'""")
+        self.now += 60
+        await self.say("银帆项目的展览开始售票了。", "expo", self.policy)
+        self.model.complete.return_value = api.AssistantMessage('{"episodes":[]}')
+        await api.consolidate_memory(
+            self.model, **self.scope, policy=self.policy, now=self.clock
+        )
+        materials = self.model.complete.await_args.args[0][-1].content
+        self.assertIn("开始售票", materials)
+        self.assertNotIn("完全无关", materials)
