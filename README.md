@@ -74,6 +74,7 @@ lepus-tui --session atlas
 | [搜索并查看网页链接](docs/usage.md#搜索与桌面启动) | `/search Python asyncio 中文文档` |
 | [在 Windows 或 WSL 中打开应用](docs/usage.md#搜索与桌面启动) | `/open vscode` |
 | [查看任务进度和检查点](docs/usage.md#任务状态与检查点) | `/tasks` |
+| [查看定时执行的结果和失败通知](docs/usage.md#结果收件箱) | `/inbox` |
 | [查看记忆来源](docs/session-memory.md) | `/episodes`、`/connections`、`/profile` |
 | [把最近一轮问答保存为技能草稿](docs/skills.md#创建技能草稿) | `/learn --turns last` |
 | [查看记忆候选、技能提案和重复的文件操作](docs/skill-learning.md#在对话里教步骤) | `/learn inbox` |

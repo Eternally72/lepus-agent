@@ -67,6 +67,10 @@ async def run_due_schedules(
     ):
         raise ValueError("调度执行参数无效")
     unattended = replace(policy or ToolPolicy(), confirm=None, review_install=None)
+    # A tick replays a standing instruction. It isn't a new statement from the
+    # user, a profile edit, a correction, or another independent demonstration.
+    memory_policy = replace(memory_policy, write="off")
+    skill_policy = replace(skill_policy, learning="off")
     # Bind both paths before the first await. A provider may change the host cwd.
     home = home.absolute()
     workspace = workspace.resolve()

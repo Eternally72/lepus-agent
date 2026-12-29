@@ -1,17 +1,19 @@
 """Associate each claimed occurrence with its first committed task, even after a crash."""
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from lepus_agent.observability.scope import scope_key
 from lepus_agent.schedules.store import validate_number
 from lepus_agent.sessions.history import read_answer
-from lepus_agent.storage.database import open_readonly
+from lepus_agent.storage.database import STATE_FILE, open_readonly
 from lepus_agent.storage.locks import lock_held
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
+
+from .migrations import open_state, validate_home
 
 
 def dispatch_lock(workspace: Path) -> str:
@@ -28,10 +30,11 @@ class ScheduleRun:
 
 # A user can reopen the generated conversation later. Only the original turn
 # belongs to this occurrence, even if the worker died before recording its exit.
-_JOIN = """FROM schedule_runs r JOIN schedules s ON s.number=r.schedule_number
+_OCCURRENCE = """JOIN schedules s ON s.number=r.schedule_number
     LEFT JOIN task_checkpoints t ON t.workspace=s.workspace AND t.turn_id=(
         SELECT e.turn_id FROM run_events e WHERE e.session_id=r.session_id AND e.kind='turn.started'
         ORDER BY e.id LIMIT 1)"""
+_JOIN = "FROM schedule_runs r " + _OCCURRENCE
 
 
 def finish(db: sqlite3.Connection, number: int, session: str, status: str) -> None:
@@ -65,6 +68,15 @@ def recover(db: sqlite3.Connection, project: str) -> None:
         finish(db, number, session, "interrupted")
 
 
+def _run(home, workspace, number, due, state, task, task_state) -> ScheduleRun:
+    if state == "running":
+        if task_state == "completed":
+            state = "completed"
+        elif not lock_held(home, dispatch_lock(workspace)):
+            state = "interrupted"
+    return ScheduleRun(number, datetime.fromtimestamp(due, UTC), state, task)
+
+
 def list_schedule_runs(
     number: int, *, home: Path, workspace: Path, limit: int = 10
 ) -> list[ScheduleRun]:
@@ -79,17 +91,92 @@ def list_schedule_runs(
             WHERE s.workspace=? AND s.number=? ORDER BY r.due_at DESC LIMIT ?""",
             (str(workspace.resolve()), number, limit),
         )
+        return [_run(home, workspace, number, *row) for row in rows]
+
+
+@dataclass(frozen=True)
+class ScheduleNotice:
+    number: int
+    run: ScheduleRun
+    unread: bool
+    answer: str | None = field(default=None, repr=False)
+
+
+# Walk the small, project-local index before resolving individual task receipts.
+_NOTICES = f"""SELECT n.number,n.unread,t.turn_id,r.schedule_number,
+              r.due_at,r.status,t.number,t.status
+              FROM schedule_notices n CROSS JOIN schedule_runs r ON r.session_id=n.session_id
+              {_OCCURRENCE}
+              WHERE n.workspace=? AND s.workspace=n.workspace"""
+
+
+def list_schedule_notices(
+    *,
+    home: Path,
+    workspace: Path,
+    unread_only: bool = True,
+    limit: int = 20,
+    before: int | None = None,
+) -> list[ScheduleNotice]:
+    """Newest first. A claim becomes visible only after its outcome is known."""
+    if type(unread_only) is not bool or type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("通知数量应为 1～100，unread_only 应为布尔值")
+    if before is not None:
+        validate_number(before)
+    validate_home(home)
+    with open_readonly(home) as db:
+        if db is None or schema_version(db) < 65:
+            return []
+        query = _NOTICES + (" AND n.unread=1" if unread_only else "")
+        args = [str(workspace.resolve())]
+        if before is not None:
+            query += " AND n.number<?"
+            args.append(before)
+        rows = db.execute(query + " ORDER BY n.number DESC", args)
         result = []
-        for due, state, task, task_state in rows:
-            if state == "running":
-                if task_state == "completed":
-                    state = "completed"
-                elif not lock_held(home, dispatch_lock(workspace)):
-                    state = "interrupted"
-            result.append(
-                ScheduleRun(number, datetime.fromtimestamp(due, UTC), state, task)
-            )
+        for number, unread, _, *values in rows:
+            run = _run(home, workspace, *values)
+            if run.status != "running":
+                result.append(ScheduleNotice(number, run, bool(unread)))
+                if len(result) == limit:
+                    break
         return result
+
+
+def read_schedule_notice(
+    number: int, *, home: Path, workspace: Path, mark_read: bool = False
+) -> ScheduleNotice:
+    """Read the original answer, never the latest reply or a previous success."""
+    validate_number(number)
+    if type(mark_read) is not bool:
+        raise ValueError("mark_read 应为布尔值")
+    missing = "当前项目没有这条可读通知"
+    validate_home(home)
+    if not (home / STATE_FILE).is_file():
+        raise ValueError(missing)
+    with open_state(home) if mark_read else open_readonly(home) as db:
+        if db is None or schema_version(db) < 65:
+            raise ValueError(missing)
+        with new_transaction(db, write=mark_read):
+            row = db.execute(
+                _NOTICES + " AND n.number=?", (str(workspace.resolve()), number)
+            ).fetchone()
+            if not row:
+                raise ValueError(missing)
+            _, unread, turn, *values = row
+            run = _run(home, workspace, *values)
+            if run.status == "running":
+                raise ValueError(missing)
+            answer = (
+                read_answer(db, workspace, turn)
+                if turn and run.status == "completed"
+                else None
+            )
+            if mark_read and unread:
+                db.execute(
+                    "UPDATE schedule_notices SET unread=0 WHERE number=?", (number,)
+                )
+            return ScheduleNotice(number, run, bool(unread) and not mark_read, answer)
 
 
 def schedule_result(

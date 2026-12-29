@@ -202,9 +202,11 @@ asyncio.run(example())
 
 - `create_schedule(prompt, at=..., interval_seconds=..., **scope)` 要求带时区的 `datetime`。省略间隔只执行一次，周期接受 60 至 31,536,000 的整数秒。`list_schedules(**scope)` 返回当前项目的 `Schedule` 列表，包含 `number`、`status`、`next_at` 和 `interval_seconds`，不含问题正文。
 - `pause_schedule`、`resume_schedule`、`cancel_schedule` 接收计划编号和 `**scope`，返回更新后的计划。状态为 `active`、`paused`、`cancelled` 或 `finished`。最后两种不能重新启用。暂停和取消只影响尚未领取的触发。
-- `run_due_schedules(provider, **scope)` 串行执行本批到期计划，返回 `ScheduleRun` 列表。没有可领取项或其他调度器持有项目锁时返回空列表。可传 `now` 提供 Unix 秒时钟。可用 `policy`、`limits`、`max_steps`、`detect_loops`、`budget`、`memory_policy`、`skill_policy`、`on_event`、`record_runs` 和 `price` 复用宿主策略。无人值守时忽略交互审批回调。
+- `run_due_schedules(provider, **scope)` 串行执行本批到期计划，返回 `ScheduleRun` 列表。没有可领取项或其他调度器持有项目锁时返回空列表。可传 `now` 提供 Unix 秒时钟。可用 `policy`、`limits`、`max_steps`、`detect_loops`、`budget`、`memory_policy`、`skill_policy`、`on_event`、`record_runs` 和 `price` 复用宿主策略。无人值守时忽略交互审批回调，保留已有记忆的读取策略和技能激活策略，强制关闭记忆写入与技能学习。宿主传入的策略对象不变。
 - `list_schedule_runs(number, **scope)` 默认按时间倒序返回最近 10 次触发，`limit` 范围为 1～100。`schedule_number` 表示计划，`due_at` 为本次计划触发时刻，`task_number` 关联原任务，尚未建立任务时为 `None`。`status` 可为 `running`、`completed`、`blocked`、`failed`、`cancelled` 或 `interrupted`。`blocked` 表示 Token 配额阻止了模型请求。
 - `schedule_result(number, **scope)` 读取该计划最近一次触发的回答。传 `task_number` 可查看指定执行。当前项目中找不到对应回答时抛出 `ValueError`。后续续聊不会改变原回答。`completed` 仅代表回答已提交，具体操作请检查 `Task.verification`。
+- `list_schedule_notices(**scope)` 按通知编号从新到旧返回当前项目的未读 `ScheduleNotice`。每条包含 `number`、`unread` 和对应的 `run`，列表中 `answer` 为空。默认 `limit=20`，接受 1～100。传 `unread_only=False` 包含已读，传 `before=编号` 向前翻页。
+- `read_schedule_notice(number, **scope)` 读取该通知对应的原始回答。无回答时 `answer` 为 `None`，可查看 `run.status`。默认只读。使用 `mark_read=True` 可同时确认已读，重复确认无副作用。任务仍在执行、编号不存在或不属于当前项目时抛出 `ValueError`。
 
 计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
 

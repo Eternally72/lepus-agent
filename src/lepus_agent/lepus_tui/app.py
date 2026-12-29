@@ -52,6 +52,7 @@ from lepus_agent.tools import ToolCall
 from .dialogs import (
     Approval,
     MemoryPanel,
+    NoticePicker,
     ProposalPanel,
     Sessions,
     SkillDetails,
@@ -104,6 +105,10 @@ class LepusApp(App[None]):
             self.register_theme(theme)
         self.theme = load_theme(chat.home)
         self.header = Horizontal(id="top")
+        self.inbox_button = Button(
+            "未读", id="inbox", tooltip="打开收件箱 · /inbox", compact=True
+        )
+        self.inbox_button.display = False
         self.theme_button = Button(
             f"F2 {LABELS[self.theme]} ▾", id="theme", tooltip="切换主题", compact=True
         )
@@ -130,6 +135,7 @@ class LepusApp(App[None]):
             yield Static("·", id="separator")
             yield self.session_label
             yield self.review_label
+            yield self.inbox_button
             yield self.theme_button
         with Center(id="reader"), Vertical(id="conversation"):
             yield self.transcript
@@ -171,6 +177,7 @@ class LepusApp(App[None]):
                 return
             self._check_memory()
         self.set_interval(INTERVAL, self._check_memory)
+        self.set_interval(30, self._refresh_inbox)
 
     def _setup(self, *, first_run: bool = False) -> None:
         form = ModelSetup()
@@ -251,6 +258,7 @@ class LepusApp(App[None]):
         self.chat.maintenance.schedule()
         self._session_title()
         self._review_count()
+        self._refresh_inbox()
         if self.chat.settings is None:
             self.status.update(f"{self.chat.configuration_error} · /setup 配置")
         else:
@@ -259,6 +267,20 @@ class LepusApp(App[None]):
         self.send_button.label = "发送 ↵"
         self.refresh_bindings()
         self.editor.focus()
+
+    def _refresh_inbox(self) -> None:
+        if self.turn is not None:
+            return
+        count = len(self.chat.unread_notices())
+        self.inbox_button.display = bool(count)
+        if count:
+            self.inbox_button.label = f"未读 {count}" if count <= 20 else "未读 20+"
+
+    async def _open_inbox(self) -> None:
+        if notices := self.chat.unread_notices():
+            number = await self.push_screen_wait(NoticePicker(notices[:20]))
+            if number is not None:
+                await self._schedule(f"/inbox {number}")
 
     def _review_count(self) -> None:
         try:
@@ -333,7 +355,11 @@ class LepusApp(App[None]):
         await self._send()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button is self.theme_button:
+        if event.button is self.inbox_button:
+            if self.turn is None:
+                self.chat.maintenance.cancel()
+                self.turn = self.run_worker(self._open_inbox(), name="inbox")
+        elif event.button is self.theme_button:
             if self.turn is None:
                 self.action_appearance()
         elif event.button is self.send_button:
@@ -504,7 +530,8 @@ class LepusApp(App[None]):
             text = await self.chat.schedule_command(line, progress)
         except TURN_ERRORS as exc:
             text = str(exc)
-        await self.push_screen_wait(SkillDetails("定时计划 · 当前项目", text))
+        title = "收件箱" if line.split()[0] == "/inbox" else "定时计划"
+        await self.push_screen_wait(SkillDetails(f"{title} · 当前项目", text))
 
     async def _task_command(self, line: str) -> None:
         async def confirm(question: str, preview: str) -> bool:

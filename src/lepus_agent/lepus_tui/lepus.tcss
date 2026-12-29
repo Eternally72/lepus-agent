@@ -37,7 +37,7 @@ VerticalScroll, OptionList, TextArea {
 #top.minimal #separator, #top.minimal #session { display: none; }
 #top.minimal #brand { width: 1fr; }
 #top.minimal #review-count { max-width: 6; }
-#theme, #send {
+#theme, #inbox, #send {
     height: 1;
     min-width: 9;
     border: none;
@@ -48,7 +48,9 @@ VerticalScroll, OptionList, TextArea {
     padding: 0 1;
 }
 #theme { margin-left: 2; }
-#theme:hover, #send:hover, #theme:focus, #send:focus {
+#inbox { min-width: 6; width: auto; background: transparent; }
+#top.minimal #inbox { padding: 0; min-width: 0; }
+#theme:hover, #send:hover, #theme:focus, #send:focus, #inbox:hover, #inbox:focus {
     background: $primary;
     color: $surface;
 }

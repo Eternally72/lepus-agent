@@ -54,7 +54,8 @@ def choices(
     if (
         prefix.startswith("#")
         and path
-        and path[0] in {"/schedule", "/tasks", "/task", "/runs", "/usage", "/context"}
+        and path[0]
+        in {"/schedule", "/inbox", "/tasks", "/task", "/runs", "/usage", "/context"}
     ):
         pool.extend(Choice("#" + item.value, item.description, True) for item in values)
     else:

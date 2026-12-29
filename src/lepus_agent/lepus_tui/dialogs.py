@@ -9,6 +9,8 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 
 from lepus_agent.application.runtime import open_registry
+from lepus_agent.application.schedule_history import ScheduleNotice
+from lepus_agent.schedules.commands import run_summary
 from lepus_agent.sessions.history import SessionSummary
 from lepus_agent.skills import SkillPreview, management
 from lepus_agent.skills.learn_commands import parse_learn
@@ -49,6 +51,25 @@ class Sessions(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(self.sessions[event.option_index].session_id)
+
+
+class NoticePicker(ModalScreen[int | None]):
+    BINDINGS: ClassVar = [("escape", "dismiss", "关闭")]
+
+    def __init__(self, notices: list[ScheduleNotice]):
+        super().__init__()
+        self.notices = notices
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="panel"):
+            yield Static("未读通知 · 当前项目", classes="title")
+            yield OptionList(*(run_summary(n.run) for n in self.notices), markup=False)
+            yield Static(
+                "Enter 打开    Esc 返回    /inbox all 查看历史", classes="hint"
+            )
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(self.notices[event.option_index].number)
 
 
 class SkillDetails(ModalScreen[bool]):

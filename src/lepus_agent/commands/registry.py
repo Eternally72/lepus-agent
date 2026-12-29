@@ -90,6 +90,7 @@ COMMANDS = (
     ),
     Command("/reject", "拒绝记忆候选", "ID", surfaces=CLI),
     Command("/schedule", "管理定时计划与执行结果", "[操作 …]", "schedule"),
+    Command("/inbox", "查看当前项目的定时结果和失败通知", "[编号|all]", "schedule"),
     Command("/plugin", "管理隔离插件", "[操作 …]", "plugin"),
     Command("/workflow", "学习和审核只读工作流", "[操作 …]", "workflow"),
     Command("/sandbox", "检查沙箱与管理工作区变更", "[操作]", "sandbox"),
