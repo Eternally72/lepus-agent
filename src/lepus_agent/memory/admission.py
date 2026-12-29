@@ -181,6 +181,7 @@ class Admission:
             m,
             linked=adjacent
             or m.id in self.mentions.joint
+            or m.id in self.mentions.activity_match
             or (
                 m.id in self.mentions.specific
                 and detail is not None
@@ -216,7 +217,9 @@ class Admission:
             or self.plan.recommend
             or self.disputed
         ):
-            self.mentions = scope_mentions(self.store, self.plan.query, self.candidates)
+            self.mentions = scope_mentions(
+                self.store, self.plan.query, self.candidates, include_peers=True
+            )
             for key in self.mentions.excluded:
                 self.excluded[key] = "name_only"
         hits = []

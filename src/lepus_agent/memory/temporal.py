@@ -38,6 +38,18 @@ def mentions_day(text: str) -> bool:
     return _DAY.search(text) is not None
 
 
+def scheduled_subject(text: str, anchor: float) -> str | None:
+    """A complete schedule with an explicit date, never a relative day or range."""
+    match = _DAY.search(text)
+    if not match or not match["year"] or text[match.end() :].strip(" 。.!"):
+        return None
+    title = re.fullmatch(
+        r"([\w· -]{2,64}?)(?:定于|定在|安排在| is (?:scheduled for|on))\s*",
+        text[: match.start()],
+    )
+    return title[1].strip() if title and calendar_day(text, anchor) else None
+
+
 def calendar_day(text: str, anchor: float) -> date | None:
     matches = list(_DAY.finditer(text))
     if len(matches) != 1:

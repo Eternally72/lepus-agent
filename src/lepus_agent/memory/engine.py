@@ -134,14 +134,8 @@ class MemoryEngine:
             reranked=None,
             dialogue=None,
         )
-        if not (
-            plan.timeline
-            or plan.paths
-            or plan.previous
-            or plan.focus.state
-            or plan.period == "previous"
-        ):
-            return None
+        # A direct question can still need subject filtering. Falling back to
+        # a second keyword search here would bypass the plan's evidence checks.
         return assemble(self.store, plan, "", self.session_id, {})
 
     async def prepare_turn(
