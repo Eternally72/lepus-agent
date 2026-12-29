@@ -1,11 +1,14 @@
 """Reconcile user-facing answers with the tools that actually ran."""
 
 import re
+import sqlite3
 from dataclasses import replace
+from pathlib import Path
 
 from lepus_agent.core.loop import TurnResult
 from lepus_agent.learning.teaching import TOOL
 from lepus_agent.provider.base import AssistantMessage
+from lepus_agent.schedules.store import turn_followups
 from lepus_agent.shared.links import destinations
 from lepus_agent.tasks.verification import claims_release
 from lepus_agent.tools import ToolResult
@@ -59,6 +62,37 @@ def with_learning_status(result: TurnResult, *, deferred: bool) -> TurnResult:
         return result
     parts = ["".join(keep).strip(), *dict.fromkeys(notices)]
     return _answer(result, "\n\n".join(filter(None, parts)))
+
+
+def with_followup_status(
+    result: TurnResult, db: sqlite3.Connection, workspace: Path, turn_id: str
+) -> TurnResult:
+    """Recheck saved plans on resume. A tool receipt can predate cancellation."""
+    if not any(
+        call.name == "schedule_followup"
+        for msg in result.messages
+        if isinstance(msg, AssistantMessage)
+        for call in msg.tool_calls
+    ):
+        return result
+    plans = turn_followups(db, workspace, turn_id)
+    states = {
+        "active": "已登记",
+        "paused": "已暂停",
+        "cancelled": "已取消",
+        "finished": "已结束",
+    }
+    lines = [
+        f"跟进 #{p.number} {states[p.status]} · /schedule show {p.number}"
+        for p in plans
+    ]
+    if not plans:
+        lines.append("本轮未登记跟进。")
+    if any(p.status == "active" for p in plans):
+        lines.append(
+            "请保持 /schedule watch 运行，或到点执行 /schedule run。结果见 /inbox。"
+        )
+    return _answer(result, result.answer + "\n\n" + "\n".join(lines))
 
 
 def with_search_links(result: TurnResult) -> TurnResult:

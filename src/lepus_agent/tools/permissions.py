@@ -20,6 +20,7 @@ _GROUPS = {
     "plugins": ("plugin_call",),
     "agents": ("delegate_task",),
     "workflows": ("workflow_run",),
+    "schedule": ("schedule_followup",),
     "sandbox": ("sandbox_run",),
 }
 _OPTIONAL = frozenset(name for names in _GROUPS.values() for name in names)
@@ -44,6 +45,7 @@ def tool_grants(
             if git_available(workspace or Path.cwd())
             else "workspace,web,agents,workflows"
         )
+        groups += ",schedule"
         if desktop_available():
             groups += ",desktop"
         if sandbox_installed():
@@ -57,7 +59,15 @@ def tool_grants(
             mode = (
                 Permission.ASK
                 if group
-                in {"web", "desktop", "sandbox", "plugins", "agents", "workflows"}
+                in {
+                    "web",
+                    "desktop",
+                    "sandbox",
+                    "plugins",
+                    "agents",
+                    "workflows",
+                    "schedule",
+                }
                 else Permission.ALLOW
             )
             grants.update(dict.fromkeys(_GROUPS[group], mode))
@@ -85,6 +95,8 @@ class ToolPolicy:
             return Permission.DENY
         if name not in _OPTIONAL:
             return None
+        if name == "schedule_followup" and self.confirm is None:
+            return Permission.DENY
         if name == "web_search" and not (self.search_url or "").strip():
             return Permission.DENY
         return self._effective(name, Permission.DENY)
@@ -123,6 +135,7 @@ class ToolPolicy:
                 "delegate_task",
                 "workflow_run",
                 "workflow_propose",
+                "schedule_followup",
             }
             and permission == Permission.ALLOW
         ):

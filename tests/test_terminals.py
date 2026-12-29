@@ -281,6 +281,59 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.complete.await_count, 3)
         self.assertIn("子结论", self.complete.await_args.args[0][-1].content)
 
+    def test_cli_followup_previews_the_exact_task_then_confirms_the_saved_number(self):
+        from lepus_agent import api
+        from tests.test_followups import request
+
+        task = "复查 TODO.md 中仍未完成的事项"
+        self.complete.side_effect = [
+            request(task=task, delay_minutes=12),
+            AssistantMessage("好。"),
+        ]
+        stdin, err, out = io.StringIO("y\n"), io.StringIO(), io.StringIO()
+        with (
+            patch("sys.argv", ["lepus", "12 分钟后检查一下清单"]),
+            patch("sys.stdin", stdin),
+            patch.object(stdin, "isatty", return_value=True),
+            redirect_stdout(out),
+            redirect_stderr(err),
+            patch.object(err, "isatty", return_value=True),
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn(task, err.getvalue())
+        self.assertIn("12 分钟", err.getvalue())
+        self.assertIn("只读", err.getvalue())
+        for hint in ("/schedule show 1", "/schedule watch", "/inbox"):
+            self.assertIn(hint, out.getvalue())
+        self.assertEqual(self.complete.await_count, 2)
+        (saved,) = api.list_schedules(home=self.home, workspace=Path.cwd())
+        self.assertTrue(saved.followup)
+
+    async def test_tui_followup_defaults_to_refuse_and_reports_no_new_plan(self):
+        from textual.widgets import Static
+
+        from lepus_agent import api
+        from tests.test_followups import request
+
+        self.complete.side_effect = [
+            request(task="复查发版步骤", delay_minutes=8),
+            AssistantMessage("知道了。"),
+        ]
+        app = LepusApp(Conversation("test"))
+        async with app.run_test() as pilot:
+            await pilot.press("a", "enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, Approval)
+            self.assertEqual(app.screen.focused.id, "deny")
+            preview = str(app.screen.query_one("VerticalScroll Static", Static).content)
+            self.assertIn("8 分钟", preview)
+            self.assertIn("复查发版步骤", preview)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("拒绝", self.complete.await_args.args[0][-1].content)
+            self.assertEqual(self.complete.await_count, 2)
+        self.assertFalse(api.list_schedules(home=self.home, workspace=Path.cwd()))
+
     async def test_tui_delegation_refusal_skips_child_model(self):
         from textual.widgets import Static
 
@@ -488,7 +541,11 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         extra = {"list_files", "search_files", "search_text", "current_time"}
         from lepus_agent.api import tool_grants
 
-        local = extra | {"delegate_task"} | (set(tool_grants("auto")) & {"sandbox_run"})
+        local = (
+            extra
+            | {"delegate_task", "schedule_followup"}
+            | (set(tool_grants("auto")) & {"sandbox_run"})
+        )
         online = {"web_fetch", "web_search"} | (
             set(tool_grants("auto")) & {"browser_open", "browser_back"}
         )
@@ -506,7 +563,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_SEARCH_URL"]
         self.assertEqual(
             tools("--tool-permission", "read_file=deny") - baseline,
-            (extra - {"search_text"}) | online | {"delegate_task"},
+            (extra - {"search_text"}) | online | {"delegate_task", "schedule_followup"},
         )
         self.assertEqual(tools("--tools", "workspace") - baseline, extra)
         os.environ["LEPUS_TOOLS"] = "workspace"

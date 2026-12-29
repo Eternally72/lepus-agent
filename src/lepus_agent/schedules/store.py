@@ -18,18 +18,25 @@ class Schedule:
     status: str
     next_at: datetime | None
     interval_seconds: int | None
+    followup: bool = False
 
 
-_FIELDS = "number,status,next_at,interval_seconds"
+_COLUMNS = "number,status,next_at,interval_seconds"
+_FIELDS = _COLUMNS + ",followup_key IS NOT NULL"
+
+
+def _fields(db: sqlite3.Connection) -> str:
+    return _FIELDS if schema_version(db) >= 66 else _COLUMNS + ",0"
 
 
 def _plan(row) -> Schedule:
-    number, status, due, interval = row
+    number, status, due, interval, followup = row
     return Schedule(
         number,
         status,
         datetime.fromtimestamp(due, UTC) if due is not None else None,
         interval,
+        bool(followup),
     )
 
 
@@ -67,6 +74,42 @@ def create_schedule(
         return _plan(row)
 
 
+def save_followup(
+    db: sqlite3.Connection,
+    workspace: Path,
+    turn_id: str,
+    task: str,
+    due: datetime,
+    key: str,
+    access: str,
+) -> int:
+    """Persist a confirmed one-shot request once, including across turn recovery."""
+    with new_transaction(db, write=True):
+        row = db.execute(
+            """INSERT INTO schedules(workspace,prompt,status,next_at,followup_turn,
+                                     followup_key,followup_access)
+               VALUES (?,?,'active',?,?,?,?)
+               ON CONFLICT(workspace,followup_turn,followup_key) WHERE followup_turn IS NOT NULL
+               DO NOTHING RETURNING number""",
+            (str(workspace), task, due.timestamp(), turn_id, key, access),
+        ).fetchone()
+        if row is None:
+            raise ValueError("本轮已创建相同的跟进，未重复安排。请查看 /schedule list")
+        return row[0]
+
+
+def turn_followups(
+    db: sqlite3.Connection, workspace: Path, turn_id: str
+) -> list[Schedule]:
+    return [
+        _plan(row)
+        for row in db.execute(
+            f"SELECT {_FIELDS} FROM schedules WHERE workspace=? AND followup_turn=? ORDER BY number",
+            (str(workspace), turn_id),
+        )
+    ]
+
+
 def list_schedules(*, home: Path, workspace: Path) -> list[Schedule]:
     with open_readonly(home) as db:
         if db is None or schema_version(db) < 34:
@@ -74,7 +117,7 @@ def list_schedules(*, home: Path, workspace: Path) -> list[Schedule]:
         return [
             _plan(row)
             for row in db.execute(
-                f"SELECT {_FIELDS} FROM schedules WHERE workspace=? ORDER BY number DESC",
+                f"SELECT {_fields(db)} FROM schedules WHERE workspace=? ORDER BY number DESC",
                 (str(workspace.resolve()),),
             )
         ]
@@ -94,17 +137,18 @@ def due_plans(db: sqlite3.Connection, project: str, cutoff: float) -> list[int]:
 
 def claim(
     db: sqlite3.Connection, project: str, number: int, now: float
-) -> tuple[str, str] | None:
+) -> tuple[str, str, str | None] | None:
     """Advance and record the slot together before making any external request."""
     with new_transaction(db, write=True):
         item = db.execute(
-            """SELECT prompt,next_at,interval_seconds FROM schedules WHERE workspace=? AND number=?
+            """SELECT prompt,next_at,interval_seconds,followup_access FROM schedules
+                WHERE workspace=? AND number=?
                 AND status='active' AND next_at<=?""",
             (project, number, now),
         ).fetchone()
         if not item:
             return None
-        prompt, due, interval = item
+        prompt, due, interval, access = item
         if interval:
             # Another task may have taken several periods since the initial scan.
             due += ((now - due) // interval) * interval
@@ -127,7 +171,7 @@ def claim(
             "INSERT INTO schedule_notices(workspace,session_id) VALUES(?,?)",
             (project, session),
         )
-        return prompt, session
+        return prompt, session, access
 
 
 def validate_number(number: int) -> None:
@@ -171,7 +215,7 @@ def schedule_detail(
     with open_readonly(home) as db:
         if db is not None and schema_version(db) >= 34:
             row = db.execute(
-                f"SELECT {_FIELDS},prompt FROM schedules WHERE number=? AND workspace=?",
+                f"SELECT {_fields(db)},prompt FROM schedules WHERE number=? AND workspace=?",
                 (number, str(workspace.resolve())),
             ).fetchone()
             if row:

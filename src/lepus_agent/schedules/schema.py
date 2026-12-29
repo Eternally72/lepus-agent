@@ -33,3 +33,14 @@ NOTICES = (
        SELECT s.workspace,r.session_id FROM schedule_runs r JOIN schedules s
        ON s.number=r.schedule_number WHERE r.status='running'""",
 )
+
+FOLLOWUPS = (
+    "ALTER TABLE schedules ADD COLUMN followup_turn TEXT",
+    "ALTER TABLE schedules ADD COLUMN followup_key TEXT",
+    """ALTER TABLE schedules ADD COLUMN followup_access TEXT
+       CHECK ((followup_key IS NULL) = (followup_access IS NULL)
+              AND (followup_key IS NULL) = (followup_turn IS NULL)
+              AND (followup_key IS NULL OR interval_seconds IS NULL))""",
+    """CREATE UNIQUE INDEX schedule_followup ON schedules(workspace,followup_turn,followup_key)
+       WHERE followup_turn IS NOT NULL""",
+)
