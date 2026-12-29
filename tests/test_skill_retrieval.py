@@ -8,6 +8,7 @@ from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.core.loop import run_turn
+from lepus_agent.core.prompt import FINAL_ANSWER
 from lepus_agent.provider.base import AssistantMessage
 from lepus_agent.skills import SkillRegistry
 from lepus_agent.skills.engine import suggest
@@ -382,7 +383,13 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("BODY", self.messages(0)[0].content)
         self.assertIn("提取扫描版论文表格", selector.description)
         self.assertIn("project/paper v1", self.messages(1)[-1].content)
-        self.assertEqual(self.messages(1)[0], self.messages(2)[0])
+        # The last slot keeps the selected skill and adds only the answer guard.
+        before = self.messages(1)[0].content
+        final = self.messages(2)[0].content
+        self.assertNotIn(FINAL_ANSWER, before)
+        self.assertIn(FINAL_ANSWER, final)
+        self.assertEqual(final.replace("\n\n" + FINAL_ANSWER, "", 1), before)
+        self.assertEqual(self.complete.await_args_list[2].kwargs["tools"], ())
         self.assertIn("PAPER-BODY", self.messages(1)[0].content)
         self.assertNotIn("DOCS-BODY", self.messages(1)[0].content)
         self.assertIn("README.md:4: uv run demo", self.messages(2)[-1].content)
@@ -398,6 +405,17 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
         await self.turn("继续")
         self.assertNotIn("BODY", str(self.messages()))
         self.assertIsNone(self.selector())
+
+    async def test_intermediate_file_read_keeps_selected_skill_and_tools(self):
+        self.pair()
+        self.complete.side_effect = [choose(), READ, AssistantMessage("已读")]
+        await self.turn(max_steps=4)
+        self.assertEqual(self.messages(1)[0], self.messages(2)[0])
+        self.assertNotIn(FINAL_ANSWER, self.messages(2)[0].content)
+        self.assertIn("PAPER-BODY", self.messages(2)[0].content)
+        tools = [call.kwargs["tools"] for call in self.complete.await_args_list]
+        self.assertTrue(any(t.name == "read_file" for t in tools[2]))
+        self.assertEqual(tools[1], tools[2])
 
     async def test_model_may_skip_and_cannot_select_hidden_or_unoffered_skills(self):
         for i in range(5):
