@@ -251,6 +251,24 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("v1 当前", app.screen.text)
             self.complete.assert_not_awaited()
 
+    def test_unread_completions_never_show_the_prompt_or_mark_a_result_read(self):
+        from lepus_agent.commands.completion import Menu
+
+        self.assertEqual(self.cli("/schedule at 2000-01-01T10:00Z private task")[0], 0)
+        self.complete.return_value = AssistantMessage("private result")
+        self.assertEqual(self.cli("/schedule run")[0], 0)
+        for terminal in ("cli", "tui"):
+            menu = Menu(terminal, self.home)
+            menu.update("/inbox #", len("/inbox #"))
+            self.assertEqual([item.value for item in menu.items], ["#1"])
+            self.assertNotIn("private", str(menu.items))
+        self.assertIn("/inbox 1", self.cli("/inbox")[1])
+        self.assertIn("private result", self.cli("/inbox 1")[1])
+        menu = Menu("cli", self.home)
+        menu.update("/inbox #", len("/inbox #"))
+        self.assertFalse(menu.items)
+        self.complete.assert_awaited_once()
+
     def test_project_suggestions_are_local_scoped_and_filter_by_status(self):
         from lepus_agent.commands.completion import Menu
 

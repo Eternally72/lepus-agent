@@ -13,7 +13,11 @@ from uuid import uuid4
 
 from lepus_agent.application.migrations import open_state
 from lepus_agent.application.runtime import open_local_memory, open_registry
-from lepus_agent.application.schedule_history import has_work
+from lepus_agent.application.schedule_history import (
+    ScheduleNotice,
+    has_work,
+    list_schedule_notices,
+)
 from lepus_agent.cli import (
     ask,
     assess_from_model,
@@ -58,6 +62,7 @@ from lepus_agent.skills.judgment import ReleasePolicy
 from lepus_agent.skills.management import label
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import ReviewRelease
+from lepus_agent.storage.database import read_timeout
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
 from lepus_agent.tools.base import ApprovalCall
 from lepus_agent.tools.permissions import tool_grants
@@ -359,6 +364,16 @@ class Conversation:
             can_read=self.overrides.get("read_file", Permission.ALLOW)
             == Permission.ALLOW,
         )
+
+    def unread_notices(self) -> list[ScheduleNotice]:
+        """A busy writer may delay a badge, never a keystroke."""
+        try:
+            with read_timeout.set(0.0):
+                return list_schedule_notices(
+                    home=self.home, workspace=Path.cwd(), limit=21
+                )
+        except TURN_ERRORS:
+            return []
 
     async def schedule_command(self, line: str, progress: Callable[[str], None]) -> str:
         watch = line.split() == ["/schedule", "watch"]

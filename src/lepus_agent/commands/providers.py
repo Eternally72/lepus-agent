@@ -5,8 +5,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from lepus_agent.application.migrations import validate_home
+from lepus_agent.application.schedule_history import list_schedule_notices
 from lepus_agent.config import environment, skill_policy
 from lepus_agent.observability.history import list_runs
+from lepus_agent.schedules.commands import run_summary
 from lepus_agent.schedules.store import list_schedules
 from lepus_agent.sessions.history import list_sessions
 from lepus_agent.skills.store import list_references
@@ -103,6 +105,9 @@ def arguments(
         case ("/runs" | "/usage" | "/context",):
             for run in list_runs(home=home, workspace=workspace, limit=40):
                 yield str(run.number), f"运行 #{run.number} · {run.elapsed_ms:.0f} ms"
+        case ("/inbox",):
+            for notice in list_schedule_notices(home=home, workspace=workspace):
+                yield str(notice.number), "未读 · " + run_summary(notice.run)
         case ("/schedule", "show" | "result" | "pause" | "resume" | "cancel"):
             labels = {"active": "已启用", "paused": "已暂停", "cancelled": "已取消"}
             for plan in list_schedules(home=home, workspace=workspace):

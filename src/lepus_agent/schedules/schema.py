@@ -17,3 +17,19 @@ SCHEDULES = (
     )""",
     "CREATE INDEX schedule_running ON schedule_runs(schedule_number) WHERE status='running'",
 )
+
+# One delivery per occurrence. Only references live here. Existing completed
+# occurrences remain in schedule history without flooding the new inbox.
+NOTICES = (
+    """CREATE TABLE schedule_notices (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace TEXT NOT NULL,
+        session_id TEXT NOT NULL UNIQUE REFERENCES schedule_runs(session_id) ON DELETE CASCADE,
+        unread INTEGER NOT NULL DEFAULT 1 CHECK (unread IN (0,1))
+    )""",
+    "CREATE INDEX schedule_inbox ON schedule_notices(workspace, number)",
+    "CREATE INDEX schedule_unread ON schedule_notices(workspace, number) WHERE unread=1",
+    """INSERT INTO schedule_notices(workspace,session_id)
+       SELECT s.workspace,r.session_id FROM schedule_runs r JOIN schedules s
+       ON s.number=r.schedule_number WHERE r.status='running'""",
+)

@@ -5,8 +5,11 @@ from .application.consolidation import consolidate_memory
 from .application.migrations import open_state
 from .application.runtime import open_local_memory, open_registry, open_session
 from .application.schedule_history import (
+    ScheduleNotice,
     ScheduleRun,
+    list_schedule_notices,
     list_schedule_runs,
+    read_schedule_notice,
     schedule_result,
 )
 from .application.scheduling import run_due_schedules
@@ -165,6 +168,7 @@ __all__ = [
     "SandboxStatus",
     "SandboxUnavailable",
     "Schedule",
+    "ScheduleNotice",
     "ScheduleRun",
     "SessionGraph",
     "SessionMemory",
@@ -216,6 +220,7 @@ __all__ = [
     "judge_skill_release",
     "list_plugins",
     "list_runs",
+    "list_schedule_notices",
     "list_schedule_runs",
     "list_schedules",
     "list_tasks",
@@ -236,6 +241,7 @@ __all__ = [
     "publish_workflow",
     "read_execution",
     "read_run",
+    "read_schedule_notice",
     "read_task",
     "recall",
     "remove_plugin",

@@ -123,6 +123,10 @@ def claim(
                       VALUES (?,?,?,'running')""",
             (number, due, session),
         )
+        db.execute(
+            "INSERT INTO schedule_notices(workspace,session_id) VALUES(?,?)",
+            (project, session),
+        )
         return prompt, session
 
 

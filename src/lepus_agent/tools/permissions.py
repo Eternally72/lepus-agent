@@ -78,6 +78,11 @@ class ToolPolicy:
 
     def optional_permission(self, name: str) -> Permission | None:
         """Distinguish a disabled optional tool from an unknown tool."""
+        if (
+            name in {"memory", "memory_write"}
+            and self.overrides.get(name) == Permission.DENY
+        ):
+            return Permission.DENY
         if name not in _OPTIONAL:
             return None
         if name == "web_search" and not (self.search_url or "").strip():
@@ -142,8 +147,11 @@ class ToolPolicy:
             else:
                 overrides.pop("memory", None)
         elif policy.write != "explicit":
-            overrides.pop("memory", None)
-            overrides.pop("memory_write", None)
+            # Unavailable tools remain unknown, unless the host explicitly
+            # refused the operation and needs a denial receipt.
+            for name in ("memory", "memory_write"):
+                if overrides.get(name) != Permission.DENY:
+                    overrides.pop(name, None)
         elif overrides.get("memory") == Permission.DENY:
             overrides.setdefault("memory_write", Permission.DENY)
         if policy.read == "off":

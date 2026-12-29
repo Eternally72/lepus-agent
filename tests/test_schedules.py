@@ -12,6 +12,40 @@ START = datetime(2030, 3, 1, 8, 30, tzinfo=timezone(timedelta(hours=8)))
 
 
 class ScheduleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ticks_use_existing_memory_but_cannot_reteach_the_same_request(self):
+        policy = api.MemoryPolicy(write="auto")
+        skills = api.SkillPolicy(learning="auto", activation="auto")
+        notes = self.home / "memories"
+        notes.mkdir(parents=True)
+        (notes / "USER.md").write_text("偏好使用中文标题。")
+        prompt = "我喜欢用表格展示数据，整理蓝湖项目进度。"
+        api.create_schedule(prompt, at=START, interval_seconds=60, **self.scope)
+        for i in range(3):
+            (run,) = await api.run_due_schedules(
+                self.provider,
+                **self.scope,
+                memory_policy=policy,
+                skill_policy=skills,
+                now=Mock(return_value=START.timestamp() + 60 * i),
+            )
+            self.assertEqual(run.status, "completed")
+            call = self.provider.complete.await_args
+            self.assertIn("偏好使用中文标题", call.args[0][0].content)
+            names = {tool.name for tool in call.kwargs["tools"]}
+            self.assertIn("memory_search", names)
+            self.assertFalse(names & {"memory", "memory_write", "learn_procedure"})
+        self.assertEqual(len(api.list_tasks(**self.scope)), 3)
+        self.assertEqual(self.provider.complete.await_count, 3)
+        self.assertEqual((await api.session_memory(**self.scope)).unprocessed, 0)
+        await api.run_agent(
+            prompt,
+            self.provider,
+            memory_policy=policy,
+            skill_policy=skills,
+            **self.scope,
+        )
+        self.assertEqual((await api.session_memory(**self.scope)).unprocessed, 1)
+
     async def test_slow_predecessor_does_not_make_later_job_replay_backlog(self):
         api.create_schedule("slow", at=START, **self.scope)
         api.create_schedule("periodic", at=START, interval_seconds=60, **self.scope)
@@ -116,6 +150,14 @@ asyncio.run(api.run_due_schedules(Model(),home=Path(sys.argv[1]),workspace=Path(
             self.assertEqual(killed.returncode, 47, killed.stderr)
             (run,) = api.list_schedule_runs(number, **self.scope)
             self.assertEqual(run.status, expected)
+            (notice,) = api.list_schedule_notices(**self.scope)
+            self.assertEqual(notice.run, run)
+            self.assertEqual(
+                api.read_schedule_notice(
+                    notice.number, **self.scope, mark_read=True
+                ).answer,
+                "committed" if expected == "completed" else None,
+            )
             self.assertEqual(
                 asyncio.run(
                     api.run_due_schedules(
@@ -125,6 +167,10 @@ asyncio.run(api.run_due_schedules(Model(),home=Path(sys.argv[1]),workspace=Path(
                 [],
             )
             self.assertEqual(api.list_schedule_runs(number, **self.scope), [run])
+            self.assertEqual(api.list_schedule_notices(**self.scope), [])
+            self.assertEqual(
+                len(api.list_schedule_notices(**self.scope, unread_only=False)), number
+            )
             self.assertEqual(
                 api.list_schedules(**self.scope)[0].status,
                 "paused" if number == 1 else "active",

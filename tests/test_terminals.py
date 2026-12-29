@@ -1128,6 +1128,16 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("拒绝", cli("/tasks 1"))
         self.assertIn("已保存", cli("/runs 1"))
         self.assertEqual(cli("/schedule result 1 1").strip(), "没有权限。")
+        with patch.dict(os.environ, {"LEPUS_API_KEY": ""}):
+            alerts = cli("/inbox")
+            self.assertIn("/inbox 1", alerts)
+            self.assertIn("/tasks 1", alerts)
+            self.assertNotIn("私密问题", alerts)
+            self.assertNotIn("没有权限。", alerts)
+            self.assertIn("没有权限。", cli("/inbox #1"))
+            self.assertIn("暂无未读", cli("/inbox"))
+            self.assertIn("已读", cli("/inbox all"))
+            self.assertEqual(self.complete.await_count, 2)
         os.environ["LEPUS_PROJECT_TOKEN_LIMIT"] = "0"
         cli("/schedule every 1d --at 2000-01-01T00:00Z 节省额度")
         self.assertIn("额度不足", cli("/schedule run"))
@@ -1146,6 +1156,10 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                 ("/schedule run", "/tasks 1"),
                 ("/schedule show 1", "回答已保存"),
                 ("/schedule result 1", "巡检完成"),
+                ("/inbox", "/inbox 1"),
+                ("/inbox 1", "巡检完成"),
+                ("/inbox", "暂无未读"),
+                ("/inbox all", "已读"),
             ]:
                 app.editor.load_text(line)
                 await pilot.press("enter")
@@ -1160,6 +1174,33 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.chat.session_id, "private-session")
             self.complete.assert_awaited_once()
             self.assertEqual(self.complete.await_args.args[0][-1].content, "私密任务")
+
+    async def test_tui_unread_schedule_result_opens_without_losing_the_draft(self):
+        from datetime import UTC, datetime
+
+        from lepus_agent import api
+
+        scope = {"home": self.home, "workspace": Path.cwd()}
+        api.create_schedule("限本项目", at=datetime(2000, 1, 1, tzinfo=UTC), **scope)
+        self.complete.return_value = AssistantMessage("青石仓库核对完毕")
+        await api.run_due_schedules(self.provider, **scope)
+        app = LepusApp(Conversation("conversation", {}))
+        async with app.run_test(size=(58, 18)) as pilot:
+            await pilot.pause()
+            app.editor.load_text("尚未发送的问题")
+            self.assertTrue(app.query_one("#inbox").display)
+            await pilot.click("#inbox")
+            await pilot.pause()
+            self.assertNotIn("青石仓库", str(app.screen))
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("青石仓库核对完毕", app.screen.text)
+            await pilot.press("escape")
+            await app.workers.wait_for_complete()
+            self.assertEqual(app.editor.text, "尚未发送的问题")
+            self.assertFalse(app.query_one("#inbox").display)
+            self.assertEqual(app.chat.history, [])
+        self.complete.assert_awaited_once()
 
     async def test_tui_watch_runs_only_explicitly_and_escape_stops_dispatch(self):
         from datetime import UTC, datetime

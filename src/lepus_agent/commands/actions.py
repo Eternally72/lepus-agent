@@ -47,6 +47,7 @@ _GROUPS = {
         "resolve": "核对操作 编号 done|skip",
         "discard": "放弃暂存 编号",
     },
+    "/inbox": {"all": "包括已读的通知"},
     "/schedule": {
         "list": "查看项目计划",
         "at": "定时执行 带时区的时间 问题",

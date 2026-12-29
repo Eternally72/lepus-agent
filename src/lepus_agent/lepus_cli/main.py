@@ -165,7 +165,7 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
         print(asyncio.run(chat.workflow_command(line)))
     elif command == "/plugin":
         print(asyncio.run(chat.plugin_command(line)))
-    elif command == "/schedule":
+    elif request.route == "schedule":
 
         def progress(message: str) -> None:
             print(message + " · Ctrl+C 停止", flush=True)
@@ -271,9 +271,14 @@ def _interactive(chat: Conversation, trace: bool) -> int:
         print(chat.configuration_error, file=sys.stderr)
     else:
         print(chat.memory_status, file=sys.stderr)
+    last_notice = 0
     while True:
         if tty:
             chat.maintenance.schedule()
+            notices = chat.unread_notices()
+            if notices and notices[0].number > last_notice:
+                last_notice = notices[0].number
+                print("有新的定时任务结果 · /inbox 查看", file=sys.stderr)
         try:
             line = (prompt() if prompt else input("你 › " if tty else "")).strip()
         except EOFError, KeyboardInterrupt:
