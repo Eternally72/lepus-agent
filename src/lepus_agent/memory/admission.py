@@ -181,6 +181,7 @@ class Admission:
             m,
             linked=adjacent
             or m.id in self.mentions.joint
+            or m.id in self.mentions.activity_match
             or (
                 m.id in self.mentions.specific
                 and detail is not None

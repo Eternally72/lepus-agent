@@ -42,6 +42,73 @@ class SubjectScopeTests(SessionCase):
         self.assertIn("蓝桥剧场", comparison)
         self.assertIn("闻涛剧场", comparison)
 
+    async def test_action_inside_a_question_does_not_become_a_person_name(self):
+        await self.record(
+            "places",
+            ["罗宁的培训地点在柳絮堂。", "贺林的培训地点在月桂堂。"],
+            ("person", "罗宁"),
+            ("person", "贺林"),
+            ("place", "柳絮堂"),
+            ("place", "月桂堂"),
+        )
+        question = "贺林去培训的地点是哪里？"
+        for answer in (await self.ask(question), await self.search(question)):
+            self.assertIn("贺林的培训地点在月桂堂", answer)
+            self.assertNotIn("柳絮堂", answer)
+        self.assertNotIn("月桂堂", await self.ask("贺林去演出的地点是哪里？"))
+
+    async def test_named_activity_can_match_without_a_where_keyword(self):
+        for person, place in [("Eva", "Harbor Studio"), ("Luke", "Juniper Studio")]:
+            await self.record(
+                person,
+                f"{person} practices piano at {place}.",
+                ("person", person),
+                ("place", place),
+            )
+        answer = await self.ask("Which studio does Luke use for piano practice?")
+        self.assertIn("Juniper Studio", answer)
+        self.assertNotIn("Harbor Studio", answer)
+
+    async def test_a_generic_address_cannot_justify_an_unrelated_activity(self):
+        await self.record(
+            "address", "季林的地址在桂海楼。", ("person", "季林"), ("place", "桂海楼")
+        )
+        answer = await self.ask("季林去办理签证的地址在哪里？")
+        self.assertNotIn("桂海楼", answer)
+
+    async def test_schedules_without_entity_labels_keep_their_own_day(self):
+        await self.record("east", "东塘市集定在2027年6月13日。")
+        await self.record("west", "西湾市集定在2027年6月20日。")
+        for text in (
+            await self.ask("东塘市集是哪天？"),
+            await self.search("东塘市集什么时候举办？"),
+        ):
+            self.assertIn("东塘市集定在2027年6月13日", text)
+            self.assertNotIn("西湾市集", text)
+        for query in ("东塘市集和西湾市集分别是哪天？", "市集是哪天？"):
+            both = await self.ask(query)
+            self.assertIn("东塘市集", both)
+            self.assertIn("西湾市集", both)
+
+    async def test_untyped_dates_keep_both_titles_in_an_english_comparison(self):
+        await self.record("red", "Red Workshop is on 2027-08-15.")
+        await self.record("blue", "Blue Workshop is on 2027-08-23.")
+        result = await self.ask("When is Blue Workshop?")
+        self.assertIn("2027-08-23", result)
+        self.assertNotIn("2027-08-15", result)
+        combined = await self.search("When are Blue Workshop and Red Workshop?")
+        self.assertIn("2027-08-23", combined)
+        self.assertIn("2027-08-15", combined)
+
+    async def test_named_date_keeps_joint_ranges_and_repeated_sessions(self):
+        await self.record("one", "湖畔展会定于2027年7月5日。")
+        await self.record("two", "湖畔展会定于2028年7月7日。")
+        await self.record("mixed", "湖畔展会和东区展会定于2029年7月8日。")
+        await self.record("period", "湖畔展会定于2030年7月5日至2030年7月8日。")
+        result = await self.ask("湖畔展会什么时候举办？")
+        for year in range(2027, 2031):
+            self.assertIn(f"{year}年", result)
+
     async def test_parallel_activity_remains_available_to_a_different_question(self):
         await self.record(
             "a",

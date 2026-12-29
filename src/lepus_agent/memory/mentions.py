@@ -13,6 +13,7 @@ from .provenance import Evidence, approved_spans
 from .selection import asks_predecessor
 from .store import AtomicStore, Memory
 from .taxonomy import matches_type, mentions
+from .temporal import mentions_day, scheduled_subject
 
 _QUESTIONS = {
     "place": r"在哪|哪里|哪儿|哪座城市|什么地方|\bwhere\b",
@@ -82,6 +83,7 @@ class MentionScope:
     mismatched: set[int] = field(default_factory=set)
     joint: set[str] = field(default_factory=set)
     specific: set[str] = field(default_factory=set)
+    activity_match: set[str] = field(default_factory=set)
     excluded: set[str] = field(default_factory=set)
     qualified: dict[str, tuple[Evidence, ...]] = field(default_factory=dict)
 
@@ -117,8 +119,8 @@ def _joint(scope, query, named, cards):
 
 
 def _activity(
-    card: list[Evidence], actor: str, target: str, words: set[str]
-) -> tuple[str, str, str] | None:
+    card: list[Evidence], actor: str, target: str | None, words: set[str]
+) -> tuple[str, str, str, str] | None:
     """Compare only complete single statements with two distinct typed endpoints."""
     if len(card) != 1:
         return None
@@ -132,15 +134,20 @@ def _activity(
     ):
         return None
     tags = dict(span.entities)
-    who, where = tags.get(actor), tags.get(target)
+    if len(tags) != 2 or actor not in tags:
+        return None
+    who = tags.pop(actor)
+    kind, value = tags.popitem()
+    if target and kind != target:
+        return None
     text = normalize(span.quote)
-    if not who or not where or not text.startswith(who) or text.count(who) != 1:
+    if not text.startswith(who) or text.count(who) != 1:
         return None
     rest = text[len(who) :]
-    if rest.count(where) != 1 or words.isdisjoint(topic_terms(rest, where)):
+    if rest.count(value) != 1 or words.isdisjoint(topic_terms(rest, value)):
         return None
-    before, _, after = rest.partition(where)
-    return span.role, before, after
+    before, _, after = rest.partition(value)
+    return span.role, kind, before, after
 
 
 def _single(scope, query, anchor, cards, items):
@@ -211,13 +218,16 @@ def _single(scope, query, anchor, cards, items):
 
 def _exclude_parallel(store, scope, query, anchor, cards, items):
     """Compare other owners only after finding evidence for the requested one."""
-    fields = {
-        name
-        for key in scope.specific
-        for span in cards[key]
-        for s in span.statements()
-        if (name := requested_field(query, anchor, s))
-    }
+    fields = set()
+    for key in scope.specific:
+        for span in cards[key]:
+            for statement in span.statements():
+                if name := requested_field(query, anchor, statement):
+                    fields.add(name)
+                    # A split activity (“去培训的地点” for “培训地点”)
+                    # explains the subject gap. A generic “地址” alone cannot.
+                    if name not in query:
+                        scope.activity_match.add(key)
     others = [
         m
         for m in items
@@ -239,7 +249,7 @@ def _exclude_parallel(store, scope, query, anchor, cards, items):
     # “A works at B” has no property key. Require the same verbatim activity
     # around both typed endpoints. This does not create any persistent links.
     target = question_type(query)
-    if not target or target == anchor[0]:
+    if target == anchor[0]:
         return
     words = topic_terms(query, anchor[1])
     activities = {
@@ -252,6 +262,32 @@ def _exclude_parallel(store, scope, query, anchor, cards, items):
         for key, card in peers.items():
             if _activity(card, anchor[0], target, words) in activities:
                 scope.excluded.add(key)
+
+
+def _parallel_dates(store: AtomicStore, query: str, items: list[Memory]) -> set[str]:
+    """Resolve an untagged schedule only against other complete, cited schedules."""
+    if re.search(r"和|与|或|分别|、|\b(?:and|or|both)\b", query):
+        return set()
+    dated = {m.id: m for m in items if mentions_day(m.content)}
+    if len(dated) < 2:
+        return set()
+    titles = {
+        s.memory_id: title
+        for s in approved_spans(store, dated.values())
+        if s.role in {"context", "fact"}
+        and s.quote == dated[s.memory_id].content
+        and (title := scheduled_subject(normalize(s.quote), s.stated_at))
+        and not tentative_quote(s.quote, s.quote)
+    }
+    named = {name for name in titles.values() if mentions(query, name)}
+    if len(named) != 1:
+        return set()
+    subject = named.pop()
+    return {
+        key
+        for key, name in titles.items()
+        if subject not in name and name not in subject
+    }
 
 
 def scope_mentions(
@@ -268,6 +304,8 @@ def scope_mentions(
     )
     candidates = {row[0] for row in rows}
     if not candidates:
+        if include_peers and question_type(query) == "time":
+            scope.excluded.update(_parallel_dates(store, query, items))
         return scope
     ids = {m.id: m.rowid for m in items if m.rowid in candidates}
     spans = approved_spans(store, (m for m in items if m.id in ids))
