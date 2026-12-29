@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 
 from lepus_agent.shared.lexical import normalize, query_terms
 
-from .claims import assignment, replacement
+from .claims import assignment, replacement, sentences, tentative_quote
 from .lexical import stem, topic_words
 from .provenance import Evidence, approved_spans
+from .selection import asks_predecessor
 from .store import AtomicStore, Memory
 from .taxonomy import matches_type, mentions
 
@@ -38,6 +39,29 @@ def _named(query: str, tags) -> set[tuple[str, str]]:
 def query_anchor(query: str, tags) -> tuple[str, str] | None:
     named = _named(query, tags)
     return named.pop() if len(named) == 1 else None
+
+
+def requested_field(query: str, anchor: tuple[str, str], span: Evidence) -> str | None:
+    """Use the same grounded subject and property for current and past lookups."""
+    if not span.relation or anchor not in span.entities:
+        return None
+    owner, field, value = map(normalize, span.relation)
+    name = anchor[1]
+    if owner != name and not (
+        anchor[0] == "project" and owner in (f"{name}项目", f"project {name}")
+    ):
+        return None
+    # A named role may be the first hop, not the requested answer.
+    target = "person" if asks_predecessor(query) else question_type(query)
+    if target and any(k != target and v == value for k, v in span.entities):
+        return None
+    if field in query:
+        return field
+    if target == "place":
+        activity = re.sub(r"(?:地点|地址|场所|室)$", "", field)
+        if len(activity) >= 2 and activity in query:
+            return field
+    return None
 
 
 def topic_terms(query: str, name: str) -> set[str]:
@@ -90,6 +114,33 @@ def _joint(scope, query, named, cards):
         )
         if len(keep) < len(statements):
             scope.qualified[key] = keep
+
+
+def _activity(
+    card: list[Evidence], actor: str, target: str, words: set[str]
+) -> tuple[str, str, str] | None:
+    """Compare only complete single statements with two distinct typed endpoints."""
+    if len(card) != 1:
+        return None
+    (span,) = card
+    if (
+        len(span.entities) != 2
+        or span.relation
+        or span.role in {"hypothesis", "plan"}
+        or len(sentences(span.quote)) != 1
+        or tentative_quote(span.quote, span.quote)
+    ):
+        return None
+    tags = dict(span.entities)
+    who, where = tags.get(actor), tags.get(target)
+    text = normalize(span.quote)
+    if not who or not where or not text.startswith(who) or text.count(who) != 1:
+        return None
+    rest = text[len(who) :]
+    if rest.count(where) != 1 or words.isdisjoint(topic_terms(rest, where)):
+        return None
+    before, _, after = rest.partition(where)
+    return span.role, before, after
 
 
 def _single(scope, query, anchor, cards, items):
@@ -156,33 +207,56 @@ def _single(scope, query, anchor, cards, items):
         )
     if scope.specific:
         scope.excluded.update(named - scope.specific)
-        # Once the queried subject supplies a field, a parallel statement
-        # about a different owner cannot supply that same field. Keep mixed
-        # utterances and multi-person questions available for comparison.
-        fields = {
-            normalize(s.relation[1])
-            for key in scope.specific
-            for span in cards[key]
-            for s in span.statements()
-            if s.relation
-            and normalize(s.relation[0]) == anchor[1]
-            and normalize(s.relation[1]) in query
-        }
-        if fields:
-            for item in items:
-                if item.id in named or anchor[1] in item.aliases:
-                    continue
-                claim = replacement(item.content) or assignment(item.content)
-                if (
-                    claim
-                    and normalize(claim.attribute) in fields
-                    and not mentions(query, normalize(claim.entity))
-                    and not mentions(normalize(item.content), anchor[1])
-                ):
-                    scope.excluded.add(item.id)
 
 
-def scope_mentions(store: AtomicStore, query: str, items: list[Memory]) -> MentionScope:
+def _exclude_parallel(store, scope, query, anchor, cards, items):
+    """Compare other owners only after finding evidence for the requested one."""
+    fields = {
+        name
+        for key in scope.specific
+        for span in cards[key]
+        for s in span.statements()
+        if (name := requested_field(query, anchor, s))
+    }
+    others = [
+        m
+        for m in items
+        if m.id not in cards
+        and anchor[1] not in m.aliases
+        and not mentions(normalize(m.content), anchor[1])
+    ]
+    if fields:
+        for item in others:
+            claim = replacement(item.content) or assignment(item.content)
+            if (
+                claim
+                and normalize(claim.attribute) in fields
+                and not mentions(query, normalize(claim.entity))
+            ):
+                scope.excluded.add(item.id)
+        return
+
+    # “A works at B” has no property key. Require the same verbatim activity
+    # around both typed endpoints. This does not create any persistent links.
+    target = question_type(query)
+    if not target or target == anchor[0]:
+        return
+    words = topic_terms(query, anchor[1])
+    activities = {
+        _activity(cards[key], anchor[0], target, words) for key in scope.specific
+    } - {None}
+    if activities:
+        peers = defaultdict(list)
+        for span in approved_spans(store, others):
+            peers[span.memory_id].append(span)
+        for key, card in peers.items():
+            if _activity(card, anchor[0], target, words) in activities:
+                scope.excluded.add(key)
+
+
+def scope_mentions(
+    store: AtomicStore, query: str, items: list[Memory], *, include_peers: bool = False
+) -> MentionScope:
     """Use the name index to shortlist cards, then check their active evidence."""
     scope = MentionScope()
     if not items or not store.supports_cards:
@@ -220,5 +294,8 @@ def scope_mentions(store: AtomicStore, query: str, items: list[Memory]) -> Menti
                 and not all(mentions(normalize(m.content), name) for _, name in tags)
             }
     elif len(tags) == 1:
-        _single(scope, query, tags.pop(), cards, items)
+        anchor = tags.pop()
+        _single(scope, query, anchor, cards, items)
+        if include_peers and scope.specific:
+            _exclude_parallel(store, scope, query, anchor, cards, items)
     return scope

@@ -216,7 +216,9 @@ class Admission:
             or self.plan.recommend
             or self.disputed
         ):
-            self.mentions = scope_mentions(self.store, self.plan.query, self.candidates)
+            self.mentions = scope_mentions(
+                self.store, self.plan.query, self.candidates, include_peers=True
+            )
             for key in self.mentions.excluded:
                 self.excluded[key] = "name_only"
         hits = []

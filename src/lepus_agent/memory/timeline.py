@@ -11,7 +11,7 @@ from lepus_agent.shared.lexical import normalize
 
 from .choices import attribution
 from .claims import sentences, tentative_quote
-from .mentions import query_anchor, question_type
+from .mentions import query_anchor, requested_field
 from .provenance import (
     Evidence,
     approved_spans,
@@ -19,7 +19,7 @@ from .provenance import (
     may_change_property,
     unverified_automatic,
 )
-from .selection import Period, asks_predecessor, previous_states
+from .selection import Period, previous_states
 from .store import AtomicStore, Memory
 
 _TOTAL = re.compile(
@@ -138,27 +138,6 @@ def transitions(observations: Iterable[Observation]) -> Iterator[Transition]:
             yield Transition(tuple(prior), outdated)
 
 
-def _asked_field(query, anchor, span):
-    if not span.relation or anchor not in span.entities:
-        return False
-    owner, field, value = map(normalize, span.relation)
-    # A named role may be the first hop, not the requested answer.
-    target = "person" if asks_predecessor(query) else question_type(query)
-    if target and any(k != target and v == value for k, v in span.entities):
-        return False
-    name = anchor[1]
-    if owner != name and not (
-        anchor[0] == "project" and owner in (f"{name}项目", f"project {name}")
-    ):
-        return False
-    if field in query:
-        return True
-    if target == "place":
-        activity = re.sub(r"(?:地点|地址|场所|室)$", "", field)
-        return len(activity) >= 2 and activity in query
-    return False
-
-
 def history_scope(store, query, candidates):
     """Resolve the requested property before looking up earlier versions."""
     spans = approved_spans(store, candidates)
@@ -169,7 +148,7 @@ def history_scope(store, query, candidates):
         s.memory_id
         for span in spans
         for s in span.statements()
-        if _asked_field(query, anchor, s)
+        if requested_field(query, anchor, s)
     }
 
 
@@ -228,13 +207,13 @@ def _property(
     if dated:
         # The first version may be one statement in a larger card. Its
         # neighbours should not become answers just because they share a date.
-        exact = [o for o in observations if _asked_field(query, anchor, o.evidence)]
+        exact = [o for o in observations if requested_field(query, anchor, o.evidence)]
         if len(exact) == 1:
             return (exact[0],)
     matches = []
     for chain in transitions(observations):
         span = chain.states[-1].evidence
-        if _asked_field(query, anchor, span):
+        if requested_field(query, anchor, span):
             matches.append(chain.states)
     return matches[0] if len(matches) == 1 else ()
 
