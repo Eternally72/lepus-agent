@@ -76,6 +76,15 @@ class Memory:
     def aliases(self) -> list[str]:
         return json.loads(self.aliases_json)
 
+    @property
+    def rated(self) -> bool:
+        """This version was explicitly scored or confirmed by its owner."""
+        return (
+            self.confirmed_at is not None
+            or self.confidence is not None
+            or self.importance is not None
+        )
+
     def status(self, at: float | None = None) -> str:
         at = self.now() if at is None else at
         if self.archived:

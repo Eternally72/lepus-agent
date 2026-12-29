@@ -10,7 +10,7 @@ from .cards import Draft, Turn, alignment
 from .choices import retraction, stated_choice
 from .conflict import Decision
 from .events import completed_step, continuation, independent_event, suggested_prior
-from .provenance import approved_spans
+from .provenance import approved_spans, bound_relation, unverified_automatic
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 
 
@@ -81,6 +81,48 @@ def _correction(store: AtomicStore, t: Turn) -> Draft | None:
         None,
         decision=Decision("correct"),
         seek=project,
+    )
+
+
+def _property_change(store: AtomicStore, draft: Draft) -> Draft:
+    """Only a complete, typed assignment may retire an entire automatic card."""
+    if draft.kind != "fact" or len(draft.turns) != 1 or draft.restored:
+        return draft
+    turn = draft.turns[0]
+    if turn.prior or turn.quote != turn.source.text or turn.segment:
+        return draft
+    change = bound_relation(turn.quote, turn.role, draft.entities)
+    if not change or change.action == "add":
+        return draft
+    subject, attribute, value = map(normalize, change.triple)
+    targets = _targets(store, change.subject, attribute, ("fact",))
+    if len(targets) != 1:
+        return draft
+    (old,) = targets
+    spans = approved_spans(store, targets)
+    if (
+        len(spans) != 1
+        or not (prior := spans[0].relation)
+        or spans[0].quote != old.content
+        or spans[0].stated_at >= turn.stated_at
+        or (normalize(prior[0]), normalize(prior[1])) != (subject, attribute)
+        or normalize(prior[2]) == value
+        or (change.value_kind, normalize(prior[2])) not in spans[0].entities
+        or store.db.execute(
+            "SELECT 1 FROM memory_card_inputs WHERE parent=? OR child=?",
+            (old.rowid, old.rowid),
+        ).fetchone()
+        or not store.db.execute(
+            "SELECT 1 FROM memory_auto_saves WHERE version_id=?", (old.rowid,)
+        ).fetchone()
+        or unverified_automatic(store, targets)
+    ):
+        return draft
+    return replace(
+        draft,
+        decision=Decision(change.action, targets),
+        operation="property",
+        effective_at=turn.stated_at if change.action == "update" else None,
     )
 
 
@@ -190,6 +232,8 @@ def changes(store: AtomicStore, turns: list[Turn], drafts: list[Draft]) -> list[
             continue
         draft = suggested_prior(store, turns, draft)
         planned = continuation(store, draft)
+        if not planned.decision.targets and draft.entities:
+            planned = _property_change(store, planned)
         if not planned.decision.targets:
             planned = (
                 independent_event(planned)

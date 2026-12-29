@@ -27,9 +27,7 @@ def _protected(store: AtomicStore, item: Memory) -> bool:
     return (
         item.status() != "active"
         or item.version != item.latest
-        or item.confirmed_at is not None
-        or item.importance is not None
-        or item.confidence is not None
+        or item.rated
         or item.valid_until is not None
         or store.db.execute(
             "SELECT 1 FROM profile_reviews WHERE ? IN (first_version, second_version)",
@@ -50,6 +48,8 @@ def can_publish(store: AtomicStore, draft: Draft, quotes: str) -> bool:
     projects = [name for kind, name in draft.entities if kind == "project"]
     if old.valid_from >= draft.turns[-1].stated_at or _protected(store, old):
         return False
+    if draft.operation == "property":
+        return draft.decision.action in {"update", "correct"}
     if draft.continues == old.rowid and draft.decision.action == "update":
         return len(projects) <= 1
     if len(projects) != 1:

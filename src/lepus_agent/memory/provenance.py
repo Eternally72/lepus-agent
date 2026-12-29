@@ -10,11 +10,12 @@ from dataclasses import dataclass, field, replace
 from lepus_agent.learning.sources import UserSource, locate_quote
 from lepus_agent.shared.lexical import normalize
 
-from .claims import assignment, sentences
+from .claims import assignment, replacement, statements
 from .store import AtomicStore, Memory
 from .taxonomy import supported_entities
 
 ROLES = ("context", "fact", "plan", "hypothesis", "preference", "result", "correction")
+type Relation = tuple[str, str, str]
 _CONDITIONAL = re.compile(
     r"^(?:如果|假如|假设|倘若|if\b)[^。！？!?]*(?:可能|也许|或许|might|maybe)[^。！？!?]*[。.!！?？]?$",
     re.IGNORECASE,
@@ -48,48 +49,149 @@ class Evidence:
     previous_turn: str | None = field(default=None, repr=False, compare=False)
     role: str = "context"
     entities: tuple[tuple[str, str], ...] = field(default=(), repr=False)
-    relation: tuple[str, str, str] | None = field(default=None, repr=False)
+    relation: Relation | None = field(default=None, repr=False)
+    statement_relations: tuple[Relation | None, ...] = field(default=(), repr=False)
+    unindexed: bool = field(default=False, repr=False, compare=False)
 
     def statements(self) -> Iterable[Evidence]:
         """Narrow to complete sentences, retaining the source and its qualification."""
-        for text in sentences(self.quote):
+        for index, text in enumerate(statements(self.quote)):
             tags = supported_entities(text, self.role, self.entities)
-            yield replace(self, quote=text, entities=tags)
+            relation = (
+                self.statement_relations[index]
+                if self.statement_relations
+                else self.relation
+            )
+            yield replace(
+                self,
+                quote=text,
+                entities=tags,
+                relation=relation,
+                statement_relations=(),
+            )
 
 
-def _relation(quote, role, tags):
-    """Index an explicit assignment by offsets. Never invent a type for its value."""
-    if not tags or role not in {"context", "fact"}:
-        return None, None
-    if not (claim := assignment(quote)):
-        return None, None
+@dataclass(frozen=True)
+class BoundRelation:
+    subject: tuple[str, str]
+    value_kind: str | None
+    triple: Relation
+    parts: dict
+    action: str
+
+
+_CORRECTION = re.compile(
+    r"^(?:更正|纠正|correction)(?:一下)?[，,:：]\s*", re.IGNORECASE
+)
+
+
+def may_change_property(quote: str) -> bool:
+    return bool(_CORRECTION.match(quote) or replacement(quote))
+
+
+def bound_relation(quote, role, tags, *, offset_in_span=0) -> BoundRelation | None:
+    """The same verbatim proof governs indexing, replacement and later reads."""
+    if not tags or role not in {"context", "fact", "correction"}:
+        return None
+    prefix = _CORRECTION.match(quote)
+    if role == "correction" and not prefix:
+        return None
+    offset = prefix.end() if prefix else 0
+    body = quote[offset:]
+    change = replacement(body)
+    claim = change or assignment(body)
+    if not claim or (prefix and change):
+        return None
     subject = normalize(claim.entity)
-    if not any(
-        subject == name
-        or (kind == "project" and subject in (f"{name}项目", f"project {name}"))
+    owners = [
+        (kind, name)
         for kind, name in tags
-    ):
-        return None, None
-    relation = (claim.entity, claim.attribute, claim.value)
+        if subject == name
+        or (kind == "project" and subject in (f"{name}项目", f"project {name}"))
+    ]
+    if len(owners) != 1:
+        return None
+    triple = (claim.entity, claim.attribute, claim.value)
     positions = []
-    cursor = 0
-    for part in relation:
+    cursor = offset
+    for part in triple:
         start = quote.find(part, cursor)
         if start < 0:
-            return None, None
+            return None
         positions.append((start, start + len(part)))
         cursor = start + len(part)
-    # An unresolved qualifier or another statement can change the assignment.
     verb = normalize(quote[positions[1][1] : positions[2][0]])
-    if positions[0][0] or quote[cursor:].strip(" 。.!！"):
-        return None, None
-    types = {k for k, name in tags if name == normalize(claim.value)}
-    if verb in {"在", "is at", "is in"}:
-        if types != {"place"}:
-            return None, None
-    elif verb not in {"是", "为", "叫", "is", ":", "设在", "定在"}:
-        return None, None
-    return relation, json.dumps({"relation": positions, "named": bool(types)})
+    if positions[0][0] != offset or quote[cursor:].strip(" 。.!！"):
+        return None
+    kinds = {k for k, name in tags if name == normalize(claim.value)}
+    if verb in {"在", "is at", "is in"} or (
+        change and re.search(r"搬|迁|移|moved", verb)
+    ):
+        if kinds != {"place"}:
+            return None
+    elif not change and verb not in {"是", "为", "叫", "is", ":", "设在", "定在"}:
+        return None
+    action = "correct" if prefix else "update" if change else "add"
+    if action != "add" and len(kinds) != 1:
+        return None
+    parts = {
+        "relation": [
+            [start + offset_in_span, stop + offset_in_span] for start, stop in positions
+        ],
+        "named": bool(kinds),
+    }
+    return BoundRelation(owners[0], next(iter(kinds), None), triple, parts, action)
+
+
+def _bindings(quote: str, role: str, tags) -> list[BoundRelation | None]:
+    """Each endpoint must occur in its own sentence. Offsets address the full span."""
+    if not tags:
+        return []
+    parts = statements(quote)
+    if len(parts) == 1:
+        return [bound_relation(quote, role, tags)]
+    result = []
+    cursor = 0
+    for text in parts:
+        start = quote.index(text, cursor)
+        local = supported_entities(text, role, tags)
+        result.append(bound_relation(text, role, local, offset_in_span=start))
+        cursor = start + len(text)
+    return result
+
+
+def _index(quote, role, tags):
+    bindings = _bindings(quote, role, tags)
+    if not any(bindings):
+        return None
+    entries = [b.parts if b else None for b in bindings]
+    return json.dumps(entries[0] if len(entries) == 1 else {"statements": entries})
+
+
+def _relations(quote, role, tags, parts, *, indexed):
+    """Validate each stored position independently after an endpoint is detached."""
+    if not tags:
+        return ()
+    if parts is None:
+        # Earlier indices omitted moves and multi-sentence relations. Require
+        # both original mention rows. Never regenerate a missing endpoint.
+        if not indexed or len(tags) < 2:
+            return ()
+        return tuple(
+            b.triple if b and b.value_kind else None
+            for b in _bindings(quote, role, tags)
+        )
+    stored = json.loads(parts)
+    if not isinstance(stored, dict):
+        return ()
+    entries = stored.get("statements", [stored])
+    bindings = _bindings(quote, role, tags)
+    if not isinstance(entries, list) or len(entries) != len(bindings):
+        return ()
+    return tuple(
+        b.triple if b and b.parts == entry else None
+        for b, entry in zip(bindings, entries, strict=True)
+    )
 
 
 def bind_span(
@@ -108,7 +210,7 @@ def bind_span(
     start += offset
     stop += offset
     tags = supported_entities(quote, role, entities)
-    _, parts = _relation(quote, role, tags)
+    parts = _index(quote, role, tags)
     if prior is not None and tags:
         # Recheck at publication: the user can detach a name during review.
         retained = set(
@@ -226,9 +328,16 @@ def statement_times(
     return {(key, version): when for key, version, when in rows}
 
 
-def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidence, ...]:
-    """Only active versions from this workspace can supply their cited span."""
-    ids = [m.rowid for m in items if m.workspace == store.workspace]
+def approved_spans(
+    store: AtomicStore,
+    items: Iterable[Memory],
+    *,
+    include_shelved: bool = False,
+    at: float | None = None,
+) -> tuple[Evidence, ...]:
+    """Check the same visible versions as retrieval, even in a dated snapshot."""
+    local = {m.rowid: m for m in items if m.workspace == store.workspace}
+    ids = list(local)
     if (
         not ids
         or not store.db.execute(
@@ -236,7 +345,14 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
         ).fetchone()
     ):
         return ()
-    where, params = store.view().predicate()
+    where, params = store.view(at=at).predicate()
+    if at is None and include_shelved and any(m.archived for m in local.values()):
+        where = f"""({where} OR (m.workspace=? AND m.archived=1
+            AND v.version=m.version AND v.closed_by IS NULL
+            AND v.valid_from<=? AND v.valid_until IS NULL
+            AND EXISTS (SELECT 1 FROM memory_cards c JOIN memory_auto_saves a USING(version_id)
+                        WHERE c.version_id=v.id AND c.shelved_at IS NOT NULL)))"""
+        params = (*params, store.workspace, store.now())
     # A read-only viewer may open a profile before its first migration.
     role = (
         "s.role"
@@ -280,11 +396,17 @@ def approved_spans(store: AtomicStore, items: Iterable[Memory]) -> tuple[Evidenc
         if not matches_digest(quote, digest):
             continue
         tags = supported_entities(quote, purpose, json.loads(raw_names))
-        relation = None
-        if parts:
-            claim, checked = _relation(quote, purpose, tags)
-            # Losing an endpoint must not create an apparently unlabelled value.
-            if parts == checked:
-                relation = claim
-        result.append(Evidence(*row[:6], previous, purpose, tags, relation))
+        relations = _relations(quote, purpose, tags, parts, indexed=bool(indexed))
+        single = relations[0] if len(relations) == 1 else None
+        result.append(
+            Evidence(
+                *row[:6],
+                previous,
+                purpose,
+                tags,
+                single,
+                relations if len(relations) > 1 else (),
+                unindexed=bool(indexed) and parts is None,
+            )
+        )
     return tuple(result)

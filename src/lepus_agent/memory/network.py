@@ -106,8 +106,11 @@ class SessionMemory:
                                     for kind, name in span.entities
                                 )
                             )
-                        if span.relation:
-                            lines.append("    关系 · " + " → ".join(span.relation))
+                        for statement in span.statements():
+                            if statement.relation:
+                                lines.append(
+                                    "    关系 · " + " → ".join(statement.relation)
+                                )
             if self.notes:
                 lines.append(f"\n独立记录 · {len(self.notes)} 条")
                 for m in self.notes:

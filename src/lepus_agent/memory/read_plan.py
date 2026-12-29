@@ -17,8 +17,9 @@ from .retention import historical
 from .retrieval import Recall, recall
 from .routes import Connection, routes
 from .routing import ReadFocus
-from .selection import previous_states
+from .selection import Period, asks_predecessor, period, previous_states
 from .store import AtomicStore, Memory
+from .timeline import Timeline, history_scope, previous_origin, resolve
 
 
 def versions(items: Iterable[Memory]) -> tuple[tuple[str, int], ...]:
@@ -37,6 +38,8 @@ class ReadPlan:
     dialogue: bool = False
     recommend: bool = False
     lookup: PropertyLookup | NamedLookup | None = None
+    period: Period = "current"
+    timeline: Timeline | None = None
     previous: dict[str, Memory] = field(default_factory=dict)
     cold: tuple[Memory, ...] = ()
     route: Connection | None = None
@@ -56,6 +59,7 @@ class ReadPlan:
     def needs_review(self) -> bool:
         return bool(
             self.profile_ids
+            or self.timeline
             or self.snapshot.hits
             or self.route
             or self.cold
@@ -64,7 +68,32 @@ class ReadPlan:
         )
 
     def current_paths(self, store: AtomicStore) -> tuple[Connection, ...]:
-        return probe(store, self.query, self.snapshot.hits, self.policy.retrieval)
+        origin = None
+        if self.period == "previous" and asks_predecessor(self.query):
+            if self.timeline:
+                old = self.current_timeline(store)
+                if old != self.timeline or len(old.observations) != 1:
+                    return ()
+                origin = old.observations[0]
+            else:
+                origin = previous_origin(
+                    store, (h.memory for h in self.snapshot.hits), self.previous
+                )
+            if origin is None:
+                return ()
+        return probe(
+            store, self.query, self.snapshot, self.policy.retrieval, origin=origin
+        )
+
+    def current_timeline(self, store: AtomicStore) -> Timeline | None:
+        state = self.focus.state
+        return resolve(
+            store,
+            state.question if state else self.query,
+            self.period,
+            self.snapshot.pool + self.cold,
+            at=self.snapshot.at,
+        )
 
     def select_path(self, path: Connection, *, trace: bool) -> None:
         if path not in self.paths:
@@ -89,6 +118,8 @@ class ReadPlan:
         return next(iter(routes(store, self.query, limit=limit)), None)
 
     def candidates(self) -> list[Memory]:
+        if self.timeline and not self.paths:
+            return list(self.timeline.sources)
         items = [hit.memory for hit in self.snapshot.hits]
         items.extend(self.snapshot.bridges)
         items.extend(self.cold)
@@ -101,9 +132,17 @@ class ReadPlan:
         planned = [
             MemoryReference("", "L2", versions(p.sources), p.id) for p in selected[:4]
         ]
+        if self.timeline and not self.paths:
+            planned.append(
+                MemoryReference("", "L0", versions(self.timeline.sources), "timeline")
+            )
+            return [r.metadata() for r in planned]
         for hit in self.snapshot.hits:
-            source = self.previous.get(hit.memory.id, hit.memory)
-            planned.append(MemoryReference("", "L0", versions((source,))))
+            prior = self.previous.get(hit.memory.id)
+            items = (prior or hit.memory,)
+            if prior and self.period == "change":
+                items = (prior, hit.memory)
+            planned.append(MemoryReference("", "L0", versions(items)))
         for link in (self.path, self.route):
             if link:
                 planned.append(
@@ -193,20 +232,37 @@ def _retrieve(
         source_sessions=source_sessions,
     )
     direct = [h.memory for h in plan.snapshot.hits if h.direct]
-    plan.previous = previous_states(store, query, direct)
+    if not (state or plan.focus.events or plan.dialogue):
+        plan.period = period(query)
+        if plan.period != "current":
+            if scope := history_scope(store, query, direct):
+                direct = [m for m in direct if m.id in scope]
+                plan.snapshot = replace(
+                    plan.snapshot,
+                    hits=tuple(h for h in plan.snapshot.hits if h.memory.id in scope),
+                )
+            if scope or not asks_predecessor(query) or plan.snapshot.standalone:
+                plan.previous = previous_states(store, direct)
     if not plan.previous and len(direct) == len(plan.snapshot.hits):
         plan.lookup = PropertyLookup.from_query(query) or plan.snapshot.lookup
     if plan.focus.detail and (plan.previous or plan.named_chain):
         plan.focus = ReadFocus()
     if policy.lifecycle and not plan.dialogue and not state:
         plan.cold = historical(store, query, plan.focus.events, direct)
+    if not (plan.focus.events or plan.dialogue or plan.previous or plan.named_chain):
+        plan.timeline = plan.current_timeline(store)
+        if plan.timeline:
+            # A complete state question takes priority over a partial match
+            # like "X 的 Y 改到哪里了" being interpreted as one field name.
+            plan.focus = ReadFocus(state=state)
+            plan.lookup = None
 
 
 def _profiles(
     store: AtomicStore, plan: ReadPlan, query: str, user: str, info: dict
 ) -> list[Profile]:
     claims = profiles(store, user, discover=False)
-    narrow = plan.focus.focused or (plan.lookup and not plan.dialogue)
+    narrow = plan.timeline or plan.focus.focused or (plan.lookup and not plan.dialogue)
     personal = asks_for_suggestions(query) or bool(
         re.search(
             r"偏好|习惯|喜欢|兴趣|爱好|怎么[做选]|首选|选什么|\b(?:prefer\w*|favou?rite|choose|my (?:interests?|hobbies|passions?))\b",
@@ -235,14 +291,23 @@ def _profiles(
 
 def _connections(store: AtomicStore, plan: ReadPlan, info: dict) -> None:
     policy = plan.policy
-    if plan.previous:
+    prior_role = plan.period == "previous" and asks_predecessor(plan.query)
+    if (plan.previous or plan.timeline) and not prior_role:
         return
     route_allowed = bool(plan.words) and not plan.focus.focused and not plan.named_chain
     if not (policy.graph and policy.retrieval.graph_weight) or plan.dialogue:
         return
-    if route_allowed:
+    if route_allowed and not prior_role:
         plan.route = plan.current_route(store)
-    if plan.focus.state or plan.focus.events or plan.focus.choice or plan.lookup:
+    unresolved = isinstance(plan.lookup, NamedLookup) and (
+        plan.lookup.missing_link or (plan.lookup.bridges and not plan.lookup.target)
+    )
+    if (
+        plan.focus.state
+        or plan.focus.events
+        or plan.focus.choice
+        or (plan.lookup and not unresolved)
+    ):
         return
     plan.paths = plan.current_paths(store)
     if plan.paths:

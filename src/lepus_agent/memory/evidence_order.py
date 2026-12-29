@@ -5,8 +5,9 @@ from collections import Counter
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from lepus_agent.shared.lexical import normalize
+from lepus_agent.shared.lexical import normalize, terms
 
+from .lexical import stem, topic_words
 from .policy import RetrievalConfig
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 
@@ -52,6 +53,28 @@ def _mentions(text: str, title: str) -> bool:
     return len(title) >= 4 and bool(
         re.search(r"(?<!\w)" + re.escape(title) + r"(?!\w)", text)
     )
+
+
+def prioritize_titles(query: str, hits: list[Hit]) -> None:
+    """Preserve a question's named starting point ahead of incidental matches."""
+
+    def named(hit: Hit) -> bool:
+        item = hit.memory
+        if item.aliases_json == "[]":
+            return False
+        heading, sep, _ = item.content.partition("\n")
+        title = normalize(heading)
+        if not sep or title not in item.aliases:
+            return False
+        if title.isascii() and " " not in title and len(title) < 6:
+            return False
+        return _mentions(query, title)
+
+    hits.sort(key=named, reverse=True)
+
+
+def _topics(text: str) -> set[str]:
+    return {stem(w) for w in topic_words(set(terms(text))) if len(w) > 1}
 
 
 def note_references(
@@ -113,16 +136,24 @@ def note_references(
             continue
         elif _mentions(body, root):
             strength = 1
-        elif any(
-            frequency[n] == 2 and (" " in n or len(n) >= 6) for n in names & shared
-        ):
+        elif any(frequency[n] == 2 and len(n) >= 4 for n in names & shared):
             strength = 2
         else:
             continue
         ranked.append((strength, item.rowid, item))
     if unique and len(ranked) != 1:
         return []
-    direct = sorted(ranked)[: min(config.graph_neighbors, config.graph_max_sources)]
+    if len(ranked) > 1:
+        topics = _topics(query)
+        missing = topics - _topics(anchor.content)
+
+        def priority(entry):
+            strength, rowid, candidate = entry
+            words = _topics(candidate.content)
+            return -len(words & missing), strength, -len(words & topics), rowid
+
+        ranked.sort(key=priority)
+    direct = ranked[: min(config.graph_neighbors, config.graph_max_sources)]
     paths = [(anchor, m) for _, _, m in direct]
     if monotonic() >= deadline:
         return []

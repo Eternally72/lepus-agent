@@ -118,6 +118,19 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
                 ratings=policy.lifecycle and not history,
                 config=policy.retrieval,
             )
+        if not history and instant is None:
+            evidence = engine.question_evidence(query, dense)
+            if evidence is not None:
+                level = (
+                    "L1"
+                    if any(ref.level == "L1" for ref in evidence.references)
+                    else "L0"
+                )
+                track(level, evidence.items.values())
+                return (
+                    "\n".join(r.content for r in evidence.references)
+                    or "暂无可核实的记录"
+                )
         result = recall(
             store,
             query,
@@ -142,7 +155,7 @@ def atomic_tools(engine: MemoryEngine) -> list[Tool]:
             Tool(
                 ToolDefinition(
                     "memory_search",
-                    "查关键词、ID、entity:跨会话实体名称、profile:画像键、USER.md 或 MEMORY.md。history 含旧记录，at 查 ISO 时间。",
+                    "提问或查关键词、ID、entity:实体名、profile:画像键、USER.md、MEMORY.md。history 含旧版，at 指定 ISO 时间。",
                     {
                         "type": "object",
                         "properties": {

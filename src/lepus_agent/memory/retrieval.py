@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import isfinite
 from time import monotonic, perf_counter_ns
@@ -14,7 +14,7 @@ from lepus_agent.tracing import Observer, trace_for
 
 from .dialogue import exploratory
 from .diversity import session_order
-from .evidence_order import group_notes
+from .evidence_order import group_notes, prioritize_titles
 from .graph import pagerank
 from .grounding import DetailRequest, NamedLookup, destination
 from .identifiers import IDENTIFIER, references
@@ -72,6 +72,8 @@ class Recall:
     bridges: tuple[Memory, ...] = ()
     relation_rows: frozenset[int] = frozenset()
     standalone: bool = False
+    # Keep the bounded pool for utterance-level comparisons, never rendered as-is.
+    pool: tuple[Memory, ...] = field(default=(), repr=False, compare=False)
 
 
 def focus_property(
@@ -673,7 +675,7 @@ def recall(
                 adaptive=mode == "auto",
             )
             if (
-                mode == "auto"
+                graph == "auto"
                 and config.graph_weight
                 and config.graph_max_sources
                 and graph_timeout
@@ -685,7 +687,18 @@ def recall(
                 and exact not in hits[0].memory.aliases
                 and all(h.direct for h in hits)
             ):
-                hits = group_notes(exact, hits, config, details)
+                if not (
+                    preferred
+                    or reranked
+                    or events
+                    or any(
+                        h.memory.declared or h.memory.workspace != store.workspace
+                        for h in hits
+                    )
+                ):
+                    prioritize_titles(exact, hits)
+                if mode == "auto":
+                    hits = group_notes(exact, hits, config, details)
         if trace:
             # Compare the same fused candidates without lifecycle adjustment.
             direct_hits = [h for h in hits if h.lexical_rank]
@@ -726,6 +739,9 @@ def recall(
             at,
             lookup,
             standalone=view.standalone,
+            pool=tuple(direct)
+            if automatic and not history and not view.standalone
+            else (),
             # Both ends can be direct lexical hits, with no hop in either path.
             relation_rows=frozenset(connected) if relation_detail else frozenset(),
         )

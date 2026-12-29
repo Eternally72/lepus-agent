@@ -57,6 +57,19 @@ class ConstructionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card.memory.aliases, ["灯塔档案"])
         self.assertFalse(card.memory.signal)
 
+    async def test_technical_compound_does_not_cancel_a_note_or_mask_a_refusal(self):
+        note = "Queue policy\nThe notifier uses fire-and-forget delivery."
+        save = "Save this note verbatim:\n"
+        await self.say(save + note)
+        await self.say(save + note + " Please forget these settings.")
+        await self.say(save + note + " Do not save this address.")
+        await self.say(save + note + " 请不要保存。")
+        count = await self.organize()
+        self.assertEqual(count, 1)
+        [card] = (await self.view()).sessions[0].cards
+        self.assertEqual(card.memory.content, note)
+        self.assertEqual(card.evidence[0].quote, note)
+
     async def test_importer_marks_only_its_authorized_note_in_a_shared_batch(self):
         events = []
         original = "Northport\nThe coastal ferry runs every two hours."
@@ -97,6 +110,53 @@ class ConstructionTests(unittest.IsolatedAsyncioTestCase):
         self.policy = replace(self.policy, graph=False)
         await self.say(question, sid="direct")
         self.assertNotIn("Northport", self.model.complete.call_args.args[0][0].content)
+
+    async def test_a_named_note_and_its_unanswered_field_fit_in_two_slots(self):
+        for title, body in (
+            ("Hillcrest", "Local partners include Elmwood and Daystar."),
+            ("Elmwood", "The head office is in Willows."),
+            ("Daystar", "The sponsor is based on Fir Street."),
+            ("Other partners", "The local sponsor is based in a town called Lennox."),
+        ):
+            await self.say(f"Save this note verbatim:\n{title}\n{body}")
+        await self.organize()
+        self.policy = replace(
+            self.policy,
+            graph="auto",
+            retrieval=api.RetrievalConfig(
+                recall_limit=1, max_sources=2, graph_max_sources=1
+            ),
+        )
+        question = "Where is the local sponsor of Hillcrest based?"
+        await self.say(question, sid="lookup")
+        context = self.model.complete.call_args.args[0][0].content
+        self.assertIn("Local partners include Elmwood", context)
+        self.assertIn("Fir Street", context)
+        self.assertNotIn("Willows", context)
+        self.assertNotIn("Lennox", context)
+
+    async def test_an_uncommon_name_can_connect_two_notes_without_persisting_a_link(
+        self,
+    ):
+        for text in (
+            "Orchard Quartet\nOur violinist is Joana.",
+            "Workshop\nJoana teaches viola in Lakeview.",
+            "Guest Reader\nThe reader appears in Pinewood.",
+        ):
+            await self.say(f"Save this note verbatim:\n{text}")
+        await self.organize()
+        self.policy = replace(
+            self.policy,
+            graph="auto",
+            retrieval=api.RetrievalConfig(recall_limit=1, max_sources=2),
+        )
+        await self.say(
+            "Where can I study with the violinist of the Orchard Quartet?", sid="query"
+        )
+        context = self.model.complete.call_args.args[0][0].content
+        self.assertIn("Lakeview", context)
+        self.assertNotIn("Pinewood", context)
+        self.assertFalse((await self.view()).sessions[0].links)
 
     async def test_lower_ranked_note_can_bridge_within_the_shared_graph_budget(self):
         for title, fact in (

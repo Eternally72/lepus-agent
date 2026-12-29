@@ -3,10 +3,11 @@
 import logging
 import sqlite3
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
 
 from lepus_agent.learning.lineage import Citation, Source, cited_versions
-from lepus_agent.shared.lexical import terms
+from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.tracing import Observer, Trace
 
@@ -14,14 +15,17 @@ from . import rerank
 from .assembly import assemble
 from .dialogue_index import DialogueIndex
 from .grounding import detail_warning, requested_details
+from .mentions import question_type
 from .notes import MemoryStore
 from .policy import MemoryPolicy
 from .provenance import unverified_automatic
 from .read_plan import ReadPlan, plan_read
 from .retrieval import Recall
 from .routes import Connection
+from .selection import period
 from .semantic import build, candidates
 from .store import AtomicStore, Clock, Memory, system_time
+from .timeline import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +106,43 @@ class MemoryEngine:
         return await candidates(
             self.store, self.home, query, self.policy, include_raw=include_raw
         )
+
+    def question_evidence(self, query: str, dense=None):
+        """Resolve focused tool questions without changing the turn's own read plan."""
+        if self.policy.read == "off" or not 0 < len(query) <= 4000:
+            return None
+        text = normalize(query)
+        if not (
+            text.endswith("?")
+            or period(text) != "current"
+            or question_type(text)
+            or literal_pattern(text)
+        ):
+            return None
+        policy = replace(
+            self.policy,
+            profiles=False,
+            retrieval=replace(self.policy.retrieval, raw_recall=False),
+        )
+        plan = plan_read(
+            self.store,
+            policy,
+            query,
+            user="",
+            source_sessions=None,
+            dense=dense,
+            reranked=None,
+            dialogue=None,
+        )
+        if not (
+            plan.timeline
+            or plan.paths
+            or plan.previous
+            or plan.focus.state
+            or plan.period == "previous"
+        ):
+            return None
+        return assemble(self.store, plan, "", self.session_id, {})
 
     async def prepare_turn(
         self, prompt: str, *, dialogue: DialogueIndex | None = None
@@ -221,7 +262,7 @@ class MemoryEngine:
                     current = assemble(
                         self.store, self._plan, user, self.session_id, info
                     )
-                    self.track(current.sources.values())
+                    self.track(current.items.values())
                     result.extend(current.references)
                 except sqlite3.OperationalError:
                     info["fallback"] = "unavailable"

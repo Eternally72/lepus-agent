@@ -59,10 +59,23 @@ def _statement(text: str) -> str:
 
 
 _BOUNDARY = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
+_TAKE_BACK = re.compile(
+    rf"^(?:(?:这|刚才|上)(?:个说法|条消息|句|句话|那句|一点)?(?:是)?(?:不对|错误|不正确|有误|{_ERROR})|"
+    rf"我(?:刚才)?{_ERROR}|(?:that|this) (?:was|is) (?:wrong|incorrect)\b|i was wrong\b)",
+    re.IGNORECASE,
+)
 
 
 def sentences(text: str) -> list[str]:
     return [part.strip() for part in _BOUNDARY.split(text) if part.strip()]
+
+
+def statements(text: str) -> list[str]:
+    """An explicit take-back in the same quotation must travel with the claim."""
+    parts = sentences(text)
+    if any(_TAKE_BACK.match(part) for part in parts[1:]):
+        return [text]
+    return parts
 
 
 _TIME_LIMIT = re.compile(
@@ -77,8 +90,10 @@ def tentative_quote(prompt: str, evidence: str) -> bool:
     """A verbatim excerpt can still omit a negation or a trailing question mark."""
     if _UNCERTAIN.search(evidence):
         return True
-    sentences = _BOUNDARY.split(prompt)
-    return any(evidence in s and _UNCERTAIN.search(s) for s in sentences)
+    parts = sentences(prompt)
+    return any(_TAKE_BACK.match(s) for s in parts[1:]) or any(
+        evidence in s and _UNCERTAIN.search(s) for s in parts
+    )
 
 
 _LIMITED_CHOICE = re.compile(
@@ -155,9 +170,14 @@ def identify(text: str) -> Claim | None:
     return None
 
 
+_MOVE = r"[搬迁移][至到往]"
+_REPLACE = rf"{_MOVE}|改为|改成|改到|换成|变更为|调整至"
+UNRESOLVED = frozenset({"未知", "待定", "不确定", "未定", "未确认", "unknown", "tbd"})
 _CONTEXT_BOUND = re.compile(
     r"那边|那里|可能|假如|如果|大概|不确定|未确认|曾经|以前|原来|原先|原本|临时|暂时"
     r"|不再|[不未没曾暂]在|"
+    rf"(?:{_QUALIFIER}|明天|下周|下月|明年)[\w ]{{0,12}}(?:{_REPLACE})|"
+    r"\b(?:will|may|plans? to|going to|yet to)\b[^.,!?]{0,40}\b(?:move|change|switch)\b|"
     r"\b(?:there|maybe|if|previously|formerly|not|no longer|used to|temporarily)\b",
     re.IGNORECASE,
 )
@@ -171,6 +191,35 @@ _LOCATION = re.compile(
 def linkable_statement(text: str) -> bool:
     """A conditional or a former address may be quoted, but cannot complete a link."""
     return not (_CONTEXT_BOUND.search(text) or tentative_quote(text, text))
+
+
+_REPLACEMENT = re.compile(
+    r"([\w· -]{1,80}?)(?:的|['’]s\s+)([\w -]{1,48}?)"
+    r"(?:(?:现在|目前|现)?(?:已(?:经)?)?(?:正式)?"
+    rf"(?:{_REPLACE})了?"
+    r"|\s+(?:has (?:been )?)?(?:moved|changed|switched) to\s+)"
+    r"(?P<value>[\w· -]{2,60})[。.!！]?",
+    re.IGNORECASE,
+)
+
+
+def replacement(text: str) -> Claim | None:
+    """A self-contained change, without a date, condition, or implied subject."""
+    if not (match := _REPLACEMENT.fullmatch(text)):
+        return None
+    if not linkable_statement(text) or _TIME_LIMIT.search(text):
+        return None
+    field = match[2].strip()
+    if re.search(_QUALIFIER, field) or re.search(
+        r"已经|之前|原定|\d+[年月日号]|\b(?:will|may|might|could|was|would|should|never)\b",
+        field,
+        re.IGNORECASE,
+    ):
+        return None
+    value = match["value"].strip()
+    if not field or value.casefold() in UNRESOLVED:
+        return None
+    return Claim(match[1].strip(), field, value)
 
 
 def assignment(text: str) -> Claim | None:
@@ -187,13 +236,6 @@ def assignment(text: str) -> Claim | None:
         ("之前", "现", "正", "还", "仍")
     ):
         return None
-    if claim.value.casefold() in {
-        "未知",
-        "待定",
-        "不确定",
-        "未定",
-        "unknown",
-        "tbd",
-    }:
+    if claim.value.casefold() in UNRESOLVED:
         return None
     return claim
