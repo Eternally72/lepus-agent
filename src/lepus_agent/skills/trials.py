@@ -209,7 +209,7 @@ async def _run(
                 if target:
                     skill = activate(target, library, tools, policy, events=log)
             else:
-                skill = suggest(case.prompt, library, tools, policy, events=log)
+                skill = await suggest(case.prompt, library, tools, policy, events=log)
         result = await run_turn(
             case.prompt,
             meter,

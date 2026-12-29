@@ -70,9 +70,15 @@ class Tool:
     effect: Literal[
         "read", "write", "network", "sandbox", "model", "desktop", "unknown"
     ] = "unknown"
-    approval_target: str | None = None
+    approval_target: str | Callable[[ToolCall], str] | None = None
 
     def for_approval(self, call: ToolCall) -> ToolCall:
         if self.approval_target is None:
             return call
-        return ApprovalCall(call.id, call.name, call.arguments, self.approval_target)
+        target = self.approval_target
+        return ApprovalCall(
+            call.id,
+            call.name,
+            call.arguments,
+            target(call) if callable(target) else target,
+        )

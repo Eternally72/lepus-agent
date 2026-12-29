@@ -37,7 +37,7 @@ def _tool(func, description, **fields):
 
 
 def _receipts(store, turn):
-    if turn.prior is not None:
+    if turn.prior is not None or turn.source.original is not None:
         return []
     records = {}
     for e in entries(store.db, store.workspace, turn.source.turn_id):

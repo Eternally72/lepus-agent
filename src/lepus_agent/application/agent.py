@@ -12,7 +12,14 @@ from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.core.loop import run_turn
 from lepus_agent.core.prompt import build_system_prompt
 from lepus_agent.events import RunEvent
-from lepus_agent.learning.pipeline import after_turn, queue_allowed, withdrawal_allowed
+from lepus_agent.learning import teaching
+from lepus_agent.learning.pipeline import (
+    ObservationScope,
+    after_turn,
+    observation_scope,
+    queue_allowed,
+    withdrawal_allowed,
+)
 from lepus_agent.memory.dialogue_index import DialogueIndex
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
@@ -28,12 +35,12 @@ from lepus_agent.tasks.snapshots import MAX_BYTES, Journal, task_target
 from lepus_agent.tools import ToolPolicy, build_tools
 from lepus_agent.tracing import Observer, Trace
 
-from .answers import with_search_links
+from .answers import with_learning_status, with_search_links
 from .delegation import with_delegation
 from .memory_review import review
 from .resume import bind_context
 from .runtime import open_session
-from .skill_binding import bind_skills
+from .skill_binding import bind_skills, offer_learning
 from .turns import TurnRecorder
 
 
@@ -152,7 +159,18 @@ async def run_agent(
             )
             provider = LimitedProvider(provider, meter.reserve)
         completed = False
+        scope = ObservationScope()
         try:
+            scope = observation_scope(
+                session.db,
+                workspace,
+                session_id,
+                prompt,
+                skill_policy,
+                policy,
+                checkpoint=journal.data if journal else None,
+                resuming=resume_number is not None,
+            )
             if journal and journal.has_pending_calls():
                 meter.check_available()
             memory = MemoryEngine(
@@ -185,7 +203,7 @@ async def run_agent(
                 trace=trace,
                 execution=execution,
             )
-            binding = bind_skills(
+            binding = await bind_skills(
                 prompt,
                 tools,
                 tool_policy,
@@ -213,6 +231,18 @@ async def run_agent(
                 and memory_policy.read != "off"
                 and allow_recent,
             )
+            if scope.active and skill_policy.learning == "auto" and max_steps > 1:
+                binding = offer_learning(
+                    binding,
+                    system,
+                    budget,
+                    db=session.db,
+                    workspace=workspace,
+                    session_id=session_id,
+                    workflows=scope.workflows,
+                    observation_calls=skill_policy.observation_calls,
+                )
+                system += binding.guidance
             if journal:
                 await bind_context(
                     journal,
@@ -253,6 +283,9 @@ async def run_agent(
                 verification=recorder.verification,
                 execution=execution,
             )
+            result = with_learning_status(
+                result, deferred=binding.lesson_mode == "deferred"
+            )
             result = with_search_links(result)
             with trace.span("turn.commit"):
                 # A tool attempt (including a refusal) owns its outcome. A
@@ -260,10 +293,20 @@ async def run_agent(
                 withdraw = len(result.messages) == 2 and withdrawal_allowed(
                     memory_policy, policy, prompt
                 )
+                exclusion = teaching.exclusion(
+                    prompt,
+                    result.messages,
+                    requested=skill_policy.learning == "auto" and scope.active,
+                )
+                if exclusion:
+                    collecting = queue_allowed(
+                        memory_policy, skill_policy, policy, prompt, divided=True
+                    )
                 recorder.complete(
                     prompt,
                     result,
                     memory,
+                    exclusion=exclusion,
                     enqueue_at=now() if collecting or withdraw else None,
                     raw_allowed=collecting
                     and memory_policy.can_index_questions(
@@ -301,6 +344,10 @@ async def run_agent(
                         memory=memory_policy,
                         skills=skill_policy,
                         tools=policy,
+                        lesson_mode=binding.lesson_mode if completed else None,
+                        scope=scope
+                        if not completed or session.collection_allowed
+                        else ObservationScope(),
                         budget=budget,
                         trace=trace,
                         diagnostics=learning,

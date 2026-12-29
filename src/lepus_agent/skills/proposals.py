@@ -7,6 +7,7 @@ from difflib import SequenceMatcher
 
 from lepus_agent.learning.observation import classify_user, procedure_steps
 from lepus_agent.learning.sources import sensitive
+from lepus_agent.learning.workflows import Support, corroborate
 from lepus_agent.shared.lexical import normalize
 from lepus_agent.storage.migration import schema_version
 
@@ -39,6 +40,7 @@ class Proposal:
     number: int | None = None
     change: str = ""
     decision: str = ""
+    support: Support | None = None
 
     @property
     def suggestion(self) -> str:
@@ -62,6 +64,11 @@ class Proposal:
         # for both the pending and the accepted view of the same evidence.
         fields = asdict(self)
         fields["decision"] = ""
+        if not self.support:
+            fields.pop("support")
+        if not self.procedure.topic:
+            # Existing approval hashes predate model-selected scopes.
+            fields["procedure"].pop("topic")
         if target and target.origin == "learned" and schema_version(registry.db) >= 22:
             change = registry.db.execute(
                 "SELECT max(id) FROM skill_maintenance WHERE skill_id=?", (target.id,)
@@ -75,7 +82,28 @@ class Proposal:
 
     @property
     def tasks(self) -> set[str]:
-        return {e.task_id for e in self.procedure.evidence}
+        ids = {e.task_id for e in self.procedure.evidence}
+        if self.support:
+            ids.add(self.support.task_id)
+        return ids
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        turns = dict.fromkeys(
+            turn
+            for e in self.procedure.evidence
+            for turn in (e.turn_id, e.target_turn_id)
+        )
+        if self.support:
+            turns[self.support.turn_id] = None
+        return tuple(turns)
+
+    @property
+    def counts(self) -> str:
+        sessions = {e.session_id for e in self.procedure.evidence}
+        if self.support:
+            sessions.add(self.support.session_id)
+        return f"{len(self.tasks)} 个任务 · {len(sessions)} 个会话"
 
 
 @dataclass(frozen=True)
@@ -84,23 +112,30 @@ class _Document:
     item: SkillInfo | None
     steps: tuple[str, ...]
     revisions: tuple[RuleRevision, ...]
+    document: SkillDocument
 
-    def covers(self, pair: tuple[str, str]) -> bool:
-        first, second = pair
-        seen = False
+    def mentions(self, topic: str) -> bool:
+        doc = self.document
+        context = [doc.name, doc.description]
+        context.extend(r.text for r in doc.rules if r.kind == "prerequisite")
+        return any(normalize(topic) in normalize(text) for text in context)
+
+    def covers(self, wanted: tuple[str, ...]) -> bool:
+        position = 0
         for step in self.steps:
-            if step == second and seen:
-                return True
             if (
-                procedure_steps(step) == pair
+                procedure_steps(step) == wanted
                 and classify_user(step, correction=True).category == "skill"
             ):
                 return True
-            seen |= step == first
+            if step == wanted[position]:
+                position += 1
+                if position == len(wanted):
+                    return True
         return False
 
 
-def step_bodies(doc: SkillDocument) -> tuple[str, ...]:
+def step_bodies(doc: SkillDocument, *, literal: bool = False) -> tuple[str, ...]:
     bodies = []
     steps = [rule for rule in doc.rules if rule.kind == "step"]
     if not steps and len(doc.sections) == 1 and not doc.sections[0].title:
@@ -112,6 +147,9 @@ def step_bodies(doc: SkillDocument) -> tuple[str, ...]:
         except ValueError:
             # Preserve position but never propose an edit to a complex rule.
             text = ""
+        if literal:
+            bodies.append("" if sensitive(text) else text)
+            continue
         body = " ".join(normalize(text).split()).strip(" 。.!")
         if sensitive(text):
             body = ""
@@ -124,7 +162,9 @@ def step_bodies(doc: SkillDocument) -> tuple[str, ...]:
 def _library(registry: SkillRegistry, groups: list[Procedure]) -> list[_Document]:
     """Compare verified snapshots, including disabled skills and unpublished drafts."""
     originals = {g.skill_id for g in groups if g.skill_id is not None}
-    steps_needed = {step for g in groups for step in g.steps}
+    steps_needed = {
+        " ".join(normalize(step).split()) for g in groups for step in g.steps
+    }
 
     def relevant(skill_id: int, source: str) -> bool:
         # Non-targets can only match by containing at least one verbatim
@@ -146,7 +186,9 @@ def _library(registry: SkillRegistry, groups: list[Procedure]) -> list[_Document
             for r, s in zip(rules, steps)
         ):
             rules = ()
-        docs.append(_Document(item.ref, item, step_bodies(snap.document), rules))
+        docs.append(
+            _Document(item.ref, item, step_bodies(snap.document), rules, snap.document)
+        )
     for draft_id, name, source, digest in registry.db.execute(
         """SELECT id,name,source,content_hash FROM skill_candidates c WHERE workspace=? AND NOT EXISTS
         (SELECT 1 FROM skill_releases r WHERE r.draft_id=c.id) AND NOT EXISTS
@@ -158,7 +200,7 @@ def _library(registry: SkillRegistry, groups: list[Procedure]) -> list[_Document
         if not relevant(0, source):
             continue
         doc = parse_skill(source, directory_name=name)
-        docs.append(_Document(f"draft/{draft_id}", None, step_bodies(doc), ()))
+        docs.append(_Document(f"draft/{draft_id}", None, step_bodies(doc), (), doc))
     return docs
 
 
@@ -185,6 +227,24 @@ def _local_change(doc: _Document, pair: tuple[str, str]) -> tuple[str, int, str]
     return None
 
 
+def _scoped_change(
+    old: tuple[str, ...], new: tuple[str, ...]
+) -> tuple[str, int, str] | None:
+    """A complete taught sequence can identify one edit without a similarity guess."""
+    if not all(old) or len(old) < 2 or len(set(old)) != len(old):
+        return None
+    if len(new) == len(old):
+        delta = [i for i, step in enumerate(old) if step != new[i]]
+        if len(delta) == 1:
+            i = delta[0]
+            return "replace", i, new[i]
+    if len(new) == len(old) + 1:
+        for i in range(1, len(new)):
+            if new[:i] + new[i + 1 :] == old:
+                return "insert", i - 1, new[i]
+    return None
+
+
 def _plan(registry: SkillRegistry, docs: list[_Document], group: Procedure) -> Proposal:
     def hold(reason: str) -> Proposal:
         return Proposal(group, "hold", False, reason)
@@ -192,13 +252,23 @@ def _plan(registry: SkillRegistry, docs: list[_Document], group: Procedure) -> P
     if any(e.failed for e in group.evidence):
         return hold("存在验证失败或负面评价，先核对冲突")
 
+    if group.topic:
+        docs = [
+            replace(d, steps=step_bodies(d.document, literal=True))
+            for d in docs
+            if d.mentions(group.topic)
+        ]
     original = next((d for d in docs if d.item and d.item.id == group.skill_id), None)
     if group.skill_id is not None and (
         not original or original.item.version != group.version
     ):
         return hold("原技能版本已变化，旧证据不能用于当前版本")
 
-    matches = [d for d in docs if d.covers(group.steps)]
+    matches = [
+        d
+        for d in docs
+        if (d.steps == group.steps if group.topic else d.covers(group.steps))
+    ]
     if matches:
         # A disabled item is a reuse lead only, never an implicit activation.
         target = min(
@@ -216,11 +286,9 @@ def _plan(registry: SkillRegistry, docs: list[_Document], group: Procedure) -> P
                 registry._check_file(item)
             except ValueError:
                 return hold("相关技能文件不可用或已变化，请先核对")
-            state = (
-                "已有技能覆盖这两个步骤"
-                if item.enabled
-                else "已有技能覆盖这两个步骤，当前未启用"
-            )
+            state = "已有技能覆盖所需步骤" if group.topic else "已有技能覆盖这两个步骤"
+            if not item.enabled:
+                state += "，当前未启用"
         return Proposal(
             group, "reuse", True, state, target.ref, item.version if item else None
         )
@@ -228,6 +296,20 @@ def _plan(registry: SkillRegistry, docs: list[_Document], group: Procedure) -> P
     related = [d for d in docs if any(step in d.steps for step in group.steps)]
     if not original and not related:
         ready, reason = group.decision(new=True)
+        if not ready and group.topic:
+            support = corroborate(
+                registry.db,
+                registry.workspace,
+                tuple(e.turn_id for e in group.evidence),
+            )
+            if support:
+                return Proposal(
+                    group,
+                    "create",
+                    True,
+                    "另一会话有相同场景和成功的只读示范",
+                    support=support,
+                )
         return Proposal(group, "create", ready, reason)
     if not original and len(related) != 1:
         return hold("同一步骤命中多个目标，无法唯一定位")
@@ -237,7 +319,11 @@ def _plan(registry: SkillRegistry, docs: list[_Document], group: Procedure) -> P
         return hold(f"已有部分相同的草稿，请先核对 {doc.ref}")
     if not item.enabled:
         return hold(f"{item.ref} 已停用，请先核对当前版本")
-    change = _local_change(doc, group.steps)
+    change = (
+        _scoped_change(doc.steps, group.steps)
+        if group.topic
+        else _local_change(doc, group.steps)
+    )
     if not change:
         return hold(f"{doc.ref} 缺少可唯一定位的相邻步骤")
     action, index, text = change
@@ -299,7 +385,11 @@ def proposals(
     if pending_only:
         # Even the cheaper edit threshold must be met. Avoid opening the
         # skill library on every TUI refresh while evidence is accumulating.
-        groups = [g for g in groups if g.decision(new=False)[0]]
+        groups = [
+            g
+            for g in groups
+            if (g.topic and g.skill_id is None) or g.decision(new=False)[0]
+        ]
     if not groups:
         return []
     docs = _library(registry, groups)
@@ -334,7 +424,7 @@ def _summary(proposal: Proposal, *, show_ids: bool = True) -> str:
     prefix = f"{group.key} · " if show_ids else ""
     return (
         f"{prefix}{action} {target}".rstrip()
-        + f"\n  {len(group.evidence)} 个任务 · {group.sessions} 个会话 · {proposal.reason}"
+        + f"\n  {proposal.counts} · {proposal.reason}"
     )
 
 
@@ -361,6 +451,7 @@ def describe_proposal(item: Proposal, *, show_ids: bool = True) -> str:
     lines = [
         _summary(item, show_ids=show_ids),
         "流程摘要（已规范化）",
+        *([f"适用场景 · {group.topic}"] if group.topic else []),
         "  →  ".join(group.steps),
     ]
     if item.rule:
@@ -387,5 +478,8 @@ def describe_proposal(item: Proposal, *, show_ids: bool = True) -> str:
             number = sources.setdefault(evidence.session_id, len(sources) + 1)
             source = f"来源 {number} · 第 {evidence.number} 轮"
         lines.append(f"  {source} · " + " · ".join(labels))
+    if item.support:
+        prefix = f"任务 #{item.support.task} · " if show_ids else ""
+        lines.append(f"  {prefix}只读示范 · " + " → ".join(item.support.tools))
     lines.append("仅供核对，未创建草稿、补丁或授权。")
     return plain("\n".join(lines))

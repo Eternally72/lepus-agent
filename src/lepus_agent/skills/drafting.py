@@ -56,12 +56,18 @@ def build_document(
     steps: list[str],
     constraints: list[str],
     checks: list[str],
+    *,
+    topic: str = "",
 ) -> SkillDocument:
     validate_name(name)
     lines = [
         "---",
         f"name: {json.dumps(name, ensure_ascii=False)}",
         f"description: {json.dumps(description, ensure_ascii=False)}",
+    ]
+    if topic:
+        lines.append("metadata: " + json.dumps({"tags": [topic]}, ensure_ascii=False))
+    lines += [
         "---",
         "",
         "## 适用条件",

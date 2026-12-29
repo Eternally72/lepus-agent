@@ -71,8 +71,9 @@ def _status(points: tuple[Checkpoint, ...], receipts: tuple[ToolReceipt, ...]) -
 
 _NEGATED = re.compile(
     r"\b(?:not|never)(?:\s+(?:yet|been|successfully))*\s+"
-    r"(?:applied|saved|written|completed|passed|executed|modified|updated|created|deleted|successful|done)\b"
-    r"|(?:尚未|没有|未能|并未|未)(?:成功)?(?:完成|写回|通过|修改|应用|保存|写入|执行)",
+    r"(?:applied|saved|written|completed|passed|executed|modified|updated|created|deleted|successful|done|published|enabled)\b"
+    r"|\bno (?:skill|workflow) (?:has been|was) (?:published|enabled|created|saved)\b"
+    r"|(?:尚未|没有|未能|并未|未)(?:成功)?(?:完成|写回|通过|修改|应用|保存|写入|执行|发布|启用)",
     re.IGNORECASE,
 )
 _PENDING = re.compile(
@@ -94,12 +95,25 @@ _HOST_WRITE = re.compile(
 )
 
 
+_RELEASE = re.compile(
+    r"已(?:经)?[^。！？\n]{0,24}(?:发布|启用|上线)(?!的)|(?:发布|启用)(?:成功|完成|了)"
+    r"|\b(?:I|we|have|has|been|is|was|successfully)\s+(?:already\s+)?(?:published|enabled|activated)\b",
+    re.IGNORECASE,
+)
+
+
+def claims_release(text: str, *, creation: bool = False) -> bool:
+    """A proposal receipt is never proof of publication or activation."""
+    plain = _NEGATED.sub("", text)
+    return bool(_RELEASE.search(plain) or creation and _HOST_WRITE.search(plain))
+
+
 def checked_answer(answer: str, result: Verification) -> str:
     status = result.status
     if status in {"none", "executed"}:
         return answer
     claims = _NEGATED.sub("", answer)
-    wrote = _HOST_WRITE.search(claims)
+    wrote = _HOST_WRITE.search(claims) or _RELEASE.search(claims)
     if status == "partial":
         if not result.write_confirmed and wrote:
             return "只有部分工具调用成功，没有确认写入。请查看各项工具结果。"

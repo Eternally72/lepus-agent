@@ -117,6 +117,7 @@ class ToolPolicy:
                 "plugin_call",
                 "delegate_task",
                 "workflow_run",
+                "workflow_propose",
             }
             and permission == Permission.ALLOW
         ):
@@ -165,9 +166,11 @@ class ToolPolicy:
                 "open_app",
                 "open_url",
                 "skill_view",
+                "learn_procedure",
                 "skill_install",
                 "plugin_call",
                 "delegate_task",
                 "workflow_run",
+                "workflow_propose",
             }:
                 raise ValueError(f"权限配置指定了未注册工具：{name}")

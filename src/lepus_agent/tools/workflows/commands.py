@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from ..permissions import ToolPolicy
+from .discovery import suggest_workflows
 from .evaluation import WorkflowEvaluation, evaluate_workflow, workflow_evaluation
 from .releases import (
     WorkflowRelease,
@@ -11,6 +12,7 @@ from .releases import (
     rollback_workflow,
     workflow_rollback_target,
 )
+from .steps import describe_steps
 from .store import (
     Workflow,
     list_workflows,
@@ -20,7 +22,7 @@ from .store import (
 )
 
 _USAGE = (
-    "/workflow list · propose 名称 任务编号 任务编号 --authorize · show|approve|reject|revoke 候选编号\n"
+    "/workflow discover [建议码] · list · propose 名称 任务编号 任务编号 --authorize · show|approve|reject|revoke 候选编号\n"
     "/workflow evaluate 候选编号 · publish 候选编号 评测编号 --confirm · active · rollback 发布编号 [--confirm]"
 )
 _STATE = {
@@ -38,15 +40,7 @@ def _label(item: Workflow) -> str:
 
 
 def _show(item: Workflow) -> str:
-    return "\n".join(
-        [
-            _label(item),
-            *(
-                f"{i}. {step.name} {step.arguments}"
-                for i, step in enumerate(item.steps, 1)
-            ),
-        ]
-    )
+    return "\n".join(filter(None, (_label(item), describe_steps(item.steps))))
 
 
 def _number(raw: str) -> int:
@@ -87,6 +81,21 @@ async def workflow_command(home: Path, line: str, policy: ToolPolicy) -> str:
     match parts:
         case []:
             return _USAGE
+        case ["discover"]:
+            rows = []
+            for item in suggest_workflows(**scope):
+                steps = " → ".join(s.name for s in item.steps)
+                tasks = " ".join(map(str, item.tasks))
+                rows.append(
+                    f"{steps} · /workflow discover {item.code}\n/workflow propose 名称 {tasks} --authorize"
+                )
+            return "\n".join(rows) or "暂无重复的只读操作"
+        case ["discover", code]:
+            for item in suggest_workflows(**scope):
+                if item.code == code:
+                    tasks = " ".join(map(str, item.tasks))
+                    return f"{describe_steps(item.steps)}\n/workflow propose 名称 {tasks} --authorize"
+            raise ValueError("建议已变化，请重新执行 /workflow discover")
         case ["list"]:
             return (
                 "\n".join(map(_label, list_workflows(**scope)))

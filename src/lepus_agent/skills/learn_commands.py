@@ -31,7 +31,7 @@ from .usage import SkillUsageStore
 HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能草稿
  /learn --file 路径      从项目内的 UTF-8 文本整理
  /learn turns           查看本会话最近 20 轮的编号
- /learn inbox           按来源查看本项目待审记忆和技能提案
+ /learn inbox           查看本项目的记忆、技能与工作流待审项
  /learn observations [here] [skill|memory|development|observe]   按分类查看，here 限本会话
  /learn proposals [all]  查看准入和复用建议，all 包含待积累、暂缓和已审项
  /learn proposal 标识     核对流程、规则位置与证据来源
@@ -68,7 +68,7 @@ HELP = """ /learn [--name 名称] 描述   整理为当前项目的本地技能�
  /learn revise 编号 新正文   修订新增或替换的内容
  /learn approve 编号     只批准本次补丁，保留原文
  /learn reject 编号      拒绝本次补丁
- /learn publish draft/编号 或 patch/编号    预览并确认发布为停用版本
+ /learn publish draft/编号、patch/编号 或 decision/编号    预览并确认发布为停用版本
  /learn releases         查看当前项目的学习发布记录
  目标用 project/名称、global/名称 或 draft/草稿编号。
  仅显式加 --model 才会发送所选材料。模型评估可发送样例问题、模拟摘录和相关技能指令。
@@ -249,13 +249,14 @@ def parse_learn(line: str) -> argparse.Namespace:
         )
     if first == "publish":
         match = re.fullmatch(
-            r"((?:draft|patch)/[1-9][0-9]{0,18})(?:\s+--confirm\s+([a-f0-9]{20}))?",
+            r"(\S+)(?:\s+--confirm\s+([a-f0-9]{20}))?",
             value,
         )
         if not match:
             raise ValueError(
-                "用法 /learn publish draft/编号 或 patch/编号 [--confirm 确认码]"
+                "用法 /learn publish draft/编号、patch/编号 或 decision/编号 [--confirm 确认码]"
             )
+        releases.release_target(match[1])
         return argparse.Namespace(
             action="learn", operation=first, ref=match[1], confirm=match[2]
         )
@@ -351,13 +352,16 @@ async def execute(
             )
         return report.describe()
     if operation == "publish":
+        release_policy = (
+            load_release_policy if args.ref.startswith("decision/") else load_policy
+        )
         with open_registry(home) as registry:
             if review is None and args.confirm:
                 return releases.publish_release(
-                    registry, args.ref, args.confirm, policy=load_policy()
+                    registry, args.ref, args.confirm, policy=release_policy()
                 )
             proposal = releases.preview_release(
-                registry, args.ref, policy=load_policy()
+                registry, args.ref, policy=release_policy()
             )
         if review is None:
             return proposal.describe()
@@ -368,7 +372,7 @@ async def execute(
         # A decision may take arbitrarily long. Reopen storage and reload policy.
         with open_registry(home) as registry:
             return releases.publish_release(
-                registry, args.ref, proposal.confirmation, policy=load_policy()
+                registry, args.ref, proposal.confirmation, policy=release_policy()
             )
     if operation not in {"edit", "create"}:
         with open_registry(home) as registry:

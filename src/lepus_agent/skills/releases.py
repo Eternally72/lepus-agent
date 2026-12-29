@@ -1,4 +1,4 @@
-"""One explicit publication of a local draft or an approved, version-bound edit."""
+"""Manual publication of a new project skill, draft or version-bound edit."""
 
 import json
 import re
@@ -8,16 +8,17 @@ from datetime import datetime
 from time import time
 
 from . import preview
-from .drafting import validate_draft
+from .decisions import review_new
+from .drafting import Material, validate_draft
 from .edits import Edit
-from .learning import draft_version, read_draft
+from .judgment import ReleasePolicy
+from .learning import draft_version, insert_draft, read_draft
 from .loader import parse_skill
 from .management import plain, source_diff
 from .models import SkillDocument, text_hash
 from .patches import approved_patch
 from .policy import DEFAULT_SKILL_POLICY, SkillPolicy, required_tools
 from .publication import publication
-from .sources import InstallRequest, PackageFile, TextPackage
 from .store import SkillInfo, SkillRegistry
 
 
@@ -48,49 +49,44 @@ class _Plan:
     patch_id: int | None
     edit: Edit | None
     author: str
+    material: Material | None
 
 
-def check_import(
-    registry: SkillRegistry, item: SkillInfo, doc: SkillDocument
-) -> str | None:
-    """Check the new instructions against the original package's sidecar inventory."""
-    row = registry.db.execute(
-        """SELECT p.source,p.content_hash,p.manifest,p.archive_hash,p.package_hash
-           FROM skill_sources s LEFT JOIN skill_packages p ON s.id=p.source_id
-           WHERE s.skill_id=? AND s.status='installed' AND s.version<=?
-           ORDER BY s.version DESC LIMIT 1""",
-        (item.id, item.version),
-    ).fetchone()
-    if row is None:
-        return None  # A manually registered text file has no package.
-    source, digest, manifest, archive, package_hash = row
-    if source is None or text_hash(source) != digest:
-        raise ValueError("上游原文校验失败")
-    if manifest is None and package_hash is None:
-        return digest  # A v10 import predates inventories.
-    try:
-        files = tuple(PackageFile(*entry) for entry in json.loads(manifest))
-        package = TextPackage(source, None, files, archive)
-        if package.digest != package_hash:
-            raise ValueError
-    except (ValueError, TypeError) as exc:
-        raise ValueError("上游清单校验失败") from exc
-    _, report = preview.inspect_package(
-        InstallRequest("SKILL.md"), package.with_source(doc.source), None
-    )
-    if report.script_dependent:
-        raise ValueError("候选依赖原包随附脚本，当前仅支持纯文本技能")
-    return package_hash
-
-
-def _prepare(registry: SkillRegistry, request: str) -> _Plan:
-    match = re.fullmatch(r"(draft|patch)/([1-9][0-9]{0,18})", request)
+def release_target(request: str) -> tuple[str, int]:
+    match = re.fullmatch(r"(draft|patch|decision)/([1-9][0-9]{0,18})", request)
     if not match or int(match[2]) >= 2**63:
-        raise ValueError("请指定 draft/草稿编号 或 patch/补丁编号")
-    number = int(match[2])
-    current = edit = draft_id = patch_id = inventory = None
+        raise ValueError("请指定 draft/草稿编号、patch/补丁编号 或 decision/判定编号")
+    return match[1], int(match[2])
+
+
+def _prepare(
+    registry: SkillRegistry, request: str, policy: SkillPolicy | ReleasePolicy
+) -> _Plan:
+    kind, number = release_target(request)
+    current = edit = draft_id = patch_id = inventory = material = None
     scope = "project"
-    if match[1] == "draft":
+    if kind == "decision":
+        if not isinstance(policy, ReleasePolicy):
+            raise ValueError("请按当前完整发布策略复核判定")
+        decision, candidate = review_new(registry, number, policy=policy)
+        doc = candidate.document
+        validate_draft(doc)
+        (proposal,) = candidate.proposals
+        proof = [decision.id, decision.fingerprint, proposal.snapshot(registry)]
+        material = Material(
+            doc.source,
+            "turns",
+            json.dumps([{"turn_id": turn} for turn in proposal.sources]),
+        )
+        if registry.db.execute(
+            "SELECT 1 FROM skill_candidates WHERE workspace=? AND (name=? OR input_hash=?)",
+            (registry.workspace, doc.name, material.digest),
+        ).fetchone():
+            raise ValueError("已有同名或同内容草稿，请先核对")
+        summary = decision.describe() + "\n来源   " + proposal.counts
+        changes = ""
+        method = "model"
+    elif kind == "draft":
         draft_id = number
         name, kind, method, source = read_draft(registry, number)
         if draft_version(registry, number):
@@ -130,7 +126,7 @@ def _prepare(registry: SkillRegistry, request: str) -> _Plan:
             ).fetchone():
                 raise ValueError("请先处理该技能待发布的上游更新")
             if current.origin == "imported":
-                inventory = check_import(registry, current, doc)
+                inventory = preview.check_import(registry, current, doc)
                 summary += "\n仅更新托管副本，保留上游原件。"
         changes = source_diff(base.doc.source, doc.source, base.title, "待发布")
 
@@ -146,7 +142,7 @@ def _prepare(registry: SkillRegistry, request: str) -> _Plan:
     target = f"{scope}/{doc.name}"
     if current is None:
         if any(
-            item.ref == target or (draft_id and item.name == doc.name)
+            item.ref == target or ((draft_id or material) and item.name == doc.name)
             for item in registry.list(include_disabled=True)
         ):
             raise ValueError("同名技能已存在，请改为编辑现有技能")
@@ -200,16 +196,20 @@ def _prepare(registry: SkillRegistry, request: str) -> _Plan:
         patch_id,
         edit,
         author,
+        material,
     )
 
 
 def preview_release(
-    registry: SkillRegistry, request: str, *, policy: SkillPolicy = DEFAULT_SKILL_POLICY
+    registry: SkillRegistry,
+    request: str,
+    *,
+    policy: SkillPolicy | ReleasePolicy = DEFAULT_SKILL_POLICY,
 ) -> ReleasePreview:
-    policy.require_learning()
+    (policy.skills if isinstance(policy, ReleasePolicy) else policy).require_learning()
     if _receipt(registry, request):
         raise ValueError("该候选已经发布，请查看 /learn releases")
-    return _prepare(registry, request).preview
+    return _prepare(registry, request, policy).preview
 
 
 def _receipt(registry: SkillRegistry, request: str) -> tuple | None:
@@ -228,17 +228,17 @@ def publish_release(
     request: str,
     confirmation: str,
     *,
-    policy: SkillPolicy = DEFAULT_SKILL_POLICY,
+    policy: SkillPolicy | ReleasePolicy = DEFAULT_SKILL_POLICY,
 ) -> str:
     """Recompute the candidate under the publication lock without calling a model."""
-    policy.require_learning()
+    (policy.skills if isinstance(policy, ReleasePolicy) else policy).require_learning()
     if registry.db.in_transaction:
         raise ValueError("请在事务外发布技能")
     if prior := _receipt(registry, request):
         if prior[2] != confirmation:
             raise ValueError("该候选已发布，请核对发布记录")
         return f"已发布 {registry.get(prior[0]).ref} v{prior[1]}，未重复写入"
-    plan = _prepare(registry, request)
+    plan = _prepare(registry, request, policy)
     if confirmation != plan.preview.confirmation:
         raise ValueError("发布确认码不匹配，请重新预览")
     scope = plan.preview.target.split("/")[0]
@@ -247,9 +247,14 @@ def publish_release(
     ):
         if (
             _receipt(registry, request)
-            or _prepare(registry, request).preview != plan.preview
+            or _prepare(registry, request, policy).preview != plan.preview
         ):
             raise ValueError("发布内容或授权已变化，请重新预览")
+        draft_id = plan.draft_id
+        if plan.material:
+            # Reuse the same transitive withdrawal path as a manually taught
+            # draft. No copy exists before confirmation or on a failed write.
+            draft_id = insert_draft(registry, plan.material, plan.doc, method="model")
         item = registry._save(
             scope,
             plan.doc,
@@ -265,7 +270,7 @@ def publish_release(
             (
                 registry.workspace,
                 request,
-                plan.draft_id,
+                draft_id,
                 plan.patch_id,
                 item.id,
                 item.version,

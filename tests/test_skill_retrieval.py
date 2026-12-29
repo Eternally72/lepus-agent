@@ -71,8 +71,23 @@ class Library:
         return [hit.item.ref for hit in search_skills(self.registry, query, **kwargs)]
 
 
-class RetrievalTests(Library, unittest.TestCase):
-    def test_unique_alias_cost_stays_bounded_with_many_description_hits(self):
+class RetrievalTests(Library, unittest.IsolatedAsyncioTestCase):
+    def test_a_tag_in_the_description_survives_the_limit_and_is_not_an_alias(self):
+        query = "Please prepare release notes for the new edition of our manual"
+        for i in range(24):
+            self.add(f"neighbor-{i}", query)
+        tagged = self.add(
+            "procedure-recap",
+            "Create release notes",
+            metadata={"tags": ["Release notes"]},
+        )
+        self.add("other", "Organize photographs", categories=["Release notes"])
+        hits = search_skills(self.registry, query)
+        self.assertIn(tagged.ref, [hit.item.ref for hit in hits[:3]])
+        self.assertNotIn("project/other", [hit.item.ref for hit in hits])
+        self.assertFalse(next(hit for hit in hits if hit.item.ref == tagged.ref).strong)
+
+    async def test_unique_alias_cost_stays_bounded_with_many_description_hits(self):
         target = self.add("minutes", aliases=["访谈整理"])
         self.add("writing", aliases=["访谈撰稿"])
         self.add("cleanup", aliases=["文件整理"])
@@ -82,7 +97,7 @@ class RetrievalTests(Library, unittest.TestCase):
         ticks = []
         db.set_progress_handler(lambda: ticks.append(1), 100)
         try:
-            selected = suggest("开始访谈整理", self.registry, (), ToolPolicy())
+            selected = await suggest("开始访谈整理", self.registry, (), ToolPolicy())
         finally:
             db.set_progress_handler(None, 0)
         self.assertEqual(selected.ref, target.ref)
@@ -243,6 +258,27 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "未找到"):
             await self.turn("$nonexistent " + QUERY)
         self.assertEqual(self.complete.await_count, 2)
+
+    async def test_exact_short_topic_is_an_optional_summary_and_never_a_substring(self):
+        self.add(
+            "procedure-report",
+            "Prepare a build",
+            metadata={"tags": ["build"]},
+            body="PRIVATE-BODY",
+        )
+        for query in ("build", "Please schedule a build of the beta for next Friday"):
+            await self.turn(query)
+            self.assertIn("Prepare a build", self.selector().description)
+            self.assertNotIn("PRIVATE-BODY", self.selector().description)
+            self.assertNotIn("PRIVATE-BODY", self.messages()[0].content)
+        for query in (
+            "rebuild",
+            "Please translate build into Spanish",
+            "Don't use build",
+        ):
+            await self.turn(query)
+            self.assertIsNone(self.selector())
+            self.assertNotIn("PRIVATE-BODY", self.messages()[0].content)
 
     async def test_local_alias_collision_and_modified_file_still_require_checks(self):
         item = self.add("paper", body="PAPER-BODY")
@@ -448,7 +484,7 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
 
     async def test_short_request_limit_does_not_offer_the_selector(self):
         self.pair()
-        skill = suggest(QUERY, self.registry, (), ToolPolicy())
+        skill = await suggest(QUERY, self.registry, (), ToolPolicy())
         self.assertIsNotNone(skill)
         await run_turn(QUERY, self.provider, max_steps=2, skill=skill)
         self.assertFalse(self.complete.await_args.kwargs["tools"])

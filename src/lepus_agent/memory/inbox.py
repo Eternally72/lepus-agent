@@ -25,6 +25,29 @@ from .verbatim import separate_notes, supplements
 from .withdrawal import withdraw
 
 
+def _fragments(source: UserSource, exclusion: str | None) -> list[UserSource]:
+    """Never join two sides of an excluded instruction into a single quotation."""
+    if exclusion is None:
+        return [source]
+    text = source.text
+    try:
+        digest, start, stop = json.loads(exclusion)
+        if (
+            type(start) is not int
+            or type(stop) is not int
+            or not 0 <= start < stop <= len(text)
+            or not matches_digest(text, digest)
+        ):
+            return []
+    except ValueError, TypeError, RecursionError:
+        return []
+    return [
+        replace(source, original=text, text=part, offset=offset)
+        for offset, part in ((0, text[:start]), (stop, text[stop:]))
+        if part.strip()
+    ]
+
+
 def enqueue(
     db: sqlite3.Connection,
     workspace: str,
@@ -33,6 +56,7 @@ def enqueue(
     *,
     automatic: bool,
     raw_allowed: bool = False,
+    exclusion: tuple[int, int] | None = None,
 ) -> None:
     with write_transaction(db):
         source = UserSource.load(db, workspace, turn_id)
@@ -46,10 +70,27 @@ def enqueue(
                 "SELECT 1 FROM memory_sources WHERE turn_id=?", (turn_id,)
             ).fetchone()
         ):
-            db.execute(
+            mask = None
+            if exclusion is not None:
+                mask = json.dumps(
+                    [hashlib.sha256(source.text.encode()).hexdigest(), *exclusion]
+                )
+                if not _fragments(source, mask):
+                    return
+            inserted = db.execute(
                 "INSERT OR IGNORE INTO memory_inbox(turn_id,stated_at,automatic,raw_allowed) VALUES(?,?,?,?)",
-                (source.turn_id, stated_at, automatic, automatic and raw_allowed),
+                (
+                    source.turn_id,
+                    stated_at,
+                    automatic,
+                    automatic and raw_allowed and mask is None,
+                ),
             )
+            if inserted.rowcount and mask:
+                db.execute(
+                    "UPDATE memory_inbox SET exclusion=? WHERE turn_id=?",
+                    (mask, turn_id),
+                )
 
 
 def pending_count(db: sqlite3.Connection, workspace: str) -> int:
@@ -114,7 +155,7 @@ def recent(
         return summary
     now = store.now()
     rows = store.db.execute(
-        """SELECT t.turn_id FROM memory_inbox i JOIN turns t USING(turn_id)
+        """SELECT t.turn_id,i.exclusion FROM memory_inbox i JOIN turns t USING(turn_id)
         WHERE t.workspace=? AND t.session_id=? AND i.stated_at BETWEEN ? AND ?
         AND t.id <= (SELECT id FROM turns WHERE (workspace=? OR workspace IS NULL)
             AND session_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)
@@ -122,7 +163,7 @@ def recent(
         (store.workspace, sid, now - 7200, now, store.workspace, sid, replayed),
     )
     candidates = {}
-    for (key,) in rows:
+    for key, exclusion in rows:
         source = UserSource.load(store.db, store.workspace, key, session_id=sid)
         if (
             source
@@ -130,9 +171,10 @@ def recent(
             and len(source.text.encode()) <= 650
             and source.text not in summary
         ):
-            score = len(terms.intersection(query_terms(source.text)))
-            if score:
-                candidates[source.text] = score
+            for fragment in _fragments(source, exclusion):
+                score = len(terms.intersection(query_terms(fragment.text)))
+                if score:
+                    candidates[fragment.text] = score
     if not candidates:
         return summary
     quotes = sorted(candidates, key=candidates.get, reverse=True)[:2]
@@ -155,6 +197,11 @@ def _page(turn: Turn, position: int, available: int) -> Turn:
 
     def part(stop):
         return replace(turn, excerpt=text[position:stop], segment=(position, stop))
+
+    # The neighbors are optional. A narrow byte window can otherwise stall forever
+    # on the same offset, especially with multibyte text on both sides.
+    while turn.overlap and _size(part(position + 1)) > available * 2 // 3:
+        turn = replace(turn, overlap=turn.overlap // 2)
 
     lo = position
     hi = min(len(text), position + available)
@@ -216,9 +263,9 @@ def claim(
         batch = []
         answers = []
         automatic = None
-        for turn_id, stamp, mode, pos, answer in db.execute(
+        for turn_id, stamp, mode, pos, answer, exclusion in db.execute(
             """SELECT t.turn_id,i.stated_at,i.automatic,i.position,
-                json_extract(t.messages,'$[#-1].content')
+                json_extract(t.messages,'$[#-1].content'), i.exclusion
                 FROM memory_inbox i JOIN turns t USING(turn_id)
                 WHERE t.workspace=? AND t.session_id=? AND i.ready_at<=? ORDER BY t.id LIMIT ?""",
             (workspace, first[0], now, first[1]),
@@ -230,18 +277,36 @@ def claim(
             if not source or declined(source.text):
                 db.execute("DELETE FROM memory_inbox WHERE turn_id=?", (turn_id,))
                 continue
-            answer = answer if isinstance(answer, str) and not sensitive(answer) else ""
-            turn = Turn(source, stamp, "")
-            size = _size(turn)
+            # A mixed reply may repeat the entire original instruction.
+            answer = (
+                answer
+                if not exclusion and isinstance(answer, str) and not sensitive(answer)
+                else ""
+            )
+            parts = [
+                Turn(fragment, stamp, "")
+                for fragment in _fragments(source, exclusion)
+                if fragment.offset + len(fragment.text) > pos
+            ]
+            if not parts:
+                db.execute("DELETE FROM memory_inbox WHERE turn_id=?", (turn_id,))
+                continue
+            size = sum(map(_size, parts))
             if pos or size > max_bytes:
                 if batch:
                     break
-                turn = _page(turn, pos, max_bytes)
+                first_part = parts[0]
+                turn = _page(
+                    first_part, max(0, pos - first_part.source.offset), max_bytes
+                )
+                if len(parts) > 1:
+                    turn = replace(turn, resume_at=parts[1].source.offset)
+                parts = [turn]
                 size = _size(turn)
             max_bytes -= size
-            batch.append(turn)
-            answers.append(answer)
-            if turn.segment:
+            batch.extend(parts)
+            answers.extend([answer] * len(parts))
+            if parts[-1].segment:
                 break
         db.executemany(
             """UPDATE memory_inbox SET lease=?,ready_at=? WHERE turn_id=?""",
@@ -284,16 +349,12 @@ class Decisions:
     """Per-batch reasons referenced by local source numbers. No message content."""
 
     def __init__(self, turns):
-        self.indices = {
-            t.source.turn_id: i for i, t in enumerate(turns, 1) if t.prior is None
-        }
+        self.indices = {t.source: i for i, t in enumerate(turns, 1) if t.prior is None}
         self.rows = []
         self.seen = set()
 
     def record(self, sources, reason):
-        ids = sorted(
-            {self.indices[t.source.turn_id] for t in sources if t.prior is None}
-        )
+        ids = sorted({self.indices[t.source] for t in sources if t.prior is None})
         self.seen.update(ids)
         self.rows.append({"sources": ids, "reason": reason})
 
@@ -342,13 +403,12 @@ def complete(
         if policy.read == "auto":
             drafts = changes(store, ordinary, drafts)
         if automatic:
-            covered = {t.source.turn_id for d in drafts for t in d.turns}
+            covered = {t.source for d in drafts for t in d.turns}
             for t in ordinary:
-                key = t.source.turn_id
                 if (
                     t.prior is None
-                    and key not in covered
-                    and decisions.indices[key] not in decisions.seen
+                    and t.source not in covered
+                    and decisions.indices[t.source] not in decisions.seen
                 ):
                     drafts.extend(supplements(t, policy.extraction.max_candidates))
             drafts.extend(notes)
@@ -366,7 +426,8 @@ def complete(
                 and all(targets[m.id] == 1 for m in d.decision.targets)
             ):
                 evidence = tuple(
-                    (t.source.turn_id, t.segment, t.quote) for t in d.turns
+                    (t.source.turn_id, t.source.offset, t.segment, t.quote)
+                    for t in d.turns
                 )
                 if evidence in seen:
                     decisions.record(d.turns, "duplicate")
@@ -434,16 +495,19 @@ def complete(
                     key in allowed
                     and not t.segment
                     and t.prior is None
-                    and decisions.indices[key] not in decisions.seen
+                    and decisions.indices[t.source] not in decisions.seen
                     and raw.register(db, t.source, t.stated_at)
                 ):
                     decisions.record([t], "raw_index")
         for t in turns:
+            position = t.resume_at
             if t.segment and t.segment[1] < len(t.source.text):
+                position = t.source.offset + t.segment[1]
+            if position:
                 db.execute(
                     """UPDATE memory_inbox SET position=?, lease=NULL,ready_at=0,attempts=0
                     WHERE turn_id=? AND lease=?""",
-                    (t.segment[1], t.source.turn_id, lease),
+                    (position, t.source.turn_id, lease),
                 )
         db.execute("DELETE FROM memory_inbox WHERE lease=?", (lease,))
         return saved, count

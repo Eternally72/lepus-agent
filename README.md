@@ -76,6 +76,7 @@ lepus-tui --session atlas
 | [查看任务进度和检查点](docs/usage.md#任务状态与检查点) | `/tasks` |
 | [查看记忆来源](docs/session-memory.md) | `/episodes`、`/connections`、`/profile` |
 | [把最近一轮问答保存为技能草稿](docs/skills.md#创建技能草稿) | `/learn --turns last` |
+| [查看记忆候选、技能提案和重复的文件操作](docs/skill-learning.md#在对话里教步骤) | `/learn inbox` |
 | [检查 Linux 隔离环境](docs/usage.md#断网沙箱) | `/sandbox` |
 
 搜索前会显示准备发送的关键词。打开应用或链接时，Lepus 会请你确认目标。技能沿用当前任务的工具权限。

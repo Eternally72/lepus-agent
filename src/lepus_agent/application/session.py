@@ -24,6 +24,9 @@ from lepus_agent.tasks.checkpoints import record_checkpoint
 class AgentSession(SessionHistory):
     """A conversation with the application projections enabled."""
 
+    # Capture the outcome before a one-turn skip resets to "on".
+    collection_allowed = False
+
     def replay_inputs(self, count: int) -> list[Source]:
         """Read current sources for callers outside a running turn."""
         return capture_replay(
@@ -38,6 +41,7 @@ class AgentSession(SessionHistory):
         citations: Sequence[Citation] = (),
         repeated_turn_ids: Sequence[str] = (),
         initial_prompt: str | None = None,
+        exclusion: tuple[int, int] | None = None,
         enqueue_at: float | None = None,
         automatic: bool = False,
         raw_allowed: bool = False,
@@ -62,11 +66,11 @@ class AgentSession(SessionHistory):
                 bind_citations(self.db, event.turn_id, citations, repeated_turn_ids)
                 if select and self.workspace:
                     select_session(self.db, self.workspace, self.session_id)
-                if (
-                    self.workspace
+                self.collection_allowed = (
+                    self.workspace is not None
                     and allow_completed_turn(self.db, self.workspace, self.session_id)
-                    and enqueue_at is not None
-                ):
+                )
+                if self.collection_allowed and enqueue_at is not None:
                     if automatic:
                         cited(self.db, self.workspace, used, enqueue_at)
                     if prediction:
@@ -78,6 +82,7 @@ class AgentSession(SessionHistory):
                         enqueue_at,
                         automatic=automatic,
                         raw_allowed=raw_allowed,
+                        exclusion=exclusion,
                     )
             if self.workspace is not None:
                 record_usage(self.db, str(self.workspace), event)

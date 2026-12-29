@@ -245,6 +245,27 @@ def _existing(
     return None
 
 
+def insert_draft(
+    registry: SkillRegistry, material: Material, doc: SkillDocument, *, method: str
+) -> int:
+    """Record a checked draft in the same transaction as its source validation."""
+    return registry.db.execute(
+        """INSERT INTO skill_candidates(workspace,name,source,content_hash,input_hash,kind,evidence,method,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
+        (
+            registry.workspace,
+            doc.name,
+            doc.source,
+            doc.content_hash,
+            material.digest,
+            material.kind,
+            material.evidence,
+            method,
+            time(),
+        ),
+    ).lastrowid
+
+
 async def create_draft(
     registry: SkillRegistry,
     material: Material,
@@ -273,21 +294,9 @@ async def create_draft(
             _check_turns(registry, material.evidence)
         if existing := _existing(registry, material, doc.name, doc):
             return existing
-        draft_id = registry.db.execute(
-            """INSERT INTO skill_candidates(workspace,name,source,content_hash,input_hash,kind,evidence,method,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
-            (
-                registry.workspace,
-                doc.name,
-                doc.source,
-                doc.content_hash,
-                material.digest,
-                material.kind,
-                material.evidence,
-                "model" if generate else "local",
-                time(),
-            ),
-        ).lastrowid
+        draft_id = insert_draft(
+            registry, material, doc, method="model" if generate else "local"
+        )
         result = show_draft(registry, draft_id)
     if matches:
         return (

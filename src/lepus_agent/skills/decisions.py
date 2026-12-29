@@ -28,6 +28,7 @@ class ReleaseDecision:
     reports: tuple[int, ...]
     reasons: tuple[str, ...]
     policy: str
+    new_skill: bool = False
 
     @property
     def label(self) -> str:
@@ -41,6 +42,8 @@ class ReleaseDecision:
             if self.verdict == "eligible" and config.get("learning") == "auto"
             else ""
         )
+        if self.new_skill and self.verdict == "review":
+            hint = f"预览并核对新技能   /learn publish decision/{self.id}"
         return plain(
             "\n".join(
                 [
@@ -104,6 +107,7 @@ def _compute(
         tuple(r.id for r in reports),
         findings.reasons,
         snapshot,
+        new_skill=candidate.base is None,
     )
     if current:
         registry._check_file(current)
@@ -153,6 +157,16 @@ def load_decision(
     registry: SkillRegistry, number: int, *, policy: ReleasePolicy
 ) -> ReleaseDecision:
     return _recheck(registry, number, policy)[0]
+
+
+def review_new(
+    registry: SkillRegistry, number: int, *, policy: ReleasePolicy
+) -> tuple[ReleaseDecision, SkillCandidate]:
+    """Only a new project skill may use the manual creation path."""
+    decision, candidate = _recheck(registry, number, policy)
+    if decision.verdict != "review" or candidate.base is not None:
+        raise ValueError("只能人工发布待审核的新建项目技能，不能覆盖现有技能")
+    return decision, candidate
 
 
 def require_eligible(

@@ -70,11 +70,18 @@ from .schedules.store import (
 )
 from .sessions.execution import ExecutionEntry, read_execution
 from .shared.references import MemoryReference
+from .skills.assessments import evaluate as evaluate_skill_candidate
+from .skills.decisions import judge_release as judge_skill_release
+from .skills.generation import generate as generate_skill_candidate
+from .skills.judgment import ReleasePolicy as SkillReleasePolicy
 from .skills.learning import create_draft as create_skill_draft
 from .skills.learning import from_turns as skill_material_from_turns
 from .skills.policy import SkillPolicy
+from .skills.proposals import proposals as skill_proposals
 from .skills.releases import preview_release as preview_skill_release
 from .skills.releases import publish_release as publish_skill
+from .skills.reviews import decide as decide_skill_proposal
+from .skills.reviews import pending as pending_skill_reviews
 from .tasks.controls import resolve_task
 from .tasks.history import Checkpoint, Task, ToolReceipt, list_tasks, read_task
 from .tasks.snapshots import TaskPaused, request_pause
@@ -91,6 +98,7 @@ from .tools.plugins.store import (
 from .tools.sandbox.backend import SandboxStatus, SandboxUnavailable, sandbox_status
 from .tools.sandbox.review import review_sandbox
 from .tools.sandbox.runner import SandboxResult, run_sandbox
+from .tools.workflows.discovery import WorkflowSuggestion, suggest_workflows
 from .tools.workflows.evaluation import (
     WorkflowEvaluation,
     evaluate_workflow,
@@ -163,6 +171,7 @@ __all__ = [
     "Settings",
     "Signals",
     "SkillPolicy",
+    "SkillReleasePolicy",
     "StepLimitExceeded",
     "Task",
     "TaskPaused",
@@ -187,6 +196,7 @@ __all__ = [
     "WorkflowEvaluation",
     "WorkflowRelease",
     "WorkflowStep",
+    "WorkflowSuggestion",
     "active_workflows",
     "assess",
     "automatic_changes",
@@ -195,11 +205,15 @@ __all__ = [
     "create_schedule",
     "create_skill_draft",
     "decide",
+    "decide_skill_proposal",
     "declare",
     "discard_task",
     "disconnect",
+    "evaluate_skill_candidate",
     "evaluate_workflow",
+    "generate_skill_candidate",
     "install_plugin",
+    "judge_skill_release",
     "list_plugins",
     "list_runs",
     "list_schedule_runs",
@@ -213,6 +227,7 @@ __all__ = [
     "openai_provider",
     "pause_schedule",
     "pending",
+    "pending_skill_reviews",
     "prediction_feedback",
     "preview_skill_release",
     "profiles",
@@ -243,6 +258,8 @@ __all__ = [
     "session_memory",
     "set_plugin_enabled",
     "skill_material_from_turns",
+    "skill_proposals",
+    "suggest_workflows",
     "token_balance",
     "tool_grants",
     "undo_automatic",

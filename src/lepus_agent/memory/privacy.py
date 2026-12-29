@@ -8,9 +8,9 @@ from lepus_agent.storage.transaction import write_transaction
 
 _REFUSAL = re.compile(
     r"(?:别|不要|不用|无需|不许|禁止|请勿|不必|不想让你)(?:再|帮我|替我|给我|把.{1,18}?)?"
-    r"(?:记|存|保存|写入|留档|留存)|忘掉|忘记|遗忘|删除记忆|"
+    r"(?:记|存|保存|写入|留档|留存|学习?|提炼成技能)|忘掉|忘记|遗忘|删除记忆|"
     # A compound adjective cannot issue a command. Still scan the rest of the turn.
-    r"\b(?:(?<!\bfire-and-)forget|(?:do not|don['’]t|never)\s+(?:remember|save|store|record|memorize))\b",
+    r"\b(?:(?<!\bfire-and-)forget|(?:do not|don['’]t|never)\s+(?:remember|save|store|record|memorize|learn))\b",
     re.IGNORECASE,
 )
 
@@ -25,6 +25,11 @@ def session_collection(
     """A local restriction only. Enabling cannot override the runtime write policy."""
     key = (str(workspace.resolve()), session_id)
     if mode is None:
+        # Profiles predating the collection switch have no local override.
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_collection'"
+        ).fetchone():
+            return "on"
         row = db.execute(
             "SELECT mode FROM memory_collection WHERE workspace=? AND session_id=?", key
         ).fetchone()
@@ -60,11 +65,6 @@ def session_collection(
 def allow_completed_turn(
     db: sqlite3.Connection, workspace: Path, session_id: str
 ) -> bool:
-    # Profiles predating the collection switch cannot have a per-session override.
-    if not db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_collection'"
-    ).fetchone():
-        return True
     mode = session_collection(db, workspace, session_id)
     if mode == "skip":
         session_collection(db, workspace, session_id, "on")

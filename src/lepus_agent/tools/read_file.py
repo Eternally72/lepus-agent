@@ -78,5 +78,6 @@ def _reader(load: Callable[[str], tuple[Path, bytes]]) -> Tool:
         ),
         read_file,
         Permission.ALLOW,
+        final_answer_on_limit=True,
         effect="read",
     )

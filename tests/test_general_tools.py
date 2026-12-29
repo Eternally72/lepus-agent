@@ -406,6 +406,28 @@ class GeneralToolsTests(unittest.IsolatedAsyncioTestCase):
         for error in provider.results[2:]:
             self.assertIn("工具调用失败", error)
 
+    async def test_search_can_target_one_visible_file_without_scanning_neighbors(self):
+        # The model supplied a filename as path, plus a directory-only name filter.
+        (self.root / "移交清单.md").write_text("说明\n未结事项：清扫记录")
+        (self.root / "other.txt").write_text("未结事项：邻接文件")
+        (self.root / ".env").write_text("未结事项：禁止读取")
+        (self.root / "alias").symlink_to("other.txt")
+        file = {"path": "移交清单.md", "query": "未结事项"}
+        provider = await self.run_calls(
+            ("search_text", {**file, "pattern": "未结事项"}),
+            ("search_text", {**file, "limit": 1}),
+            ("list_files", {"path": "移交清单.md"}),
+            ("search_files", {"path": "移交清单.md", "pattern": "*"}),
+            ("search_text", {**file, "path": "alias"}),
+            ("search_text", {**file, "path": ".env"}),
+        )
+        self.assertEqual(
+            provider.results[:2], ["移交清单.md:2: 未结事项：清扫记录"] * 2
+        )
+        self.assertEqual(len(provider.results), 6)
+        for denial in provider.results[2:]:
+            self.assertIn("工具调用失败", denial)
+
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.home = self.root / "private-profile"

@@ -173,6 +173,21 @@ class SkillRegistry:
         where = "" if include_disabled else " AND s.enabled=1"
         return self._entries(where + " ORDER BY s.name,s.workspace")
 
+    def lessons(self) -> Iterator[tuple[SkillInfo, str]]:
+        """Read a bounded set of enabled, local procedures without touching files."""
+        rows = self.db.execute(
+            self._versions
+            + """ AND s.workspace=? AND s.origin='learned' AND s.status='ready'
+                  AND s.enabled=1 AND v.categories!='[]' AND length(v.source)<=8192
+                  ORDER BY v.created_at DESC,s.id DESC LIMIT 64""",
+            (self.workspace, self.workspace),
+        )
+        for row in rows:
+            item = self._item(row)
+            source = row[-3]
+            if item.categories and text_hash(source) == item.content_hash:
+                yield item, source
+
     def withdrawn(
         self, *, skill_id: int | None = None, draft_id: int | None = None
     ) -> bool:

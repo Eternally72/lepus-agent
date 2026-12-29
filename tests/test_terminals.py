@@ -28,6 +28,78 @@ from lepus_agent.tools import ToolCall
 
 
 class TerminalTests(unittest.IsolatedAsyncioTestCase):
+    async def repeated_reads(self):
+        from lepus_agent import api
+        from tests.test_general_tools import Scenario
+
+        os.environ["LEPUS_SKILL_LEARNING"] = "auto"
+        Path("guide.txt").write_text("仅供本地核对的文件正文")
+        scope = {"home": self.home, "workspace": Path.cwd()}
+        for _ in range(2):
+            await api.run_agent(
+                "检查 guide.txt",
+                Scenario(("list_files", {}), ("read_file", {"path": "guide.txt"})),
+                **scope,
+                policy=api.ToolPolicy(
+                    api.tool_grants("workspace,workflows"),
+                    confirm=AsyncMock(return_value=False),
+                ),
+                skill_policy=api.SkillPolicy(learning="auto"),
+            )
+        return api.suggest_workflows(**scope)[0].code
+
+    def test_cli_discovery_needs_no_key_and_creates_nothing(self):
+        from lepus_agent import api
+
+        code = asyncio.run(self.repeated_reads())
+        del os.environ["LEPUS_API_KEY"]
+        with (
+            patch("sys.argv", ["lepus", "/workflow discover"]),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("list_files → read_file", out.getvalue())
+        self.assertIn("1 2 --authorize", out.getvalue())
+        self.assertNotIn("guide.txt", out.getvalue())
+        self.assertIn(f"/workflow discover {code}", out.getvalue())
+        with (
+            patch("sys.argv", ["lepus", f"/workflow discover {code}"]),
+            redirect_stdout(io.StringIO()) as detail,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertIn("guide.txt", detail.getvalue())
+        self.assertNotIn("仅供本地核对的文件正文", detail.getvalue())
+        self.assertFalse(api.list_workflows(home=self.home, workspace=Path.cwd()))
+        self.complete.assert_not_awaited()
+
+    async def test_tui_suggested_workflow_previews_inputs_only_to_reviewer(self):
+        from textual.widgets import Static
+
+        from lepus_agent import api
+
+        args = json.dumps({"suggestion": await self.repeated_reads(), "name": "guide"})
+        app = LepusApp(Conversation("suggestion"))
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(ToolCall("p", "workflow_propose", args),)),
+            AssistantMessage("ok"),
+        ]
+        async with app.run_test() as pilot:
+            app.editor.load_text("检查 guide.txt")
+            await pilot.press("enter")
+            for _ in range(50):
+                if isinstance(app.screen, Approval):
+                    break
+                await pilot.pause(0.04)
+            self.assertIsInstance(app.screen, Approval)
+            preview = str([w.content for w in app.screen.query(Static)])
+            self.assertIn("guide.txt", preview)
+            self.assertIn("#1 #2", preview)
+            self.assertNotIn("仅供本地核对的文件正文", preview)
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertIn("拒绝", self.complete.await_args.args[0][-1].content)
+        self.assertFalse(api.list_workflows(home=self.home, workspace=Path.cwd()))
+
     async def test_tui_workflow_evaluate_publish_and_approval_preview(self):
         from textual.widgets import Static
 

@@ -6,15 +6,15 @@ import json
 import logging
 import re
 import sqlite3
-from functools import lru_cache
 from pathlib import Path
 
+from lepus_agent.shared.embedding import REVISION
+from lepus_agent.shared.embedding import encoder as _encoder
 from lepus_agent.shared.lexical import normalize
 from lepus_agent.storage.transaction import write_transaction
 
 from . import raw
 from .dialogue import exploratory
-from .embedding import REVISION, Encoder
 from .identifiers import IDENTIFIER
 from .lexical import card_ranks, fused_order
 from .routing import ReadFocus
@@ -25,11 +25,6 @@ RAW_INDEX = REVISION + ":passages-v1"
 CARD_INDEX = REVISION + ":topics-v1"
 _SENTENCES = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
 _PASSAGE_FLOOR = 0.45
-
-
-@lru_cache(maxsize=2)
-def _encoder(path):
-    return Encoder(path)
 
 
 def _passages(text):

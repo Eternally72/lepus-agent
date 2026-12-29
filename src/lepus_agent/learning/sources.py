@@ -38,6 +38,8 @@ class UserSource:
     session_id: str
     turn_id: str
     text: str = field(repr=False)
+    original: str | None = field(default=None, repr=False)
+    offset: int = 0
 
     @classmethod
     def load(
@@ -60,8 +62,13 @@ class UserSource:
         return cls(workspace, row[0], turn_id, row[1])
 
     def current(self, db: sqlite3.Connection) -> bool:
-        return self == UserSource.load(
+        current = UserSource.load(
             db, self.workspace, self.turn_id, session_id=self.session_id
+        )
+        return (
+            current is not None
+            and current.text == (self.original or self.text)
+            and (current.text[self.offset : self.offset + len(self.text)] == self.text)
         )
 
 

@@ -110,6 +110,10 @@ MIGRATIONS = (
     memory.PREDICTION_FEEDBACK,
     memory.SESSION_EVIDENCE,
     memory.ENTITY_MENTIONS,
+    memory.INBOX_EXCLUSION,
+    workflows.DEMONSTRATIONS,
+    workflows.LOOKUP + lineage.WORKFLOW_INVALIDATION,
+    skills.TEACHING_SELECTION,
 )
 
 

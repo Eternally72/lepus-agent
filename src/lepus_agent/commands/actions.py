@@ -69,6 +69,7 @@ _GROUPS = {
         "remove": "移除插件 编号",
     },
     "/workflow": {
+        "discover": "查看可复用的只读操作",
         "list": "查看工作流候选",
         "show": "查看详情 候选编号",
         "propose": "提出候选 名称 任务编号 任务编号 --authorize",
@@ -90,7 +91,7 @@ _GROUPS = {
     },
     "/skills": _SKILLS,
     "/learn": {
-        "inbox": "查看待审记忆与技能提案",
+        "inbox": "查看记忆、技能与工作流的待审项",
         "turns": "查看最近会话轮次",
         "observations": "查看学习观察",
         "proposals": "查看学习建议",
@@ -123,7 +124,7 @@ _GROUPS = {
         "revise": "修订补丁 编号 新正文",
         "approve": "批准补丁 编号",
         "reject": "拒绝补丁 编号",
-        "publish": "预览并发布 draft/编号 或 patch/编号",
+        "publish": "预览并发布 draft/编号、patch/编号 或 decision/编号",
         "releases": "查看发布记录",
     },
 }

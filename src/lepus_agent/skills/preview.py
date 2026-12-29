@@ -1,17 +1,22 @@
 """Local, bounded inspection of text-only skill packages. Never a model message."""
 
+import json
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from lepus_agent.storage.transaction import write_transaction
 
 from .loader import parse_skill
-from .models import SkillDocument
+from .models import SkillDocument, text_hash
 from .policy import required_tools
 from .sources import InstallRequest, PackageFile, TextPackage
+
+if TYPE_CHECKING:
+    from .store import SkillInfo, SkillRegistry
 
 # Bump independently when detection or the text-only acceptance rules change.
 CHECKER_VERSION = "1"
@@ -184,6 +189,39 @@ def inspect_package(
         script_dependent=_check_scripts(db, package, doc, scripts),
     )
     return doc, preview
+
+
+def check_import(
+    registry: SkillRegistry, item: SkillInfo, doc: SkillDocument
+) -> str | None:
+    """Check the new instructions against the original package's sidecar inventory."""
+    row = registry.db.execute(
+        """SELECT p.source,p.content_hash,p.manifest,p.archive_hash,p.package_hash
+           FROM skill_sources s LEFT JOIN skill_packages p ON s.id=p.source_id
+           WHERE s.skill_id=? AND s.status='installed' AND s.version<=?
+           ORDER BY s.version DESC LIMIT 1""",
+        (item.id, item.version),
+    ).fetchone()
+    if row is None:
+        return None  # A manually registered text file has no package.
+    source, digest, manifest, archive, package_hash = row
+    if source is None or text_hash(source) != digest:
+        raise ValueError("上游原文校验失败")
+    if manifest is None and package_hash is None:
+        return digest  # A v10 import predates inventories.
+    try:
+        files = tuple(PackageFile(*entry) for entry in json.loads(manifest))
+        package = TextPackage(source, None, files, archive)
+        if package.digest != package_hash:
+            raise ValueError
+    except (ValueError, TypeError) as exc:
+        raise ValueError("上游清单校验失败") from exc
+    _, report = inspect_package(
+        InstallRequest("SKILL.md"), package.with_source(doc.source), None
+    )
+    if report.script_dependent:
+        raise ValueError("候选依赖原包随附脚本，当前仅支持纯文本技能")
+    return package_hash
 
 
 async def preview_skill(

@@ -50,6 +50,7 @@ class SkillMatch:
     score: float
     reason: str
     strong: bool
+    topic: str = ""
 
 
 def _literal(query: str, label: str) -> bool:
@@ -76,13 +77,20 @@ def _score(
     metadata = terms(" ".join((item.name, *aliases, item.description)))
     primary = words.intersection(metadata) | words.intersection(conditions.split())
     hits = primary | words.intersection(body.split())
-    # A solitary token or a category match is too weak to offer instructions.
+    coverage = len(primary) / len(words)
+    # A named topic repeated in the description can surface a summary even
+    # in a long request. It never authorizes loading the body like an alias.
+    if reason == "lexical" and primary and item.categories:
+        description = normalize(item.description)
+        for topic in item.categories:
+            if _literal(query, topic) and _literal(description, topic):
+                return SkillMatch(item, 70 + 10 * coverage, reason, False, topic)
+    # A solitary token or a category alone is too weak.
     if reason == "lexical" and (
         (len(primary) < 2 and len(hits) < 3) or len(hits) / len(words) < 0.25
     ):
         return None
     category = words.intersection(terms(" ".join(item.categories)))
-    coverage = len(primary) / len(words)
     score = 50 * coverage + 20 * len(hits) / len(words) + min(10, 5 * len(category))
     if reason != "lexical":
         score += 100
@@ -153,6 +161,9 @@ def search_skills(
                OR EXISTS (SELECT 1 FROM json_each(v.aliases) WHERE instr(:query,lower(value))>0)
                OR EXISTS (SELECT 1 FROM json_each(s.local_aliases) WHERE instr(:query,lower(value))>0)
              ) DESC,
+             EXISTS (SELECT 1 FROM json_each(v.categories)
+                     WHERE length(value)>1 AND instr(:query,lower(value))>0
+                       AND instr(lower(v.description),lower(value))>0) DESC,
              bm25(skill_fts,12,10,5,5,2,1), s.name, s.workspace
            LIMIT :max_hits""",
         {
