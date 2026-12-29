@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Timer
@@ -39,6 +40,7 @@ class MemoryMaintenance:
         policy = MemoryPolicy.from_values(values | (self.options or {}), terminal=True)
         if not policy.collects_sessions:
             return "整理需要开启记忆读取，并设置 --memory-write auto 或 review"
+        manual = min_age == 0
         catch_up = min_age is None and policy.write == "auto"
         if min_age is None:
             min_age = IDLE_SECONDS if policy.write == "auto" else 0
@@ -56,7 +58,6 @@ class MemoryMaintenance:
         # Per-run quotas cover one extraction. Only catch up in unmetered,
         # idle background work, rechecking grants before each new lease.
         batches = 3 if catch_up and settings.limits is None else 1
-        count = 0
         async with cli.openai_provider(settings) as provider:
             for i in range(batches):
                 if i and (
@@ -75,7 +76,7 @@ class MemoryMaintenance:
                 ):
                     break
                 current = {}
-                count += await consolidate_memory(
+                await consolidate_memory(
                     provider,
                     home=self.home,
                     workspace=self.workspace,
@@ -90,8 +91,6 @@ class MemoryMaintenance:
                 )
                 for key in stats:
                     stats[key] += current.get(key, 0)
-        if not count and not stats.get("archived") and not stats["raw_indexed"]:
-            return "本批没有新增记忆"
         parts = []
         if stats.get("archived"):
             parts.append(f"归档 {stats['archived']} 条旧事件")
@@ -101,6 +100,17 @@ class MemoryMaintenance:
             parts.append(f"已索引 {stats['raw_indexed']} 条提问，仅供检索参考")
         if stats["pending"]:
             parts.append(f"待审核 {stats['pending']} 条")
+        if not parts:
+            parts.append("本批没有新增记忆")
+        if manual:
+            # Keep the completed batch visible even if the follow-up read fails.
+            try:
+                if maintenance_due(
+                    self.home, self.workspace, policy, min_age=0, queue_only=True
+                ):
+                    parts.append("还有对话待整理，可再次运行 /consolidate")
+            except sqlite3.Error, OSError, ValueError:
+                logger.debug("暂时无法检查下一批对话", exc_info=True)
         return " · ".join(parts)
 
     async def check(self, *, min_age: float | None = None) -> None:

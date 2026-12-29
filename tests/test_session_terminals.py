@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import os
+import sqlite3
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -143,6 +144,51 @@ class TerminalMemoryTests(unittest.IsolatedAsyncioTestCase):
         chat.review(chat.candidates()[0].id, approve=True)
         self.assertIn("周末去机场", self.run_cli("/episodes"))
         self.assertIn("暂无", self.run_cli("/connections"))
+        self.assertEqual(self.complete.await_count, 2)
+
+    def test_cli_manual_consolidation_reports_the_next_batch_without_running_it(self):
+        self.run_cli("--session", "first", "周末去机场。")
+        self.run_cli("--session", "second", "我家在南城。")
+        self.complete.return_value = DRAFT
+        first = self.run_cli("/consolidate")
+        self.assertIn("自动保存 1 条", first)
+        self.assertIn("/consolidate", first)
+        self.assertNotIn("南城", first)
+        self.assertNotIn("second", first)
+        self.assertEqual(self.complete.await_count, 3)
+        self.assertIn("待整理 1", self.run_cli("/episodes"))
+        self.complete.return_value = api.AssistantMessage('{"episodes":[]}')
+        self.assertNotIn("/consolidate", self.run_cli("/consolidate"))
+        self.assertIn("待整理 0", self.run_cli("/episodes"))
+        self.assertEqual(self.complete.await_count, 4)
+
+    async def test_tui_an_empty_batch_can_still_leave_more_work(self):
+        for session in ("first", "second"):
+            await Conversation(session, {}).send(
+                "去机场。", AsyncMock(), lambda _: None
+            )
+        self.complete.return_value = api.AssistantMessage('{"episodes":[]}')
+        app = LepusApp(Conversation("second", {}))
+        async with app.run_test(size=(82, 25)) as pilot:
+            app.editor.load_text("/consolidate")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("本批没有新增记忆", app.screen.text)
+            self.assertIn("/consolidate", app.screen.text)
+            self.assertEqual(self.complete.await_count, 3)
+
+    def test_cli_next_batch_check_is_local_and_cannot_mask_a_commit(self):
+        self.run_cli("周末去机场。")
+        self.complete.return_value = DRAFT
+        with patch(
+            "lepus_agent.commands.maintenance.maintenance_due",
+            side_effect=[True, sqlite3.OperationalError("busy")],
+        ) as check:
+            report = self.run_cli("/consolidate")
+        self.assertTrue(check.call_args.kwargs["queue_only"])
+        self.assertIn("自动保存 1 条", report)
+        self.assertNotIn("/consolidate", report)
+        self.assertIn("周末去机场", self.run_cli("/episodes"))
         self.assertEqual(self.complete.await_count, 2)
 
     def test_both_terminals_show_the_cited_relationship_locally(self):
@@ -490,7 +536,9 @@ class TerminalMemoryTests(unittest.IsolatedAsyncioTestCase):
             "周末去机场。", AsyncMock(), lambda _: None
         )
         self.complete.return_value = DRAFT
-        self.assertIn("自动保存 1 条", await chat.memory_jobs.run())
+        report = await chat.memory_jobs.run()
+        self.assertIn("自动保存 1 条", report)
+        self.assertNotIn("/consolidate", report)
         self.assertIn("待整理 2", chat.session_details("episodes"))
         self.assertIn("周末去机场", chat.session_details("episodes"))
 
