@@ -23,7 +23,7 @@ LEPUS_SKILL_ACTIVATION=auto
 
 | 内容 | 后续用途 | 在哪里核对 |
 | --- | --- | --- |
-| 联系人 | 按记忆设置整理为有原话依据的事实 | `/consolidate` 后看 `/episodes` |
+| 联系人 | 按记忆设置整理为有原话依据的事实 | `/episodes` 看原话。手动运行 `/consolidate` 每次只整理一批，若先处理了上个会话，可按提示继续 |
 | 交接日报的三步要求 | 模型从本轮发言逐字选取场景和 2 至 6 个有序步骤 | `/learn proposals all` 查看证据和缺口 |
 | 列目录、读文件 | 如果两次完成了相同的只读操作，可以提议保存为[工作流](usage.md#工具学习) | `/workflow discover` |
 
