@@ -95,7 +95,9 @@ class ToolPolicy:
             return Permission.DENY
         if name not in _OPTIONAL:
             return None
-        if name == "schedule_followup" and self.confirm is None:
+        # Browser history belongs to this turn. Without approval for opening
+        # the first page there is no history to navigate.
+        if name in {"schedule_followup", "browser_back"} and self.confirm is None:
             return Permission.DENY
         if name == "web_search" and not (self.search_url or "").strip():
             return Permission.DENY
