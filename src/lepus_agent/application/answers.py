@@ -1,12 +1,64 @@
-"""Expose actual search destinations even if the response omits its links."""
+"""Reconcile user-facing answers with the tools that actually ran."""
 
+import re
 from dataclasses import replace
 
 from lepus_agent.core.loop import TurnResult
+from lepus_agent.learning.teaching import TOOL
 from lepus_agent.provider.base import AssistantMessage
 from lepus_agent.shared.links import destinations
+from lepus_agent.tasks.verification import claims_release
 from lepus_agent.tools import ToolResult
 from lepus_agent.tools.search import RESULT_LINK
+
+
+def _answer(result: TurnResult, text: str) -> TurnResult:
+    final = result.messages[-1]
+    if result.answer == text or not isinstance(final, AssistantMessage):
+        return result
+    return replace(
+        result,
+        answer=text,
+        messages=(
+            *result.messages[:-1],
+            replace(final, content=text, reasoning_content=None),
+        ),
+    )
+
+
+def with_learning_status(result: TurnResult, *, deferred: bool) -> TurnResult:
+    """These tools can only suggest. Preserve unrelated results in the same reply."""
+    names = {
+        call.name
+        for msg in result.messages
+        if isinstance(msg, AssistantMessage)
+        for call in msg.tool_calls
+    }
+    lesson = deferred or TOOL in names
+    workflow = "workflow_propose" in names
+    if not (lesson or workflow):
+        return result
+    notices = []
+    keep = []
+    for part in re.split(r"(?<=[。！？])|(?<=[.!?])(?=\s)|(?<=\n)", result.answer):
+        if (
+            workflow
+            and re.search(r"工作流|\bworkflow\b", part, re.IGNORECASE)
+            and claims_release(part)
+        ):
+            notices.append("本轮未发布工作流。请用 /workflow list 查看候选。")
+        elif (
+            lesson
+            and re.search(r"技能|\bskill\b", part, re.IGNORECASE)
+            and claims_release(part, creation=True)
+        ):
+            notices.append("本轮未发布技能。请用 /learn proposals all 核对学习进度。")
+        else:
+            keep.append(part)
+    if not notices:
+        return result
+    parts = ["".join(keep).strip(), *dict.fromkeys(notices)]
+    return _answer(result, "\n\n".join(filter(None, parts)))
 
 
 def with_search_links(result: TurnResult) -> TurnResult:
@@ -28,12 +80,4 @@ def with_search_links(result: TurnResult) -> TurnResult:
         return result
     # These are results, not a claim that the model verified or cited the pages.
     suffix = "\n".join(f"- <{url}>" for url in list(links)[:3])
-    answer = f"{result.answer}\n\n搜索链接\n\n{suffix}"
-    return replace(
-        result,
-        answer=answer,
-        messages=(
-            *result.messages[:-1],
-            replace(final, content=answer, reasoning_content=None),
-        ),
-    )
+    return _answer(result, f"{result.answer}\n\n搜索链接\n\n{suffix}")

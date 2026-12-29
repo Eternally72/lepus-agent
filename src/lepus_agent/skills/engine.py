@@ -160,9 +160,11 @@ _LITERAL_TEXT = re.compile(
 )
 
 
-def _mention_only(query: str, item: SkillInfo) -> bool:
+def _mention_only(query: str, item: SkillInfo, topic: str = "") -> bool:
     """Distinguish acting on a skill's name from using it to act on a document."""
-    for label in (item.ref, item.name, *item.aliases, *item.local_aliases):
+    for label in (item.ref, item.name, *item.aliases, *item.local_aliases, topic):
+        if not label:
+            continue
         before, found, after = query.partition(normalize(label))
         if not found:
             continue
@@ -173,12 +175,13 @@ def _mention_only(query: str, item: SkillInfo) -> bool:
     return False
 
 
-def suggest(
+async def suggest(
     prompt: str,
     registry: SkillRegistry,
     tools: Sequence[Tool],
     tool_policy: ToolPolicy,
     *,
+    semantic: bool = False,
     events: RunEvents = NO_EVENTS,
 ) -> ActiveSkill | SkillChoices | None:
     """Leave ordinary questions alone and never use the model as a separate router."""
@@ -191,11 +194,15 @@ def suggest(
         return skip("query_filtered")
 
     def check(hit: SkillMatch) -> SkillVersion | None:
-        if hit.reason != "lexical" and _mention_only(query, hit.item):
+        if (hit.topic or hit.reason != "lexical") and _mention_only(
+            query, hit.item, hit.topic
+        ):
             return None
         try:
             snapshot = registry.resolve(hit.item.id)
-            if snapshot.version != hit.item.version:
+            if snapshot.version != hit.item.version or (
+                hit.reason == "semantic" and registry.get(hit.item.id) != hit.item
+            ):
                 return None
             check_requirements(snapshot.document, tools, tool_policy)
             return snapshot
@@ -205,12 +212,16 @@ def suggest(
     try:
         # Remove only the text being typeset. It could match another skill's
         # description too, or the same alias could be invoked later in the task.
-        query = _LITERAL_TEXT.sub(" ", query)
+        query, quoted = _LITERAL_TEXT.subn(" ", query)
         if (label := unique_label(registry, query)) and (snapshot := check(label)):
             return ActiveSkill(
                 label.item.ref, snapshot, registry, label.reason, label.item.revocations
             )
         matches = search_skills(registry, query)
+        if semantic and not matches and not quoted:
+            from .similarity import related_lessons
+
+            matches = await related_lessons(registry, prompt)
         eligible = []
         for hit in matches:
             if not (snapshot := check(hit)):

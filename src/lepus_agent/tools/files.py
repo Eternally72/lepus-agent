@@ -43,14 +43,19 @@ def visible(root: Path, profile: Path, path: Path) -> bool:
 
 
 async def discover_files(
-    root: Path, profile: Path, path: str, pattern: str | None = None
+    root: Path,
+    profile: Path,
+    path: str,
+    pattern: str | None = None,
+    *,
+    allow_file: bool = False,
 ) -> tuple[list[str], bool]:
     if (
         not isinstance(path, str)
         or not path.strip()
         or not visible(root, profile, Path(path))
     ):
-        raise ValueError("请指定工作区内的可见相对目录")
+        raise ValueError("请指定工作区内的可见相对路径")
     if pattern is not None and (
         not isinstance(pattern, str) or not 1 <= len(pattern) <= 160 or "/" in pattern
     ):
@@ -92,6 +97,14 @@ async def discover_files(
                     ):
                         found.append(child.as_posix())
         except OSError as exc:
+            if not depth and allow_file and isinstance(exc, NotADirectoryError):
+                # A named file is an exact scope. Never widen to its parent,
+                # follow links or treat a directory filter as a content query.
+                try:
+                    with open_regular_file(root, directory):
+                        return [directory.as_posix()], False
+                except (OSError, ValueError) as error:
+                    raise ValueError("请指定工作区内可读取的普通文件或目录") from error
             if not depth:
                 raise ValueError("目录不存在、包含链接或无法访问") from exc
             partial = True
@@ -113,10 +126,15 @@ def _check_limit(limit: int) -> None:
         raise ValueError(f"limit 应为 1～{MAX_RESULTS} 的整数")
 
 
+def listing_path(path: str) -> str:
+    """An empty optional directory means the default, only for nonrecursive listings."""
+    return "." if path == "" else path
+
+
 def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
     async def list_files(path: str = ".", limit: int = MAX_RESULTS) -> str:
         _check_limit(limit)
-        return _report(*await discover_files(root, profile, path), limit)
+        return _report(*await discover_files(root, profile, listing_path(path)), limit)
 
     async def search_files(
         pattern: str, path: str = ".", limit: int = MAX_RESULTS
@@ -140,7 +158,9 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
             raise ValueError("query 应为 1～200 字的单行文本")
         if not isinstance(pattern, str):
             raise TypeError("pattern 应为文件名或通配符")
-        names, partial = await discover_files(root, profile, path, pattern)
+        names, partial = await discover_files(
+            root, profile, path, pattern, allow_file=True
+        )
         matches = []
         remaining = MAX_BYTES
         for index, name in enumerate(names):
@@ -218,12 +238,19 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
         Tool(
             ToolDefinition(
                 "search_text",
-                "递归搜索工作区 UTF-8 文本，区分大小写，返回路径、行号和摘录。内容仅供参考。",
+                "在单个文件或目录中按 query 搜索 UTF-8 文本，区分大小写。返回路径、行号和摘录，内容仅供参考。",
                 {
                     "type": "object",
                     "properties": {
                         **fields,
-                        "pattern": _PATTERN,
+                        "path": {
+                            "type": "string",
+                            "description": "工作区内的文件或目录，默认当前目录",
+                        },
+                        "pattern": {
+                            "type": "string",
+                            "description": "仅搜索目录时按文件名过滤，如 *.py",
+                        },
                         "query": {"type": "string", "maxLength": 200},
                     },
                     "required": ["query"],

@@ -2,24 +2,78 @@
 
 import logging
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.events import RunEvents
 from lepus_agent.memory.policy import MemoryPolicy
-from lepus_agent.memory.privacy import declined
+from lepus_agent.memory.privacy import declined, session_collection
 from lepus_agent.memory.withdrawal import target
 from lepus_agent.provider.base import ModelProvider
 from lepus_agent.provider.observed import observed as observed_provider
 from lepus_agent.skills.monitoring import monitor_turn
 from lepus_agent.skills.observations import observe_turn
 from lepus_agent.skills.policy import SkillPolicy
-from lepus_agent.tools import ToolPolicy
+from lepus_agent.tools import Permission, ToolPolicy
+from lepus_agent.tools.workflows.discovery import observe as observe_workflow
 from lepus_agent.tracing import Trace
 
+from . import teaching
 from .observation import Observation
+from .sources import sensitive
 
 logger = logging.getLogger(__name__)
+
+
+def _can_observe(
+    db: sqlite3.Connection, workspace: Path, session_id: str, prompt: str
+) -> bool:
+    return (
+        not declined(prompt)
+        and not sensitive(prompt)
+        and session_collection(db, workspace, session_id) == "on"
+    )
+
+
+@dataclass(frozen=True)
+class ObservationScope:
+    active: bool = False
+    workflows: bool = False
+
+
+def _can_observe_workflows(tools: ToolPolicy | None) -> bool:
+    return (
+        tools is not None
+        and tools.confirm is not None
+        and tools.optional_permission("workflow_run") == Permission.ASK
+        and tools.overrides.get("workflow_propose") != Permission.DENY
+    )
+
+
+def observation_scope(
+    db: sqlite3.Connection,
+    workspace: Path,
+    session_id: str,
+    prompt: str,
+    skills: SkillPolicy,
+    tools: ToolPolicy | None,
+    *,
+    checkpoint: dict | None,
+    resuming: bool,
+) -> ObservationScope:
+    """Freeze grants before the model runs. A resume may only narrow them."""
+    active = skills.observing and _can_observe(db, workspace, session_id, prompt)
+    workflows = active and skills.learning == "auto" and _can_observe_workflows(tools)
+    if checkpoint is not None:
+        if resuming:
+            active = active and checkpoint.get("observation") == skills.learning
+            workflows = (
+                active and workflows and checkpoint.get("workflow_learning") is True
+            )
+        checkpoint["observation"] = skills.learning if active else "off"
+        checkpoint["workflow_learning"] = workflows
+    return ObservationScope(active, workflows)
 
 
 def withdrawal_allowed(
@@ -38,7 +92,12 @@ def withdrawal_allowed(
 
 
 def queue_allowed(
-    memory: MemoryPolicy, skills: SkillPolicy, tools: ToolPolicy | None, prompt: str
+    memory: MemoryPolicy,
+    skills: SkillPolicy,
+    tools: ToolPolicy | None,
+    prompt: str,
+    *,
+    divided: bool = False,
 ) -> bool:
     """Gate the durable queue before the turn commits. Never backfill older sessions."""
     return (
@@ -47,6 +106,7 @@ def queue_allowed(
         and not declined(prompt)
         and (
             not skills.observing
+            or divided
             or Observation.read(prompt).user.route in {None, "memory"}
         )
     )
@@ -65,6 +125,8 @@ async def after_turn(
     skills: SkillPolicy,
     tools: ToolPolicy | None,
     budget: ContextBudget,
+    scope: ObservationScope,
+    lesson_mode: teaching.LessonMode | None = None,
     trace: Trace | None = None,
     diagnostics: dict | None = None,
 ) -> None:
@@ -84,11 +146,30 @@ async def after_turn(
         info["extraction"] = "permission_denied"
     elif db.in_transaction:
         info["extraction"] = "transaction"
-    if db.in_transaction or not (skills.observing or extract):
+    if db.in_transaction or not (scope.active or extract):
         return
+
+    def collecting() -> bool:
+        return _can_observe(db, workspace, events.session_id, prompt)
+
     try:
-        if skills.observing:
+        if (
+            scope.active
+            and collecting()
+            and not db.execute(
+                "SELECT 1 FROM run_events WHERE turn_id=? AND tool_name=? AND kind='tool.denied'",
+                (events.turn_id, teaching.TOOL),
+            ).fetchone()
+        ):
             observed = Observation.read(prompt)
+
+            def can_review() -> bool:
+                return collecting() and (
+                    tools is None
+                    or tools.overrides.get("learn_procedure", Permission.ALLOW)
+                    == Permission.ALLOW
+                )
+
             await observe_turn(
                 db,
                 workspace,
@@ -97,8 +178,16 @@ async def after_turn(
                 observed_provider(provider, trace, "skill_observation"),
                 skills,
                 budget,
+                collecting=collecting,
+                can_review=can_review if completed and lesson_mode else None,
+                can_link=(lambda: scope.workflows and _can_observe_workflows(tools))
+                if lesson_mode == "deferred"
+                else None,
             )
-            monitor_turn(db, home, workspace, events, skills)
+            if collecting():
+                monitor_turn(db, home, workspace, events, skills)
+                if completed and scope.workflows and _can_observe_workflows(tools):
+                    observe_workflow(db, workspace, events.turn_id)
         if extract:
             queued = db.execute(
                 "SELECT 1 FROM memory_inbox WHERE turn_id=?", (events.turn_id,)

@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import replace
 
+from lepus_agent.learning.sources import UserSource
 from lepus_agent.shared.lexical import normalize
 
 from .cards import Draft, Turn, alignment
@@ -185,12 +186,12 @@ def _status(store: AtomicStore, draft: Draft) -> Draft:
     )
 
 
-def _split_choice(draft: Draft, covered: set[str]) -> Draft | None:
+def _split_choice(draft: Draft, covered: set[UserSource]) -> Draft | None:
     """Rescue a separate choice only from its own complete, unambiguous turn."""
     if len(draft.turns) != 2:
         return None
     turn, correction = draft.turns
-    if turn.prior is not None or turn.source.turn_id in covered:
+    if turn.prior is not None or turn.source in covered:
         return None
     pair = retraction(correction.source.text)
     choice = stated_choice(turn.source.text)
@@ -214,16 +215,18 @@ def _split_choice(draft: Draft, covered: set[str]) -> Draft | None:
 
 
 def changes(store: AtomicStore, turns: list[Turn], drafts: list[Draft]) -> list[Draft]:
-    independent = {t.source.turn_id: c for t in turns if (c := _correction(store, t))}
+    # A teaching turn can supply two independent excerpts with the same
+    # turn_id. A retraction only replaces its own source interval.
+    independent = {t.source: c for t in turns if (c := _correction(store, t))}
     covered = {
-        t.source.turn_id
+        t.source
         for d in drafts
-        if not any(t.source.turn_id in independent for t in d.turns)
+        if not any(t.source in independent for t in d.turns)
         for t in d.turns
     }
     result = list(independent.values())
     for draft in drafts:
-        if any(t.source.turn_id in independent for t in draft.turns):
+        if any(t.source in independent for t in draft.turns):
             # Never turn a mixed summary into a second, unversioned replacement.
             if len(draft.turns) > 1:
                 result.append(

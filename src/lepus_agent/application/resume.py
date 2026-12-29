@@ -74,6 +74,15 @@ async def bind_context(
     for (step, identifier), receipt in journal.receipts.items():
         if receipt.outcome == "denied":
             continue
+        if (
+            receipt.tool == "workflow_propose"
+            and receipt.effect == "write"
+            and receipt.outcome in {"succeeded", "confirmed", "skipped"}
+            and receipt.approved
+        ):
+            # Saving a pending candidate consumes its suggestion. Journal.reuse
+            # only replays the acknowledgement, never the write.
+            continue
         if receipt.tool == "skill_view" and isinstance(skill, SkillChoices):
             if receipt.outcome == "succeeded" and journal.batches[step - 1]["results"]:
                 ref = json.loads(journal.reply(step).tool_calls[0].arguments)["ref"]

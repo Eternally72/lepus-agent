@@ -9,11 +9,11 @@ from datetime import date
 
 from lepus_agent.learning.sources import UserSource
 from lepus_agent.sessions.history import REPLAY_TURNS
+from lepus_agent.shared.embedding import REVISION
 from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.shared.references import MemoryReference
 
 from .dialogue import exploratory
-from .embedding import REVISION
 from .lexical import fused_order, topic_words
 from .privacy import declined
 

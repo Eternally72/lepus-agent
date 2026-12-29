@@ -108,6 +108,12 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             1,
         )
         allow.assert_awaited_once()
+        from lepus_agent.terminal import tool_arguments
+
+        preview = tool_arguments(allow.await_args.args[0])
+        self.assertIn("manual.txt", preview)
+        self.assertNotIn("test private output", preview)
+        self.assertIn(f"发布 #{release.number}", preview)
         denied = await invoke({}, AsyncMock(return_value=False))
         self.assertIn("拒绝", denied.results[0])
         for changes in (
@@ -166,6 +172,36 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         api.revoke_workflow(item.number, **self.scope)
         self.assertEqual(api.active_workflows(**self.scope), [])
 
+    async def test_resume_reconfirms_the_bound_inputs_in_the_original_project(self):
+        from lepus_agent.terminal import tool_arguments
+
+        release = self.publish(await self.evaluate(await self.approved()))
+        approvals = []
+
+        async def confirm(call):
+            approvals.append(tool_arguments(call))
+            return True
+
+        def pause(event):
+            if event.kind == "tool.succeeded":
+                api.request_pause(3, **self.scope)
+
+        policy = api.ToolPolicy(api.tool_grants("workspace,workflows"), confirm=confirm)
+        model = Scenario(("workflow_run", {"release": release.number}))
+        with self.assertRaises(api.TaskPaused):
+            await api.run_agent(
+                "检查",
+                model,
+                **self.scope,
+                resumable=True,
+                policy=policy,
+                on_event=pause,
+            )
+        await api.resume_task(3, Scenario(), **self.scope, policy=policy)
+        self.assertEqual(len(approvals), 2)
+        self.assertIn("manual.txt", approvals[0])
+        self.assertEqual(approvals[0], approvals[1])
+
     def publish(self, report):
         return api.publish_workflow(
             report.candidate, evaluation=report.number, approved=True, **self.scope
@@ -203,6 +239,20 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         )
         item = api.propose_workflow("pair", [a, b], authorized=True, **self.scope)
         self.assertEqual(item.tasks, (a, b))
+
+    async def test_single_file_search_replays_with_only_that_file(self):
+        item = await self.approved(
+            (
+                READ,
+                (
+                    "search_text",
+                    {"path": "manual.txt", "pattern": "test", "query": "test"},
+                ),
+            )
+        )
+        report = await self.evaluate(item)
+        self.assertTrue(report.passed)
+        self.assertEqual((report.baseline_calls, report.candidate_calls), (2, 1))
 
     async def test_foreign_tasks_and_forgotten_sources_cannot_be_used(self):
         item = await self.propose()

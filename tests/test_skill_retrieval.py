@@ -8,6 +8,7 @@ from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.core.loop import run_turn
+from lepus_agent.core.prompt import FINAL_ANSWER
 from lepus_agent.provider.base import AssistantMessage
 from lepus_agent.skills import SkillRegistry
 from lepus_agent.skills.engine import suggest
@@ -71,8 +72,23 @@ class Library:
         return [hit.item.ref for hit in search_skills(self.registry, query, **kwargs)]
 
 
-class RetrievalTests(Library, unittest.TestCase):
-    def test_unique_alias_cost_stays_bounded_with_many_description_hits(self):
+class RetrievalTests(Library, unittest.IsolatedAsyncioTestCase):
+    def test_a_tag_in_the_description_survives_the_limit_and_is_not_an_alias(self):
+        query = "Please prepare release notes for the new edition of our manual"
+        for i in range(24):
+            self.add(f"neighbor-{i}", query)
+        tagged = self.add(
+            "procedure-recap",
+            "Create release notes",
+            metadata={"tags": ["Release notes"]},
+        )
+        self.add("other", "Organize photographs", categories=["Release notes"])
+        hits = search_skills(self.registry, query)
+        self.assertIn(tagged.ref, [hit.item.ref for hit in hits[:3]])
+        self.assertNotIn("project/other", [hit.item.ref for hit in hits])
+        self.assertFalse(next(hit for hit in hits if hit.item.ref == tagged.ref).strong)
+
+    async def test_unique_alias_cost_stays_bounded_with_many_description_hits(self):
         target = self.add("minutes", aliases=["访谈整理"])
         self.add("writing", aliases=["访谈撰稿"])
         self.add("cleanup", aliases=["文件整理"])
@@ -82,7 +98,7 @@ class RetrievalTests(Library, unittest.TestCase):
         ticks = []
         db.set_progress_handler(lambda: ticks.append(1), 100)
         try:
-            selected = suggest("开始访谈整理", self.registry, (), ToolPolicy())
+            selected = await suggest("开始访谈整理", self.registry, (), ToolPolicy())
         finally:
             db.set_progress_handler(None, 0)
         self.assertEqual(selected.ref, target.ref)
@@ -244,6 +260,27 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
             await self.turn("$nonexistent " + QUERY)
         self.assertEqual(self.complete.await_count, 2)
 
+    async def test_exact_short_topic_is_an_optional_summary_and_never_a_substring(self):
+        self.add(
+            "procedure-report",
+            "Prepare a build",
+            metadata={"tags": ["build"]},
+            body="PRIVATE-BODY",
+        )
+        for query in ("build", "Please schedule a build of the beta for next Friday"):
+            await self.turn(query)
+            self.assertIn("Prepare a build", self.selector().description)
+            self.assertNotIn("PRIVATE-BODY", self.selector().description)
+            self.assertNotIn("PRIVATE-BODY", self.messages()[0].content)
+        for query in (
+            "rebuild",
+            "Please translate build into Spanish",
+            "Don't use build",
+        ):
+            await self.turn(query)
+            self.assertIsNone(self.selector())
+            self.assertNotIn("PRIVATE-BODY", self.messages()[0].content)
+
     async def test_local_alias_collision_and_modified_file_still_require_checks(self):
         item = self.add("paper", body="PAPER-BODY")
         self.registry.set_local_aliases(item.id, ["校验附件"], version=1)
@@ -346,7 +383,13 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("BODY", self.messages(0)[0].content)
         self.assertIn("提取扫描版论文表格", selector.description)
         self.assertIn("project/paper v1", self.messages(1)[-1].content)
-        self.assertEqual(self.messages(1)[0], self.messages(2)[0])
+        # The last slot keeps the selected skill and adds only the answer guard.
+        before = self.messages(1)[0].content
+        final = self.messages(2)[0].content
+        self.assertNotIn(FINAL_ANSWER, before)
+        self.assertIn(FINAL_ANSWER, final)
+        self.assertEqual(final.replace("\n\n" + FINAL_ANSWER, "", 1), before)
+        self.assertEqual(self.complete.await_args_list[2].kwargs["tools"], ())
         self.assertIn("PAPER-BODY", self.messages(1)[0].content)
         self.assertNotIn("DOCS-BODY", self.messages(1)[0].content)
         self.assertIn("README.md:4: uv run demo", self.messages(2)[-1].content)
@@ -362,6 +405,17 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
         await self.turn("继续")
         self.assertNotIn("BODY", str(self.messages()))
         self.assertIsNone(self.selector())
+
+    async def test_intermediate_file_read_keeps_selected_skill_and_tools(self):
+        self.pair()
+        self.complete.side_effect = [choose(), READ, AssistantMessage("已读")]
+        await self.turn(max_steps=4)
+        self.assertEqual(self.messages(1)[0], self.messages(2)[0])
+        self.assertNotIn(FINAL_ANSWER, self.messages(2)[0].content)
+        self.assertIn("PAPER-BODY", self.messages(2)[0].content)
+        tools = [call.kwargs["tools"] for call in self.complete.await_args_list]
+        self.assertTrue(any(t.name == "read_file" for t in tools[2]))
+        self.assertEqual(tools[1], tools[2])
 
     async def test_model_may_skip_and_cannot_select_hidden_or_unoffered_skills(self):
         for i in range(5):
@@ -448,7 +502,7 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
 
     async def test_short_request_limit_does_not_offer_the_selector(self):
         self.pair()
-        skill = suggest(QUERY, self.registry, (), ToolPolicy())
+        skill = await suggest(QUERY, self.registry, (), ToolPolicy())
         self.assertIsNotNone(skill)
         await run_turn(QUERY, self.provider, max_steps=2, skill=skill)
         self.assertFalse(self.complete.await_args.kwargs["tools"])

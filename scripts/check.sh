@@ -21,7 +21,8 @@ case "${1:-offline}" in
   sandbox)
     uv sync --locked
     LEPUS_REQUIRE_SANDBOX=1 .venv/bin/python -m unittest \
-      tests.test_sandbox tests.test_browser tests.test_plugins tests.test_workflows -v
+      tests.test_sandbox tests.test_browser tests.test_plugins tests.test_workflows \
+      tests.test_workflow_learning tests.test_learning_system -v
     ;;
   *)
     echo '用法 sh scripts/check.sh [offline|sandbox]' >&2

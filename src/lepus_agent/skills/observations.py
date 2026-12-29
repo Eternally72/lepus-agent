@@ -3,14 +3,16 @@
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from lepus_agent.core.context import ContextBudget, ContextBudgetExceeded
 from lepus_agent.events import RunEvents
+from lepus_agent.learning import teaching
 from lepus_agent.learning.analysis import analyze
 from lepus_agent.learning.lineage import invalid_skill_turns
-from lepus_agent.learning.observation import Observation
+from lepus_agent.learning.observation import Classification, Observation
 from lepus_agent.learning.sources import UserSource, locate_quote, sensitive
 from lepus_agent.provider.base import ModelProvider, TextMessage
 from lepus_agent.shared.lexical import normalize
@@ -19,6 +21,7 @@ from lepus_agent.storage.transaction import write_transaction
 
 from .classification import CATEGORIES, REASONS, classify_turn
 from .drafting import parse_fields
+from .lesson_review import reserve, review_request
 from .management import plain
 from .models import text_hash
 from .policy import SkillPolicy
@@ -117,7 +120,7 @@ def _record(
 
     for event, name, status, failure in db.execute(
         """SELECT id,tool_name,kind,detail FROM run_events
-        WHERE session_id=? AND turn_id=? AND step>=? AND tool_name!='skill_view'
+        WHERE session_id=? AND turn_id=? AND step>=? AND tool_name NOT IN ('skill_view','learn_procedure')
         AND kind IN ('tool.succeeded','tool.failed','tool.denied','tool.cancelled') ORDER BY id""",
         (session, turn, step),
     ):
@@ -141,35 +144,13 @@ def _record(
     return None, signal
 
 
-def _reserve(
-    db: sqlite3.Connection, workspace: str, session: str, entry: int, calls: int
-) -> bool:
-    # Charge before awaiting the provider. Failure or a crash cannot fund a retry.
-    with write_transaction(db):
-        used = db.execute(
-            """SELECT count(*) FROM skill_observed_turns t
-            JOIN skill_observations o USING(turn_id)
-            WHERE t.workspace=? AND t.session_id=? AND o.analysis!='local'""",
-            (workspace, session),
-        ).fetchone()[0]
-        if used >= calls:
-            return False
-        return bool(
-            db.execute(
-                """UPDATE skill_observations SET analysis='requested'
-            WHERE id=? AND analysis='local' AND NOT EXISTS(
-                SELECT 1 FROM skill_invalid_turns f WHERE f.turn_id IN (skill_observations.turn_id,target_turn_id))""",
-                (entry,),
-            ).rowcount
-        )
-
-
 async def _locate(
     db: sqlite3.Connection,
     entry: int,
     source: UserSource,
     provider: ModelProvider,
     events: RunEvents,
+    collecting: Callable[[], bool],
 ) -> None:
     start = end = None
     state = "failed"
@@ -190,7 +171,7 @@ async def _locate(
     finally:
         # Cancellation also settles the reservation without affecting chat history.
         with write_transaction(db):
-            if not source.current(db):
+            if not collecting() or not source.current(db):
                 state, start, end = "failed", None, None
             db.execute(
                 """UPDATE skill_observations SET analysis=?,quote_start=?,quote_end=?
@@ -212,6 +193,10 @@ async def observe_turn(
     provider: ModelProvider,
     policy: SkillPolicy,
     budget: ContextBudget,
+    *,
+    can_review: Callable[[], bool] | None = None,
+    can_link: Callable[[], bool] | None = None,
+    collecting: Callable[[], bool] = lambda: True,
 ) -> str | None:
     """Return only the user's route. Tool outcomes cannot route user memory."""
     if not policy.observing or db.in_transaction:
@@ -228,8 +213,32 @@ async def observe_turn(
         if recorded is None:
             return route
         entry, signal = recorded
+        if policy.learning == "auto" and (lesson := teaching.from_turn(db, source)):
+            user = Classification("skill", "taught", lesson.digest(prompt))
+            route = "skill"
+        elif (
+            can_review is not None
+            and policy.learning == "auto"
+            and policy.observation_calls
+            and signal is None
+            and (
+                lesson := await review_request(
+                    db,
+                    source,
+                    provider,
+                    events,
+                    budget,
+                    policy.observation_calls,
+                    can_review,
+                    can_link=can_link,
+                )
+            )
+        ):
+            user = Classification("skill", "selected", lesson.digest(prompt))
+            route = "skill"
         if (
             entry
+            and user.reason != "taught"
             and route in {None, "skill"}
             and policy.observation_calls
             and len(prompt.encode()) <= 2048
@@ -244,11 +253,13 @@ async def observe_turn(
             except ContextBudgetExceeded:
                 pass
             else:
-                if _reserve(
-                    db, scope, events.session_id, entry, policy.observation_calls
-                ):
-                    await _locate(db, entry, source, provider, events)
-        classify_turn(db, events.turn_id, signal=signal, user=user, prompt=prompt)
+                if reserve(db, source, policy.observation_calls, correction=entry):
+                    await _locate(db, entry, source, provider, events, collecting)
+        with write_transaction(db):
+            if collecting():
+                classify_turn(
+                    db, events.turn_id, signal=signal, user=user, prompt=prompt
+                )
     except Exception as exc:  # noqa: BLE001 - never retry the main turn
         logger.warning("技能观察记录失败（%s）", type(exc).__name__)
     return route

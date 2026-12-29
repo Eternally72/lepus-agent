@@ -1,4 +1,4 @@
-"""Cross-domain parts of V18 and V22, installed in historical order.
+"""Cross-domain migrations, installed in historical order.
 
 Changes to a memory version and all derived withdrawals must succeed or
 roll back together, including writes made outside an agent conversation.
@@ -13,6 +13,16 @@ MEMORY_INPUTS = (
         UNIQUE(turn_id, version_id)
     )""",
     "CREATE INDEX skill_inputs_by_version ON skill_memory_inputs(version_id)",
+)
+
+WORKFLOW_INVALIDATION = (
+    """CREATE TRIGGER workflow_forget_source AFTER INSERT ON memory_forgotten
+       BEGIN
+         DELETE FROM workflow_samples WHERE task=(
+           SELECT number FROM task_checkpoints WHERE turn_id=new.turn_id);
+       END""",
+    """DELETE FROM workflow_samples WHERE task IN (
+         SELECT number FROM task_checkpoints JOIN memory_forgotten USING(turn_id))""",
 )
 
 INVALID_TURNS = (

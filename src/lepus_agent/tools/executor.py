@@ -57,12 +57,15 @@ async def execute_tool(
     permission = policy.permission_for(tool)
     allowed = permission == Permission.ALLOW
     if permission == Permission.ASK:
+        try:
+            preview = tool.for_approval(call)
+        except ValueError, TypeError:
+            emit("tool.failed", "invalid_arguments")
+            return ToolResult(call.id, "无法生成有效确认预览，请检查工具参数")
         emit("tool.approval_requested")
         started = perf_counter_ns()
         try:
-            allowed = policy.confirm is not None and await policy.confirm(
-                tool.for_approval(call)
-            )
+            allowed = policy.confirm is not None and await policy.confirm(preview)
         except asyncio.CancelledError:
             emit("tool.cancelled")
             raise

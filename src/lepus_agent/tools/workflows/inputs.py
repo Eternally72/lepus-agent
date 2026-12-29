@@ -8,10 +8,13 @@ from ..files import discover_files, file_tools
 from ..permissions import ToolPolicy
 from ..read_file import read_file_tool
 from ..sandbox.snapshot import MAX_FILES, snapshot
+from .discovery import WorkflowSuggestion
 from .store import Workflow
 
 
-def allowed(item: Workflow, policy: ToolPolicy, tools: dict) -> bool:
+def allowed(
+    item: Workflow | WorkflowSuggestion, policy: ToolPolicy, tools: dict
+) -> bool:
     # The dynamic wrapper cannot turn an omitted optional tool into a grant.
     return bool(item.steps) and all(
         step.name in tools
@@ -42,7 +45,13 @@ async def inputs(item: Workflow, root: Path, profile: Path) -> dict[str, str | N
             continue
         if path.parts:
             tree[path.as_posix()] = None
-        names, partial = await discover_files(root, profile, name, args.get("pattern"))
+        names, partial = await discover_files(
+            root,
+            profile,
+            name,
+            args.get("pattern"),
+            allow_file=step.name == "search_text",
+        )
         if partial:
             raise ValueError("目录无法完整遍历，请缩小范围")
         if step.name == "search_text":

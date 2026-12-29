@@ -208,11 +208,16 @@ def approval_question(call: ToolCall) -> str:
         "browser_open": "允许隔离浏览器联网读取这个地址？不使用已有浏览器资料。",
         "plugin_call": "允许在断网沙箱中把这些参数交给本地插件？",
         "workflow_run": "允许执行下列只读工作流？结果将返回模型。",
+        "workflow_propose": "允许使用这些任务和固定参数创建待审工作流候选？不会执行或发布。",
         "delegate_task": "允许子代理只读核查？最多额外请求模型 3 次，共用本轮额度。",
     }.get(call.name, f"允许执行 {call.name}？")
 
 
 def tool_arguments(call: ToolCall, *, approval_home: Path | None = None) -> str:
+    if call.name in {"workflow_propose", "workflow_run"} and isinstance(
+        call, ApprovalCall
+    ):
+        return call.target
     try:
         arguments = json.loads(call.arguments)
     except ValueError:
@@ -446,6 +451,7 @@ class Conversation:
                     registry,
                     self.memory_policy(),
                     self.learning_policy(),
+                    tools=ToolPolicy(self.overrides),
                     show_ids=show_ids,
                 )
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
+from lepus_agent import api
 from lepus_agent.application import migrations
 from lepus_agent.application.runtime import open_local_memory, open_session
 from lepus_agent.core.agent import run_agent
@@ -215,6 +216,30 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.mark(turn)
         self.assertEqual(len(read_history(self.home, "demo", self.root)), 4)
+
+    async def test_original_task_withdrawal_reaches_the_published_correction(self):
+        anchor = await self.turn(prompt="帮我整理")
+        correction = await self.turn(prompt="不对，应该先按标签分组，再核对数量。")
+        self.mark(correction)
+        store = AtomicStore(self.db, self.root, anchor)
+        item = store.record("原始依据")
+        [proposal] = proposals(self.registry)
+        decide(self.registry, self.one().code, "accept", policy=LOCAL)
+        candidate = api.generate_skill_candidate(
+            self.registry, proposal.procedure.key, policy=LOCAL
+        )
+        policy = api.SkillReleasePolicy(LOCAL)
+        decision = api.judge_skill_release(self.registry, candidate.id, policy=policy)
+        request = f"decision/{decision.id}"
+        preview = preview_release(self.registry, request, policy=policy)
+        publish_release(self.registry, request, preview.confirmation, policy=policy)
+        self.registry.set_enabled(preview.target, True, version=1)
+        self.assertTrue(self.registry.list())
+        store.revise(item.id, 1, "更正依据", correction=True)
+        self.assertFalse(self.registry.list())
+        self.assertFalse(search_skills(self.registry, "按标签分组"))
+        with self.assertRaises(ValueError):
+            self.registry.resolve(preview.target)
 
     async def test_accepting_two_evidence_groups_for_one_rule_does_not_reopen_either(
         self,

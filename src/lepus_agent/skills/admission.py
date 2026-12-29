@@ -5,7 +5,9 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from lepus_agent.learning import teaching
 from lepus_agent.learning.observation import classify_user, procedure_steps
+from lepus_agent.learning.sources import UserSource
 from lepus_agent.storage.transaction import write_transaction
 
 from .models import text_hash
@@ -22,7 +24,7 @@ _EVIDENCE = (
 , activity AS (
     SELECT t.session_id,t.task_id,t.event_id,t.turn_id,target.turn_id AS target,
            target.skill_id,target.skill_version,o.source,o.analysis,o.quote_start,o.quote_end,
-           o.category,o.procedure_hash,
+           o.category,o.reason,o.procedure_hash,
            max(t.event_id) FILTER (WHERE o.source='correction') OVER task AS corrected,
            max(t.event_id) FILTER (WHERE o.outcome='reported_pass') OVER task AS passed,
            max(t.event_id) FILTER (WHERE o.outcome IN ('reported_fail','unhelpful')) OVER task AS failed
@@ -32,11 +34,11 @@ _EVIDENCE = (
     WHERE o.source IN ('statement','correction','verification','feedback')
     WINDOW task AS (PARTITION BY t.task_id,target.skill_id,target.skill_version)
 )
-SELECT a.*,m.kind AS mark,json_extract(h.messages,'$[0].content') AS prompt,
+SELECT a.*,m.kind AS mark,m.procedure_hash AS marked,json_extract(h.messages,'$[0].content') AS prompt,
        (SELECT count(*) FROM turns p WHERE p.workspace=h.workspace
            AND p.session_id=h.session_id AND p.id<=h.id) AS number
 FROM activity a JOIN turns h ON h.turn_id=a.turn_id
-LEFT JOIN skill_admission_marks m ON m.turn_id=a.turn_id AND m.procedure_hash=a.procedure_hash
+LEFT JOIN skill_admission_marks m ON m.turn_id=a.turn_id
 WHERE a.category='skill' AND (a.corrected IS NULL OR a.corrected=a.event_id)
   AND h.workspace=:workspace AND h.session_id=a.session_id AND json_extract(h.messages,'$[0].role')='user'
   AND (:turn IS NULL OR a.turn_id=:turn)
@@ -61,10 +63,11 @@ class Evidence:
 class Procedure:
     key: str
     fingerprint: str
-    steps: tuple[str, str]
+    steps: tuple[str, ...]
     skill_id: int | None
     version: int | None
     evidence: tuple[Evidence, ...]
+    topic: str = ""
 
     @property
     def sessions(self) -> int:
@@ -126,10 +129,22 @@ def procedures(
         _EVIDENCE,
         {"workspace": registry.workspace, "session": session_id, "turn": turn_id},
     ):
-        steps = _steps(row)
-        if not steps:
-            continue
-        identity = (row["procedure_hash"], row["skill_id"], row["skill_version"], steps)
+        if row["reason"] in {"taught", "selected"}:
+            source = UserSource(
+                registry.workspace, row["session_id"], row["turn_id"], row["prompt"]
+            )
+            lookup = (
+                teaching.from_turn if row["reason"] == "taught" else teaching.selected
+            )
+            lesson = lookup(registry.db, source)
+            if not lesson or lesson.digest(source.text) != row["procedure_hash"]:
+                continue
+            fingerprint, topic, steps = lesson.digest(), lesson.topic, lesson.steps
+        else:
+            if not (steps := _steps(row)):
+                continue
+            fingerprint, topic = row["procedure_hash"], ""
+        identity = (fingerprint, row["skill_id"], row["skill_version"], steps, topic)
         tasks = groups.setdefault(identity, {})
         tasks.setdefault(
             row["task_id"],
@@ -142,14 +157,16 @@ def procedures(
                 row["source"] == "correction",
                 (row["passed"] or 0) > row["event_id"],
                 (row["failed"] or 0) >= row["event_id"],
-                row["mark"],
+                row["mark"] if row["marked"] == fingerprint else None,
             ),
         )
-    for (fingerprint, skill, version, steps), tasks in groups.items():
+    for (fingerprint, skill, version, steps, topic), tasks in groups.items():
         key = text_hash(json.dumps([registry.workspace, fingerprint, skill, version]))[
             :16
         ]
-        yield Procedure(key, fingerprint, steps, skill, version, tuple(tasks.values()))
+        yield Procedure(
+            key, fingerprint, steps, skill, version, tuple(tasks.values()), topic
+        )
 
 
 def mark(

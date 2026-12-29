@@ -19,22 +19,33 @@ _GUARD = re.compile(
 
 def new_document(item: Proposal) -> SkillDocument:
     """Never infer a wider trigger from the source session or its answer."""
-    first, second = item.procedure.steps
-    for text in (first, second):
+    group = item.procedure
+    for text in group.steps:
         check_text(text)
+    if group.topic:
+        check_text(group.topic)
+        description = f"按约定流程完成{group.topic}。"
+        when = f"仅用于用户指明的「{group.topic}」场景。"
+        checks = ["按顺序核对每一步的结果，说明未完成的部分。"]
+    else:
+        first, second = group.steps
+        description = f"先{first}，再{second}。"
+        when = f"仅当用户明确要求依次完成「{first}」和「{second}」时使用。"
+        checks = ["核对两项操作均已按顺序完成，说明未完成的部分。"]
     doc = build_document(
-        name="procedure-" + item.procedure.key,
-        description=f"先{first}，再{second}。",
-        when=f"仅当用户明确要求依次完成「{first}」和「{second}」时使用。",
-        steps=[first, second],
+        name="procedure-" + group.key,
+        description=description,
+        when=when,
+        steps=list(group.steps),
         constraints=["若输入不足或需要额外权限，先向用户确认。"],
-        checks=["核对两项操作均已按顺序完成，说明未完成的部分。"],
+        checks=checks,
+        topic=group.topic,
     )
     validate_draft(doc)
-    if step_bodies(doc) != (first, second) or tuple(r.kind for r in doc.rules) != (
+    actual = tuple(rule_parts(r)[1] for r in doc.rules if r.kind == "step")
+    if actual != group.steps or tuple(r.kind for r in doc.rules) != (
         "prerequisite",
-        "step",
-        "step",
+        *("step" for _ in group.steps),
         "constraint",
         "verification",
     ):
@@ -86,7 +97,8 @@ def compose_edits(
     _check_map(base)
     original = base.document
     steps = [r for r in base.rules if r.kind == "step"]
-    bodies = step_bodies(original)
+    literal = any(item.procedure.topic for item in items)
+    bodies = step_bodies(original, literal=literal)
     protected = _protected(original, len(steps))
     changes: dict[int, Edit] = {}
     for item in items:
@@ -126,7 +138,7 @@ def compose_edits(
     if (
         not edits
         or _scope(result) != _scope(original)
-        or step_bodies(result) != tuple(expected)
+        or step_bodies(result, literal=literal) != tuple(expected)
     ):
         raise ValueError("候选超出了已采纳的修改范围")
 
@@ -135,11 +147,17 @@ def compose_edits(
     sections = [
         i for i, s in enumerate(result.sections) for r in s.rules if r.kind == "step"
     ]
-    pairs = {
-        (expected[i - 1], expected[i])
-        for i in range(1, len(expected))
-        if sections[i - 1] == sections[i]
-    }
-    if any(item.procedure.steps not in pairs for item in items):
-        raise ValueError("修改相互冲突或跨章节，无法保留完整流程")
+    normalized = step_bodies(result)
+    for item in items:
+        group = item.procedure
+        if group.topic:
+            complete = group.steps == tuple(expected) and len(set(sections)) == 1
+        else:
+            complete = any(
+                normalized[i - 1 : i + 1] == group.steps
+                for i in range(1, len(normalized))
+                if sections[i - 1] == sections[i]
+            )
+        if not complete:
+            raise ValueError("修改相互冲突或跨章节，无法保留完整流程")
     return result, edits

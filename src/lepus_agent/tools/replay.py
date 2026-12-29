@@ -23,7 +23,7 @@ async def verify_read(
     if tool.effect != "read":
         return
     if policy.permission_for(tool) == Permission.ASK and (
-        policy.confirm is None or not await policy.confirm(call)
+        policy.confirm is None or not await policy.confirm(tool.for_approval(call))
     ):
         raise ValueError("没有获得重新核对读取结果的权限")
     args = json.loads(call.arguments)

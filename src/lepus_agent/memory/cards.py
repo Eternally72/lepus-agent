@@ -25,7 +25,8 @@ INSTRUCTION = """在同一会话内把用户发言按独立任务或经历整理
 "sources":[1,2],"entities":[{"type":"place","name":"杭州"}]}]}。
 sources 是支持这条情境的用户发言编号，按原序排列，指代要包含其依据。允许按任务拆分和合并。
 可用 roles 与 sources 一一对应，取 fact、plan、hypothesis、preference、result、correction 或 context。混合材料保留确定部分，假设不能代表结果。
-一轮含多件事时可用 quotes 与 sources 一一对应，逐字引用每轮支持此卡的完整句子，保留条件和否定。无法独立引用就用整轮，省略 quotes 或用空数组。
+一轮含多件事时用 quotes 与 sources 一一对应，逐字引用支持此卡的完整句子，保留条件和否定。无法独立引用就用整轮，省略 quotes 或用空数组。
+区分用户自己的计划与给助手的执行请求。发言混有事实、流程教学和请求时，只摘录独立事实，跳过教助手的步骤、要求执行或创建技能和工作流的句子。
 range 标记超长发言分段，before 和 after 仅用于理解衔接，不能当作本段引文。分段时只用 user 中的完整短引文，并跳过被切断的不完整陈述。
 prior=true 是同会话已审核的前文，仅在新发言明确承接时引用。每个情境至少含一轮新发言。
 保留人物归属、时间、否定、条件、未完成状态和用户纠正。缺乏依据时保留未知，不把计划写成事实。
@@ -47,6 +48,8 @@ class Turn:
     excerpt: str = ""
     segment: tuple[int, int] | None = None
     role: str = "context"
+    resume_at: int = 0
+    overlap: int = 96
 
     @property
     def quote(self) -> str:
@@ -58,8 +61,8 @@ class Turn:
             start, stop = self.segment
             detail = {
                 "range": [start, stop],
-                "before": self.source.text[max(0, start - 96) : start],
-                "after": self.source.text[stop : stop + 96],
+                "before": self.source.text[max(0, start - self.overlap) : start],
+                "after": self.source.text[stop : stop + self.overlap],
             }
         return {
             **detail,
@@ -75,11 +78,13 @@ class Turn:
         a, b = locate_quote(self.source.text[start:stop], self.quote, unique=True)
         return {
             "turn": self.source.turn_id,
-            "span": (start + a, start + b),
+            "span": (self.source.offset + start + a, self.source.offset + start + b),
             "role": self.role,
             "prior": self.prior,
             "time": self.stated_at,
-            "digest": hashlib.sha256(self.source.text.encode()).hexdigest(),
+            "digest": hashlib.sha256(
+                (self.source.original or self.source.text).encode()
+            ).hexdigest(),
         }
 
 

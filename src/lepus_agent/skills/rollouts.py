@@ -88,12 +88,7 @@ def _sources(
     registry: SkillRegistry, item: SkillInfo, candidate: SkillCandidate
 ) -> None:
     """Keep evidence IDs and loaded ancestors, without copying the underlying prompts."""
-    inputs = {
-        turn
-        for proposal in candidate.proposals
-        for evidence in proposal.procedure.evidence
-        for turn in (evidence.turn_id, evidence.target_turn_id)
-    }
+    inputs = {t for proposal in candidate.proposals for t in proposal.sources}
     if not inputs:
         raise ValueError("未找到本次发布的来源")
     # Each rollout already contains its transitive sources. S34 follows loaded

@@ -12,8 +12,8 @@ from .edits import Edit
 from .management import plain, source_diff
 from .models import SkillDocument, text_hash
 from .policy import SkillPolicy
+from .preview import check_import
 from .proposals import Proposal
-from .releases import check_import
 from .reviews import accepted
 from .store import SkillRegistry
 from .versions import SkillVersion
@@ -52,9 +52,7 @@ class SkillCandidate:
                     else f"替换步骤 #{item.number}"
                 )
                 target = f"{action} · 规则 {item.rule.id} · 修订 {item.rule.revision}"
-            lines.append(
-                f"{group.key} · {target} · {len(group.evidence)} 个任务 · {group.sessions} 个会话"
-            )
+            lines.append(f"{group.key} · {target} · {item.counts}")
         lines.append(f"SHA-256   {self.document.content_hash}")
         if self.base:
             lines.extend(

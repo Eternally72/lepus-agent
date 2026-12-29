@@ -387,3 +387,5 @@ ENTITY_MENTIONS = (
     ) WITHOUT ROWID""",
     _bind_existing_mentions,
 )
+
+INBOX_EXCLUSION = ("ALTER TABLE memory_inbox ADD COLUMN exclusion TEXT",)

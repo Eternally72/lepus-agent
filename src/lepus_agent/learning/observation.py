@@ -75,6 +75,29 @@ _STEPS = re.compile(
     r"|\bfirst[ ,:]+(.{2,100}?)[ ,;]+then[ ,:]+(.{2,200})$"
 )
 
+_NEGATIVE = re.compile(
+    r"不要|不应该|并非|不再|禁止|别学|请勿|不许|\b(?:not|never|don't)\b"
+)
+
+
+def teachable(prompt: str) -> bool:
+    """Screen the whole source, including qualifiers outside a selected quote."""
+    if not 6 <= len(prompt.encode()) <= 2048 or sensitive(prompt):
+        return False
+    text = " ".join(normalize(prompt).split()).strip(" 。.!")
+    return len(text) >= 6 and not any(
+        pattern.search(text)
+        for pattern in (
+            _UNCERTAIN,
+            _ONE_OFF,
+            _PERMISSION,
+            _RETRY,
+            _DEFECT,
+            _INCIDENT,
+            _NEGATIVE,
+        )
+    )
+
 
 def procedure_steps(prompt: str) -> tuple[str, str] | None:
     """Recover the same normalized pair used for the S32 fingerprint."""
@@ -110,7 +133,7 @@ def classify_user(prompt: str, *, correction: bool = False) -> Classification:
     if _FACT.search(text):
         return Classification("memory", "fact")
     if correction or _RECURRING.search(text):
-        if re.search(r"不要|不应该|并非|不再|禁止|\b(?:not|never|don't)\b", text):
+        if _NEGATIVE.search(text):
             return _UNKNOWN
         if steps := procedure_steps(text):
             return Classification(

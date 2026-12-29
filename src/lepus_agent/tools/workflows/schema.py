@@ -31,3 +31,20 @@ RELEASES = (
     "CREATE INDEX workflow_head ON workflow_releases(workspace,name,number)",
     "CREATE INDEX workflow_published ON workflow_releases(candidate)",
 )
+
+DEMONSTRATIONS = (
+    """CREATE TABLE workflow_samples(
+        task INTEGER PRIMARY KEY REFERENCES task_checkpoints(number) ON DELETE CASCADE,
+        workspace TEXT NOT NULL, digest TEXT NOT NULL, binding TEXT NOT NULL)""",
+    "CREATE INDEX workflow_matches ON workflow_samples(workspace,digest,task DESC)",
+    "CREATE INDEX workflow_seen ON workflow_candidates(workspace,digest)",
+)
+
+LOOKUP = (
+    """CREATE TABLE workflow_terms(
+        task INTEGER NOT NULL REFERENCES workflow_samples(task) ON DELETE CASCADE,
+        term INTEGER NOT NULL, PRIMARY KEY(task,term)) WITHOUT ROWID""",
+    "CREATE INDEX workflow_lookup ON workflow_terms(term,task)",
+    # Revalidate already opted-in samples on demand. Never scan old transcripts.
+    "INSERT INTO workflow_terms SELECT task,0 FROM workflow_samples",
+)

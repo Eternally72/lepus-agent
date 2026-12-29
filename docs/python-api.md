@@ -219,7 +219,13 @@ print(item.tasks, item.steps)
 item = api.review_workflow(item.number, approve=True, **scope)
 ```
 
-`api.list_workflows(**scope)` 返回本项目候选。`WorkflowStep.arguments` 为规范化 JSON 字符串。`api.revoke_workflow(item.number, **scope)` 撤销授权。宿主负责获取用户决定，模型工具不能创建或审核候选。详见[示例筛选与隐私边界](usage.md#工具学习)。
+`api.list_workflows(**scope)` 返回本项目候选。`WorkflowStep.arguments` 为规范化 JSON 字符串。`api.revoke_workflow(item.number, **scope)` 撤销授权。详见[示例筛选与隐私边界](usage.md#工具学习)。
+
+### 按项目发现重复操作
+
+为 `api.run_agent` 传入 `skill_policy=api.SkillPolicy(learning="auto")`，并在 `policy` 中启用 `workspace,workflows` 和交互确认回调。`api.suggest_workflows(**scope)` 只读返回 `WorkflowSuggestion` 列表。`code` 绑定当前来源，`tasks` 和 `steps` 供本地审核。可将用户选定的 `tasks` 传给 `api.propose_workflow`。
+
+模型也可以用 `workflow_propose` 选择已有建议并命名。宿主应在 `confirm(call)` 中展示 `call.target` 里的来源和实际参数。只有用户确认才写入待审候选。模型不能初审、评测或发布。停用确认回调后不会为新轮次收集工作流样本。
 
 ### 工作流评测与发布
 
@@ -576,3 +582,12 @@ def approve_change(db, workspace, policy, candidate, old, action, now):
 选定编号后，通过 `api.preview_skill_release(registry, "draft/编号")` 查看即将发布的内容。
 只有用户确认该预览后才调用 `api.publish_skill(registry, preview.request, preview.confirmation)`。
 发布后仍需单独核对并启用版本。创建、预览和发布都接受 `policy=`，调用者应传入同一份技能策略。
+
+### 从对话教学发布新技能
+
+运行时可传 `skill_policy=api.SkillPolicy(learning="auto", activation="auto")`。模型可以选择用户原话作为技能步骤，`observation_calls=0` 可关闭回答后的额外模型请求。在打开的 `registry` 上执行以下操作。
+
+1. `api.skill_proposals(registry)` 查看证据，`api.pending_skill_reviews(registry)` 获得待审核项目。用户采纳后，将审核码传给 `api.decide_skill_proposal(registry, code, "accept", policy=skills)`。这里的 `skills` 是本轮技能策略。
+2. 用 `api.generate_skill_candidate(registry, proposal.procedure.key, policy=skills)` 创建候选。需要对照时，在事务外用 `await api.evaluate_skill_candidate(home, candidate.id, "checks.json", workspace=workspace, load_policy=lambda: skills)` 执行[离线评估](skill-learning.md#隔离评估技能候选)。
+3. 设 `policy = api.SkillReleasePolicy(skills)`，调用 `decision = api.judge_skill_release(registry, candidate.id, policy=policy)`。新建项目技能的有效 `review` 判定可以用 `request = f"decision/{decision.id}"` 预览。
+4. 用 `plan = api.preview_skill_release(registry, request, policy=policy)` 获取说明。向用户展示 `plan.details`，获得确认后才执行 `api.publish_skill(registry, request, plan.confirmation, policy=policy)`。首版默认停用。若用户同意启用，调用 `registry.set_enabled(plan.target, True, version=1)`。

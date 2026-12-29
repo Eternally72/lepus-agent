@@ -127,7 +127,7 @@ async def _measure(registry: SkillRegistry, variant: str) -> str:
     positives = _POSITIVE + _CROSS
     for expected, query in positives + tuple((None, q) for q in _NEGATIVE):
         start = perf_counter()
-        choice = suggest(query, registry, (), ToolPolicy())
+        choice = await suggest(query, registry, (), ToolPolicy())
         latencies.append((perf_counter() - start) * 1000)
         names = []
         if isinstance(choice, ActiveSkill):

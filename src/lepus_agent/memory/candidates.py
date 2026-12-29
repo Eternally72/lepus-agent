@@ -114,7 +114,7 @@ def _review_digest(source: UserSource, candidate: Candidate) -> str:
         source.workspace,
         source.session_id,
         source.turn_id,
-        source.text,
+        source.original or source.text,
         candidate.id,
         candidate.content,
         candidate.evidence,

@@ -174,6 +174,7 @@ async def evaluate(
     path: str,
     *,
     load_policy: Callable[[], SkillPolicy],
+    workspace: Path | None = None,
     provider: ModelProvider | None = None,
     settings: Settings | None = None,
     progress: Callable[[str], None] | None = None,
@@ -184,7 +185,7 @@ async def evaluate(
         raise ValueError("离线回放不能作为模型评估，请省略模型服务和配置")
     _require_review(load_policy())
     config = Configuration.freeze(settings)
-    with open_registry(home) as registry:
+    with open_registry(home, workspace=workspace) as registry:
         candidate, aliases, binding = _inputs(registry, number)
         suite = parse_suite(from_file(registry, path).text)
 
@@ -198,7 +199,7 @@ async def evaluate(
             return
         # Never hold a management lock or write transaction across an API call.
         try:
-            with open_registry(home) as registry:
+            with open_registry(home, workspace=workspace) as registry:
                 verify(registry)
         except ValueError as exc:
             raise ProviderError("评测依据或权限已变化，停止请求") from exc
@@ -220,7 +221,10 @@ async def evaluate(
         json.dumps(asdict(config)),
         json.dumps([asdict(row) for row in rows]),
     )
-    with open_registry(home) as registry, write_transaction(registry.db):
+    with (
+        open_registry(home, workspace=workspace) as registry,
+        write_transaction(registry.db),
+    ):
         verify(registry)
         report_id = registry.db.execute(
             """INSERT INTO skill_evaluations(

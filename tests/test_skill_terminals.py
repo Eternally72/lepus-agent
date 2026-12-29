@@ -525,6 +525,75 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(read_history(self.home, "demo", self.root)), 2)
         self.connect.assert_not_called()
 
+    def test_judged_new_skill_cli_confirmation_is_bound_to_evidence(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="review", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        self.cli("--session", "prep", "每次统计清单时，先按标签分组，再核对数量")
+        self.cli("--session", "prep", "/learn mark last priority")
+        self.connect.reset_mock()
+        del os.environ["LEPUS_API_KEY"]
+        code = self.cli("/learn review").split("审核码 ")[1].split()[0]
+        key = self.cli("/learn proposals").split()[0]
+        self.cli("/learn review accept " + code)
+        self.cli("/learn generate " + key)
+        publish = "/learn publish decision/1"
+        self.cli(publish, code=1)
+        self.assertIn(publish, self.cli("/learn judge 1"))
+        before = self.cli(publish)
+        self.assertIn("按标签分组", before)
+        confirm = before.split("--confirm ")[1].split()[0]
+        self.cli(stdin=f"{publish} --confirm {confirm}\n/exit\n")
+        self.assertFalse(self.registry.list(include_disabled=True))
+        Path("checks.json").write_text(EXAMPLES)
+        self.cli("/learn evaluate 1 --file checks.json")
+        self.cli(publish + " --confirm " + confirm, code=1)
+        self.assertIn("decision/2", self.cli("/learn judge 1"))
+        publish = "/learn publish decision/2"
+        after = self.cli(publish)
+        confirm = after.split("--confirm ")[1].split()[0]
+        self.assertIn("未启用", self.cli(publish + " --confirm " + confirm))
+        self.assertIn("decision/2 → project/", self.cli("/learn releases"))
+        self.assertFalse(self.registry.list())
+        self.connect.assert_not_called()
+
+    async def test_tui_new_learned_skill_release_keeps_user_in_control(self):
+        os.environ.update(
+            LEPUS_SKILL_LEARNING="auto", LEPUS_SKILL_OBSERVATION_CALLS="0"
+        )
+        chat = Conversation("demo", {})
+        await chat.send(
+            "每次统计清单时，先按标签分组，再核对数量", AsyncMock(), lambda event: None
+        )
+
+        async def learn(cmd):
+            return await chat.learn(parse_learn("/learn " + cmd))
+
+        await learn("mark last priority")
+        code = (await learn("review")).split("审核码 ")[1].split()[0]
+        key = (await learn("proposals")).split()[0]
+        await learn("review accept " + code)
+        await learn("generate " + key)
+        await learn("judge 1")
+        self.connect.reset_mock()
+        app = LepusApp(chat)
+        async with app.run_test(size=(72, 23)) as pilot:
+            for answer in ("n", "y"):
+                app.editor.load_text("/learn publish decision/1")
+                await pilot.press("enter")
+                self.assertIsInstance(app.screen, SkillDetails)
+                self.assertIn("按标签分组", app.screen.text)
+                self.assertIn("未发布", app.screen.text)
+                await pilot.press(answer)
+                await pilot.pause()
+                self.assertIn("已取消" if answer == "n" else "未启用", app.screen.text)
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(
+                    len(self.registry.list(include_disabled=True)), int(answer == "y")
+                )
+        self.connect.assert_not_called()
+
     async def test_tui_generation_requires_accepted_page_and_preserves_conversation(
         self,
     ):

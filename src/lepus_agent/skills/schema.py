@@ -247,6 +247,12 @@ SKILL_OBSERVATIONS = (
     "CREATE INDEX skill_observations_by_target ON skill_observations(target_turn_id)",
 )
 
+TEACHING_SELECTION = (
+    # NULL means no request. An empty array charges a failed or interrupted
+    # request to the same session quota as a correction.
+    "ALTER TABLE skill_observed_turns ADD COLUMN teaching TEXT",
+)
+
 SKILL_CLASSIFICATIONS = (
     # A classification points at either S31 evidence or an explicit user
     # statement in an observed turn. Neither can be published as an S21 draft.
