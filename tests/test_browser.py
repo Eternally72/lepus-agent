@@ -14,6 +14,17 @@ from tests.test_general_tools import Scenario
 
 
 class BrowserTests(unittest.IsolatedAsyncioTestCase):
+    async def test_without_approvals_neither_open_nor_back_can_be_offered(self):
+        model = Scenario(("browser_back", {}))
+        await api.run_agent(
+            "检查当前项目",
+            model,
+            **self.scope,
+            policy=api.ToolPolicy(api.tool_grants("browser")),
+        )
+        self.assertFalse({"browser_open", "browser_back"} & set(model.names[0]))
+        self.assertIn("拒绝", model.results[0])
+
     async def test_unavailable_times_out_and_cancels_without_fetch_or_fallback(self):
         site = self.site("not reached")
         browser = api.TextBrowser()

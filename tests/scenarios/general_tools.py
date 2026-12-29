@@ -45,6 +45,8 @@ def selections(workspace: Path):
     yield "none", "none", None
     yield "workspace", "workspace", None
     yield "auto-directory", "auto", None
+    yield "workspace-unattended", "workspace", None
+    yield "auto-unattended", "auto", None
     yield "workspace,git", "workspace,git", None
     if git := shutil.which("git", path=os.defpath):
         subprocess.run(
@@ -62,6 +64,9 @@ def selections(workspace: Path):
 
 
 async def compare(root: Path) -> None:
+    async def unexpected_approval(call):
+        raise AssertionError(f"本地只读任务无需审批 {call.name}")
+
     workspace = root / "project"
     (workspace / "tests").mkdir(parents=True)
     (workspace / "README.md").write_text("示例项目\n启动命令为 ./launch.sh\n")
@@ -76,7 +81,11 @@ async def compare(root: Path) -> None:
             Reader(),
             home=root / label,
             workspace=workspace,
-            tool_policy=api.ToolPolicy(grants, search_url=search_url),
+            tool_policy=api.ToolPolicy(
+                grants,
+                confirm=None if label.endswith("-unattended") else unexpected_approval,
+                search_url=search_url,
+            ),
             on_trace=events.append,
         )
         first = next(e for e in events if e.kind == "context.prepare")
@@ -104,6 +113,8 @@ async def compare(root: Path) -> None:
         < sizes["workspace,git,web"]
     )
     assert sizes["auto-directory"] > sizes["workspace"]
+    assert sizes["auto-unattended"] == sizes["workspace-unattended"]
+    assert sizes["auto-unattended"] < sizes["auto-directory"]
     if "auto-repository" in sizes:
         assert (
             sizes["auto-repository"] - sizes["auto-directory"]

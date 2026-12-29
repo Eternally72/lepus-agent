@@ -36,7 +36,8 @@ def build_tools(
     from .memory import atomic_tools, memory_tool
     from .read_file import read_file_tool
 
-    tools = [*BUILTIN_TOOLS, read_file_tool(workspace, home)]
+    reader = read_file_tool(workspace, home)
+    tools = [*BUILTIN_TOOLS, reader]
     if (
         engine is None
         or engine.policy.write == "explicit"
@@ -58,7 +59,13 @@ def build_tools(
 
             tools.extend(plugin_tools(profile, root))
         extras = (
-            *file_tools(root, profile),
+            *file_tools(
+                root,
+                profile,
+                suggest_listing=policy.optional_permission("list_files")
+                == Permission.ALLOW,
+                suggest_read=policy.permission_for(reader) == Permission.ALLOW,
+            ),
             clock_tool(now),
             *git_tools(root, profile),
             *everyday_tools(policy.search_url),

@@ -324,6 +324,8 @@ asyncio.run(api.run_due_schedules(Model(),home=Path(sys.argv[1]),workspace=Path(
         )
         self.assertEqual(run.status, "completed")
         self.assertIn("拒绝", api.schedule_result(1, **self.scope))
+        offered = {t.name for t in self.provider.complete.await_args.kwargs["tools"]}
+        self.assertFalse(offered & {"web_fetch", "sandbox_run", "read_file", "memory"})
         task = api.read_task(number=run.task_number, **self.scope)
         self.assertEqual(task.verification, "denied")
         self.assertEqual(

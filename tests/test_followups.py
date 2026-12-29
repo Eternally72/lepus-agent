@@ -197,6 +197,31 @@ class FollowUpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(api.list_schedules(**self.scope)), 1)
         self.confirm.assert_awaited_once()
 
+    async def test_downgrade_to_manual_hides_memory_even_for_a_previously_approved_check(
+        self,
+    ):
+        await self.ask(request(task="查询晨星计划", delay_minutes=1))
+        self.assertIn("memory_search", self.offered())
+        self.instant += timedelta(minutes=1)
+        self.model.complete.side_effect = [
+            api.AssistantMessage(
+                tool_calls=(
+                    api.ToolCall("attempt", "memory_search", '{"query":"晨星"}'),
+                )
+            ),
+            api.AssistantMessage("无法读取。"),
+        ]
+        await api.run_due_schedules(
+            self.model,
+            policy=self.policy,
+            now=self.now,
+            memory_policy=api.MemoryPolicy(read="manual"),
+            **self.scope,
+        )
+        self.assertNotIn("memory_search", self.offered())
+        self.assertIn("拒绝", self.model.complete.await_args.args[0][-1].content)
+        self.confirm.assert_awaited_once()
+
     async def test_corrupt_grant_fails_one_occurrence_and_does_not_block_another(self):
         await self.ask(request(task="检查定时跟进", delay_minutes=1))
         self.instant += timedelta(minutes=1)
