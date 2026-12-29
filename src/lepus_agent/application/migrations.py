@@ -115,6 +115,7 @@ MIGRATIONS = (
     workflows.LOOKUP + lineage.WORKFLOW_INVALIDATION,
     skills.TEACHING_SELECTION,
     schedules.NOTICES,
+    schedules.FOLLOWUPS,
 )
 
 

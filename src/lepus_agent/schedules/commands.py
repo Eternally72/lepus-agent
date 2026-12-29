@@ -86,7 +86,7 @@ def _stamp(at: datetime) -> str:
 
 def _summary(plan: Schedule) -> str:
     when = f" · 下次 {_stamp(plan.next_at)}" if plan.next_at else ""
-    interval = "单次"
+    interval = "单次只读跟进" if plan.followup else "单次"
     if seconds := plan.interval_seconds:
         for scale, label in [(86400, "天"), (3600, "小时"), (60, "分钟"), (1, "秒")]:
             if seconds % scale == 0:

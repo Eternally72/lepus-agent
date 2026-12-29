@@ -76,6 +76,7 @@ Type `/` to see available commands. Press `Tab` to cycle through matches.
 | [Search the web and get links](docs/usage.md#搜索与桌面启动) | `/search Python asyncio` |
 | [Open an app on Windows or WSL](docs/usage.md#搜索与桌面启动) | `/open vscode` |
 | [Check task progress](docs/usage.md#任务状态与检查点) | `/tasks` |
+| [Approve a one-time check and run the scheduler in the same project](docs/usage.md#让-lepus-稍后跟进) | “Check TODO.md in 15 minutes” → `/schedule watch` |
 | [Read scheduled results and failure notices](docs/usage.md#结果收件箱) | `/inbox` |
 | [Inspect memory sources](docs/session-memory.md) | `/episodes`, `/connections`, `/profile` |
 | [Draft a skill from the last exchange](docs/skills.md#创建技能草稿) | `/learn --turns last` |

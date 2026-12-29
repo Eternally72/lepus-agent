@@ -35,8 +35,9 @@ from lepus_agent.tasks.snapshots import MAX_BYTES, Journal, task_target
 from lepus_agent.tools import ToolPolicy, build_tools
 from lepus_agent.tracing import Observer, Trace
 
-from .answers import with_learning_status, with_search_links
+from .answers import with_followup_status, with_learning_status, with_search_links
 from .delegation import with_delegation
+from .followups import with_followup
 from .memory_review import review
 from .resume import bind_context
 from .runtime import open_session
@@ -193,6 +194,16 @@ async def run_agent(
                 tool_event_id=recorder.tool_event_id,
                 now=now,
             )
+            tools = with_followup(
+                tools,
+                tool_policy,
+                db=session.db,
+                workspace=workspace,
+                turn_id=events.turn_id,
+                memory=memory_policy,
+                skills=skill_policy,
+                now=now,
+            )
             tools = with_delegation(
                 tools,
                 tool_policy,
@@ -287,6 +298,7 @@ async def run_agent(
                 result, deferred=binding.lesson_mode == "deferred"
             )
             result = with_search_links(result)
+            result = with_followup_status(result, session.db, workspace, events.turn_id)
             with trace.span("turn.commit"):
                 # A tool attempt (including a refusal) owns its outcome. A
                 # withdrawal never enables execution capture or LLM extraction.

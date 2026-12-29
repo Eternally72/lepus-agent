@@ -21,6 +21,7 @@ from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.locks import try_exclusive_lock
 from lepus_agent.tools import Permission, ToolPolicy
 
+from .followups import restrict_followup
 from .schedule_history import (
     ScheduleRun,
     dispatch_lock,
@@ -98,9 +99,13 @@ async def run_due_schedules(
             item = claim(db, project, number, _timestamp(now))
             if item is None:
                 continue
-            prompt, session = item
+            prompt, session, access = item
             status = "failed"
             try:
+                policies = unattended, memory_policy, skill_policy
+                if access is not None:
+                    policies = restrict_followup(access, workspace, *policies)
+                active_tools, active_memory, active_skills = policies
                 await run_agent(
                     prompt,
                     provider,
@@ -108,15 +113,15 @@ async def run_due_schedules(
                     workspace=workspace,
                     session_id=session,
                     now=now,
-                    policy=unattended,
+                    policy=active_tools,
                     limits=limits,
                     record_runs=record_runs,
                     on_event=on_event,
                     budget=budget,
                     max_steps=max_steps,
                     detect_loops=detect_loops,
-                    memory_policy=memory_policy,
-                    skill_policy=skill_policy,
+                    memory_policy=active_memory,
+                    skill_policy=active_skills,
                     price=price,
                 )
             except TokenLimitExceeded:

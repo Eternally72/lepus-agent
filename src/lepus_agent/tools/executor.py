@@ -59,6 +59,9 @@ async def execute_tool(
     if permission == Permission.ASK:
         try:
             preview = tool.for_approval(call)
+        except ToolExecutionError as exc:
+            emit("tool.failed", "invalid_arguments")
+            return ToolResult(call.id, f"无法请求确认：{exc}")
         except ValueError, TypeError:
             emit("tool.failed", "invalid_arguments")
             return ToolResult(call.id, "无法生成有效确认预览，请检查工具参数")

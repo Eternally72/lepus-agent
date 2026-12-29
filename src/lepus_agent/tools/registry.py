@@ -1,6 +1,10 @@
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
-from .base import Tool, ToolDefinition
+from .base import Permission, Tool, ToolDefinition
+
+if TYPE_CHECKING:
+    from .permissions import ToolPolicy
 
 
 class ToolRegistry:
@@ -17,6 +21,14 @@ class ToolRegistry:
     @property
     def definitions(self) -> tuple[ToolDefinition, ...]:
         return tuple(tool.definition for tool in self._tools.values())
+
+    def visible(self, policy: ToolPolicy | None) -> tuple[ToolDefinition, ...]:
+        """Keep denied tools registered for receipts but out of model prompts."""
+        return tuple(
+            tool.definition
+            for tool in self._tools.values()
+            if not policy or policy.permission_for(tool) != Permission.DENY
+        )
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)

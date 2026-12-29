@@ -208,7 +208,9 @@ asyncio.run(example())
 - `list_schedule_notices(**scope)` 按通知编号从新到旧返回当前项目的未读 `ScheduleNotice`。每条包含 `number`、`unread` 和对应的 `run`，列表中 `answer` 为空。默认 `limit=20`，接受 1～100。传 `unread_only=False` 包含已读，传 `before=编号` 向前翻页。
 - `read_schedule_notice(number, **scope)` 读取该通知对应的原始回答。无回答时 `answer` 为 `None`，可查看 `run.status`。默认只读。使用 `mark_read=True` 可同时确认已读，重复确认无副作用。任务仍在执行、编号不存在或不属于当前项目时抛出 `ValueError`。
 
-计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
+`Schedule.followup` 标记经用户确认的单次跟进。要允许模型提出跟进，在 `run_agent` 传入 `api.ToolPolicy(api.tool_grants("workspace,schedule"), confirm=confirm)`。在可信界面按纯文本展示 `call.target`，由用户核对完整任务与时间。缺少确认回调时不提供 `schedule_followup`。默认的 Python 工具集保持不变。
+
+执行时由宿主再次传入本轮可用的 `policy`、`memory_policy` 和 `skill_policy`。跟进使用两次授权的交集，工作区身份已变或授权记录无效时本次执行失败。相同轮次内重复的请求不会生成第二个计划。计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
 
 ## 工具学习
 

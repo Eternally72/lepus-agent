@@ -116,7 +116,7 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--tools",
-        help="默认 auto 自动选择工具，联网、桌面操作、沙箱、委派和工作流逐次询问。可指定 workspace、git、web、desktop、browser、sandbox、plugins、agents、workflows，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
+        help="默认 auto 自动选择工具，联网、桌面操作、沙箱、委派、工作流和定时跟进逐次询问。可指定 workspace、git、web、desktop、browser、sandbox、plugins、agents、workflows、schedule，以逗号分隔。none 关闭附加组，覆盖 LEPUS_TOOLS",
     )
     parser.add_argument(
         "--skills",
@@ -214,14 +214,17 @@ def approval_question(call: ToolCall) -> str:
         "plugin_call": "允许在断网沙箱中把这些参数交给本地插件？",
         "workflow_run": "允许执行下列只读工作流？结果将返回模型。",
         "workflow_propose": "允许使用这些任务和固定参数创建待审工作流候选？不会执行或发布。",
+        "schedule_followup": "允许安排这一次只读跟进？",
         "delegate_task": "允许子代理只读核查？最多额外请求模型 3 次，共用本轮额度。",
     }.get(call.name, f"允许执行 {call.name}？")
 
 
 def tool_arguments(call: ToolCall, *, approval_home: Path | None = None) -> str:
-    if call.name in {"workflow_propose", "workflow_run"} and isinstance(
-        call, ApprovalCall
-    ):
+    if call.name in {
+        "workflow_propose",
+        "workflow_run",
+        "schedule_followup",
+    } and isinstance(call, ApprovalCall):
         return call.target
     try:
         arguments = json.loads(call.arguments)

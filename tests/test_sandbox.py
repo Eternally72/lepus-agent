@@ -1,6 +1,7 @@
 """Sandbox contracts through the public API, with disposable inputs only."""
 
 import asyncio
+import errno
 import json
 import os
 import unittest
@@ -331,7 +332,7 @@ class SandboxTests(unittest.IsolatedAsyncioTestCase):
         uid = os.getuid()
         scopes = Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service")
 
-        def live():
+        def live(*, draining=False):
             found = set()
             for file in scopes.glob("**/lepus-sandbox-*.scope/cgroup.procs"):
                 try:
@@ -339,6 +340,13 @@ class SandboxTests(unittest.IsolatedAsyncioTestCase):
                         found.add(file)
                 except FileNotFoundError:
                     pass
+                except OSError as exc:
+                    if exc.errno != errno.ENODEV:
+                        raise
+                    # A retiring cgroup can vanish between glob and open. It
+                    # neither proves a launch nor proves that cleanup is done.
+                    if draining:
+                        found.add(file)
             return found
 
         before = live()
@@ -360,7 +368,7 @@ class SandboxTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     await task
                 async with asyncio.timeout(2):
-                    while live() - before:
+                    while live(draining=True) - before:
                         await asyncio.sleep(0.03)
                 self.assertFalse((self.root / "marker").exists())
 

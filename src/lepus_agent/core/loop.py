@@ -109,7 +109,7 @@ async def run_turn(
                 + ("\n\n" + FINAL_ANSWER if final else ""),
             ),
             history,
-            () if final else registry.definitions,
+            () if final else registry.visible(policy),
             budget,
             references,
             summary,
