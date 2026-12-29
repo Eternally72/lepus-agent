@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from lepus_agent.shared.lexical import normalize, terms
 from lepus_agent.shared.references import MemoryReference
 
-from .claims import Claim, identify, tentative_quote
+from .claims import Claim, assignment, identify, tentative_quote
 from .identifiers import IDENTIFIER, record_text, single_identifier
 from .provenance import approved_spans
 from .query import is_relational
@@ -74,6 +74,7 @@ class NamedLookup:
     bridges: tuple[Memory, ...] = ()
     target: Memory | None = None
     next_fields: tuple[str, ...] = ()
+    missing_link: tuple[str, ...] = ()
 
     @classmethod
     def resolve(cls, query: str, records: Iterable[Memory]) -> NamedLookup | None:
@@ -94,7 +95,16 @@ class NamedLookup:
         fields = _fields(via[1] if len(via) == 2 else field)
         links = []
         anchored = False
+        has_terminal = False
         for item in records:
+            if (
+                len(via) == 1
+                and not has_terminal
+                and (terminal := assignment(normalize(item.content)))
+                and terminal.entity not in line
+                and terminal.attribute in fields
+            ):
+                has_terminal = True
             claim = _single_claim(item)
             if not claim or claim.entity != subject:
                 continue
@@ -119,11 +129,24 @@ class NamedLookup:
         if len(via) == 2:
             # A missing or ambiguous first link cannot justify a later value.
             return cls(subject, fields, next_fields=_fields(field))
+        if has_terminal:
+            # A statement naming both the owner and role may still be
+            # embedded in a longer quote. A terminal property alone cannot
+            # identify whose office, phone or other value the user asked for.
+            return cls(subject, fields, missing_link=_fields(via[0]))
         return (
             cls(subject, fields) if anchored and not via and len(fields) > 1 else None
         )
 
+    def matches_origin(self, text: str) -> bool:
+        if not self.missing_link:
+            return True
+        text = normalize(text)
+        return self.subject in text and any(term in text for term in self.missing_link)
+
     def exclusion(self, item: Memory) -> str | None:
+        if self.missing_link:
+            return None if self.matches_origin(item.content) else "invalid_path"
         if self.next_fields and not self.bridges:
             return "invalid_path"
         if self.bridges:

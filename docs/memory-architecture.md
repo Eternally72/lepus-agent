@@ -72,7 +72,15 @@ flowchart TD
 
 同一卡片里的两句话可能在谈不同的事。提问时先定位引文，再核对同一句话中的主体和角色。例如，有明确书名号与项目后缀时，《暮光》和暮光项目分别指向作品和项目。没有足够信息区分同名对象时，不为它们建立永久关系。
 
+一段引文可以含多句。`parts` 按句记录可以还原的关系，原文和校验值仍以整段为单位。摘录要保留否定、更正及必要的相邻说明。字符串相同本身无法证明两次提到的主体相同。
+
 关系字段只覆盖一部分明确陈述。未标注的属性值可在问题点名该属性时作为补查线索，要求本项目内其他有效证据给出唯一类型。曾被手动解除关联的值不能借此恢复。升级到 SQLite 架构版本 60 时只核对旧标签已经引用的原话，不补写推断或重跑整理。
+
+### 同一属性随时间变化
+
+只有新的完整陈述明确变更或纠正同一主体的同一属性、类型可核实且旧事实唯一时，才允许自动关闭对应的单条事实。原话有多项、来源不全或旧卡片已由用户确认时，不能靠这条规则整张替换。变更保留旧值曾经有效的区间，纠正排除被否认的内容。
+
+多人或多件事共用一张卡片时，[时间查询](../src/lepus_agent/memory/timeline.py)按问题临时选取相关陈述，保留其他事实和引文。计划与已发生的事实分别比较。询问变化需要同时保留前后依据，询问前任的现状只沿用旧角色，继续查这个人的当前信息。每次模型调用前重查来源，期间撤回的依据不能继续作为关联路径使用。自动召回和工具的自然语言查找共用读取计划。
 
 ## 检索与上下文
 
@@ -143,6 +151,7 @@ flowchart TD
 
 ```bash
 uv run --locked python -m unittest tests.test_session_memory tests.test_session_terminals tests.test_event_memory tests.test_memory_entities tests.test_memory_construction tests.test_raw_recall tests.test_contextual_memory tests.test_context tests.test_memory_experiments -v
+uv run --locked python -m unittest tests.test_memory_timeline tests.test_memory_attribution -v
 uv run --locked python tests/scenarios/memory_evidence.py
 uv run --locked python -m unittest discover -s tests/architecture -v
 uv run --locked python tests/scenarios/architecture_review.py

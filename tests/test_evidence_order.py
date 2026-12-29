@@ -48,6 +48,17 @@ class EvidenceOrderTests(unittest.TestCase):
         )
         self.assertIn(trip, [h.memory for h in result.hits])
 
+    def test_explicit_note_title_is_a_stronger_anchor_than_incidental_words(self):
+        note = self.note("Silverstone", "Popular artists train here.")
+        distractor = self.note(
+            "School", "The new orchestra founder was born in Northport."
+        )
+        self.question = "Where was the new orchestra founder of Silverstone born?"
+        self.assertEqual(self.search(graph="off")[0], distractor)
+        self.assertEqual(self.search()[0], note)
+        self.question = "Where was the new orchestra founder of Silverstonepark born?"
+        self.assertEqual(self.search()[0], distractor)
+
     def search(self, automatic=True, graph="auto", **config):
         result = api.recall(
             self.store,

@@ -6,6 +6,8 @@ from collections import defaultdict
 from lepus_agent.learning.sources import sensitive
 from lepus_agent.shared.lexical import normalize
 
+from .claims import UNRESOLVED, assignment, replacement, sentences
+
 ENTITY_TYPES = ("project", "person", "place", "organization", "work")
 _GENERIC_NAMES = frozenset(
     [
@@ -72,7 +74,7 @@ def supported_entities(quote, role, entities) -> tuple[tuple[str, str], ...]:
         proposed[name].add(kind)
     result = []
     for name, kinds in proposed.items():
-        if not mentions(text, name):
+        if name in UNRESOLVED or not mentions(text, name):
             continue
         explicit = named_types(text, name)
         if explicit:
@@ -80,6 +82,28 @@ def supported_entities(quote, role, entities) -> tuple[tuple[str, str], ...]:
         elif len(kinds) == 1:
             result.append((next(iter(kinds)), name))
     return tuple(result)
+
+
+def literal_project(text, proposed) -> tuple[str, str] | None:
+    """Recover an omitted type marker only for a complete, named assignment."""
+    if "项目" not in text and not text.startswith("project "):
+        return None
+    claim = replacement(text) or assignment(text)
+    if not claim or claim.value not in proposed or not text.startswith(claim.entity):
+        return None
+    name = _literal_name("project", claim.entity)
+    if (
+        name == claim.entity
+        or name in _GENERIC_NAMES
+        or name in UNRESOLVED
+        or not re.fullmatch(r"[\w-]{2,32}", name)
+        or re.match(
+            r"这个|那个|当前|之前|以前|上个|下个|我们|他们|公司|我|你|其他|一个", name
+        )
+        or sensitive(name)
+    ):
+        return None
+    return name, claim.attribute
 
 
 def entity_tags(tags, quotes):
@@ -103,10 +127,16 @@ def entity_tags(tags, quotes):
         if (
             len(name) >= 2
             and name not in _GENERIC_NAMES
+            and name not in UNRESOLVED
             and not sensitive(label)
             and any(mentions(t, literal) and mentions(t, name) for t in texts)
         ):
             proposed[name].add(tag["type"])
+    for text in (sentence for quote in texts for sentence in sentences(quote)):
+        if len(proposed) >= 10:
+            break
+        if owner := literal_project(text, proposed):
+            proposed[owner[0]].add("project")
     result = []
     for name, kinds in proposed.items():
         explicit = set().union(*(named_types(t, name) for t in texts))

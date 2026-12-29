@@ -1,10 +1,12 @@
 """Ground a choice or its retraction in an explicit subject and value."""
 
 import re
+from collections.abc import Callable, Iterable
 
 from lepus_agent.shared.lexical import normalize
 
 from .claims import Claim, qualified_choice, tentative_quote
+from .provenance import Evidence
 from .store import Memory
 
 _CHOICE = re.compile(
@@ -222,6 +224,69 @@ def motivation(query: str) -> tuple[str, str] | None:
     if match := _MOTIVATION.fullmatch(query):
         return match["subject"], match["value"]
     return None
+
+
+_MY_PREFERENCE = re.compile(
+    r"(?:请问|还记得)?我(?:本人|自己)?(?:平时|通常|一般|一直|最)?喜欢([\u3400-\u9fff]{1,8})什么(?:呢|吗)?\??"
+)
+_WHY = re.compile(
+    r"([\w.-]{2,48})项目(?:为什么|为何)(?:选用|使用|用|选择)了?\s*([\w.+/-]{1,60})\??"
+)
+_REQUIRED = re.compile(
+    r"\s*(?:并?不是|并非)我(?:本人|自己|个人)?(?:选的|的选择|的偏好),"
+    r"(?:而?是)(?:公司|团队|部门|项目组)(?:统一|强制)?(?:规定|指定|要求|决定)的?[。!]?"
+)
+
+
+def attribution(
+    query: str,
+) -> Callable[[Iterable[Evidence]], tuple[Evidence, ...]] | None:
+    """Find verbatim first-person choices or a specific denial of choice.
+
+    These are read-only comparisons. They do not authorize a new profile or
+    an edit to a card that may contain unrelated statements.
+    """
+    if personal := _MY_PREFERENCE.fullmatch(query):
+        predicate = re.compile(
+            r"(?:^|,)我(?:本人|自己)?(?:平时|通常|一般|一直|现在|也|还|最)?"
+            r"(?:不再|不)?喜欢" + re.escape(personal[1])
+        )
+
+        def own(statements):
+            return tuple(
+                s
+                for s in statements
+                if (text := normalize(s.quote)).startswith("我")
+                and predicate.search(text)
+                and not tentative_quote(text, text)
+            )
+
+        return own
+
+    why = _WHY.fullmatch(query)
+    target = why.groups() if why else motivation(query)
+    if not target:
+        return None
+    subject, value = map(re.escape, target)
+    prefix = re.compile(
+        rf"^(?:我(?:在|为))?{subject}(?:项目)?(?:选用|使用|用|选择)了?\s*{value}(?![a-z0-9_])"
+    )
+
+    def mandate(statements):
+        # Do not hide a more recent statement, or resolve a timestamp tie.
+        matches = []
+        for s in statements:
+            text = normalize(s.quote)
+            if match := prefix.match(text):
+                matches.append((s, text[match.end() :]))
+        if not matches or (
+            len(matches) > 1 and matches[-1][0].stated_at == matches[-2][0].stated_at
+        ):
+            return ()
+        span, reason = matches[-1]
+        return (span,) if _REQUIRED.fullmatch(reason) else ()
+
+    return mandate
 
 
 def explains_choice(

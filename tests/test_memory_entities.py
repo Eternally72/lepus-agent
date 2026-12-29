@@ -2,64 +2,213 @@
 
 import hashlib
 import json
-import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
 
 from lepus_agent import api
+from tests.session_case import SessionCase
 
 
-class EntityTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.home = self.root / "home"
-        self.scope = {"home": self.home, "workspace": self.root}
-        self.model = Mock(complete=AsyncMock())
-        self.policy = api.MemoryPolicy(write="auto")
-        self.now = 1800000000.0
-
-    def clock(self):
-        return self.now
-
-    async def say(self, text, sid, policy):
-        self.model.complete.return_value = api.AssistantMessage("收到")
-        await api.run_agent(
-            text,
-            self.model,
-            session_id=sid,
-            now=self.clock,
-            memory_policy=policy,
-            **self.scope,
+class EntityTests(SessionCase):
+    async def test_an_immediate_retraction_cannot_be_cut_off_a_role_assignment(self):
+        await self.record(
+            "role",
+            "锦溪项目的负责人是韩菱。刚才那句说错了。",
+            ("project", "锦溪"),
+            ("person", "韩菱"),
         )
-        messages = self.model.complete.await_args.args[0]
-        return messages[0].content
+        await self.record(
+            "office", "韩菱的办公室在银杏楼。", ("person", "韩菱"), ("place", "银杏楼")
+        )
+        [role] = [
+            s.cards[0] for s in (await self.view()).sessions if s.session_id == "role"
+        ]
+        self.assertFalse(any(s.relation for s in role.evidence[0].statements()))
+        sent = await self.ask("锦溪项目的负责人在哪里办公？", recall_limit=1)
+        self.assertNotIn("银杏楼", sent)
+        if "韩菱" in sent:
+            self.assertIn("说错了", sent)
 
-    async def record(self, sid, text, *entities, **fields):
-        quotes = [text] if isinstance(text, str) else text
-        self.now += 60
-        for quote in quotes:
-            await self.say(quote, sid, self.policy)
-        card = {
-            "kind": "fact",
-            "title": "记录",
-            "summary": quotes[-1],
-            "sources": list(range(1, len(quotes) + 1)),
-            "entities": [{"type": k, "name": n} for k, n in entities],
-            **fields,
-        }
-        self.model.complete.return_value = api.AssistantMessage(
-            json.dumps({"episodes": [card]}, ensure_ascii=False)
+    async def test_a_matching_terminal_property_needs_a_matching_role(self):
+        editor = ("person", "金芙")
+        await self.record("role", "金羽项目的策划是金芙。", ("project", "金羽"), editor)
+        await self.record(
+            "office", "金芙的工作室在石林路。", editor, ("place", "石林路")
         )
-        count = await api.consolidate_memory(
-            self.model, **self.scope, policy=self.policy, now=self.clock
-        )
-        self.assertEqual(count, 1)
+        for limit in (1, 8):
+            for role in ("策划", "主编"):
+                question = f"金羽项目的{role}的工作室在哪里？"
+                with self.subTest(role=role, limit=limit):
+                    self.assertEqual(
+                        "石林路" in await self.ask(question, recall_limit=limit),
+                        role == "策划",
+                    )
 
-    async def view(self):
-        return await api.session_memory(
-            **self.scope, policy=self.policy, now=self.clock
+    async def test_an_unindexed_project_can_only_start_at_the_exact_quoted_role(self):
+        lead = ("person", "彭佳")
+        await self.record("roles", "云栈项目的校对员是彭佳。", lead)
+        await self.record("studio", "彭佳的工作室在兰塘楼。", lead, ("place", "兰塘楼"))
+        card = (await self.view()).sessions[0].cards[0].memory
+        with api.open_state(self.home) as db, db:
+            # Reproduce an older extractor which labelled only the person.
+            db.execute(
+                "DELETE FROM memory_entities WHERE version_id=? AND kind='project'",
+                (card.rowid,),
+            )
+            db.execute(
+                "UPDATE memory_spans SET parts=NULL WHERE version_id=?", (card.rowid,)
+            )
+        q = "云栈项目的校对员的工作室在哪里？"
+        self.assertIn("兰塘楼", await self.ask(q, recall_limit=1))
+        for other in ("云栈项目的编辑的工作室在哪里？", "云栈的校对员的工作室在哪里？"):
+            self.assertNotIn("兰塘楼", await self.ask(other, recall_limit=1))
+        self.assertEqual((await self.view()).sessions[0].cards[0].entities, (lead,))
+        with api.open_state(self.home) as db:
+            api.disconnect(
+                api.AtomicStore(db, self.root, "cut", now=self.clock),
+                card.id,
+                card.version,
+                *lead,
+            )
+        self.assertNotIn("兰塘楼", await self.ask(q, recall_limit=1))
+
+    async def test_detaching_an_indexed_project_disables_the_chain(self):
+        await self.record("role", "水月项目的联络人是施红。", ("person", "施红"))
+        await self.record(
+            "office", "施红的办公室在翠柳楼。", ("person", "施红"), ("place", "翠柳楼")
         )
+        card = (await self.view()).sessions[0].cards[0].memory
+        q = "水月项目的联络人在哪栋楼办公？"
+        self.assertIn("翠柳楼", await self.ask(q, recall_limit=1))
+        with api.open_state(self.home) as db:
+            api.disconnect(
+                api.AtomicStore(db, self.root, "cut", now=self.clock),
+                card.id,
+                card.version,
+                "project",
+                "水月",
+            )
+        self.assertNotIn("翠柳楼", await self.ask(q, recall_limit=1))
+
+    async def test_previous_release_can_read_an_unindexed_move_without_relinking_names(
+        self,
+    ):
+        contact = ("person", "李涛")
+        await self.record(
+            "roles", "远渡项目的主管是李涛。", contact, ("project", "远渡")
+        )
+        await self.record(
+            "initial",
+            ["李涛的办公室在白杨楼。", "新楼还在装修。"],
+            contact,
+            ("place", "白杨楼"),
+        )
+        await self.record(
+            "later", "李涛的办公室已搬到松柏楼。", contact, ("place", "松柏楼")
+        )
+        with api.open_state(self.home) as db, db:
+            db.execute("""UPDATE memory_spans SET parts=NULL WHERE turn_id IN
+              (SELECT turn_id FROM turns WHERE session_id='later')""")
+        now = await self.ask("远渡项目的主管在哪里办公？", recall_limit=1)
+        self.assertIn("松柏楼", now)
+        self.assertNotIn("白杨楼", now)
+        prior = await self.ask("李涛的办公室搬迁前在哪里？")
+        self.assertIn("白杨楼", prior)
+        self.assertNotIn("松柏楼", prior)
+        card = (await self.view()).sessions[-1].cards[0].memory
+        with api.open_state(self.home) as db:
+            self.assertIsNone(
+                db.execute(
+                    "SELECT parts FROM memory_spans WHERE version_id=?", (card.rowid,)
+                ).fetchone()[0]
+            )
+            api.disconnect(
+                api.AtomicStore(db, self.root, "cut", now=self.clock),
+                card.id,
+                card.version,
+                "place",
+                "松柏楼",
+            )
+        [span] = (await self.view()).sessions[-1].cards[0].evidence
+        self.assertIsNone(span.relation)
+        self.assertNotIn(("place", "松柏楼"), span.entities)
+
+    async def test_separate_relations_in_one_message_keep_their_offsets_and_permissions(
+        self,
+    ):
+        source = "虹桥项目的经理是徐衡。  虹桥项目的会计是李盈。"
+        manager, accountant = ("person", "徐衡"), ("person", "李盈")
+        await self.record("roles", source, manager, accountant)
+        [card] = (await self.view()).sessions[0].cards
+        [span] = card.evidence
+        self.assertIsNone(span.relation)
+        self.assertEqual(span.quote, source)
+        self.assertEqual(
+            [s.relation for s in span.statements()],
+            [("虹桥项目", "经理", "徐衡"), ("虹桥项目", "会计", "李盈")],
+        )
+        with api.open_state(self.home) as db:
+            raw = db.execute("SELECT parts FROM memory_spans").fetchone()[0]
+            self.assertNotIn("虹桥", raw)
+            offsets = json.loads(raw)["statements"]
+            self.assertEqual(
+                [tuple(source[a:b] for a, b in piece["relation"]) for piece in offsets],
+                [s.relation for s in span.statements()],
+            )
+            api.disconnect(
+                api.AtomicStore(db, self.root, "cut", now=self.clock),
+                card.memory.id,
+                card.memory.version,
+                *manager,
+            )
+        state = await self.view()
+        [span] = state.sessions[0].cards[0].evidence
+        first, second = span.statements()
+        self.assertIsNone(first.relation)
+        self.assertEqual(second.relation, ("虹桥项目", "会计", "李盈"))
+        self.assertIn("虹桥项目 → 会计 → 李盈", state.describe("episodes"))
+        self.assertNotIn("经理 → 徐衡", state.describe("episodes"))
+
+    async def test_independent_changes_inside_one_turn_are_retrievable_per_subject(
+        self,
+    ):
+        first, second = ("person", "徐衡"), ("person", "李盈")
+        await self.record(
+            "before",
+            "徐衡的办公室在绿湖楼。李盈的办公室在红桥楼。",
+            first,
+            second,
+            ("place", "绿湖楼"),
+            ("place", "红桥楼"),
+        )
+        await self.record(
+            "after",
+            "李盈的办公室已迁至新桥楼。徐衡的办公室已搬到了梅林园。",
+            first,
+            second,
+            ("place", "新桥楼"),
+            ("place", "梅林园"),
+        )
+        for query, answer in (
+            ("李盈搬迁前的办公室在哪里？", "红桥楼"),
+            ("徐衡现在在哪里办公？", "梅林园"),
+        ):
+            sent = await self.ask(query, recall_limit=1)
+            self.assertIn(answer, sent)
+            for other in {"绿湖楼", "红桥楼", "新桥楼", "梅林园"} - {answer}:
+                self.assertNotIn(other, sent)
+
+    async def test_separate_clauses_never_fill_in_each_others_endpoints(self):
+        await self.record(
+            "maybe",
+            "宋飞的办公室可能在风月楼。王白的办公室在章台楼。",
+            ("person", "宋飞"),
+            ("person", "王白"),
+            ("place", "章台楼"),
+            ("place", "风月楼"),
+        )
+        [span] = (await self.view()).sessions[0].cards[0].evidence
+        first, second = span.statements()
+        self.assertIsNone(first.relation)
+        self.assertEqual(second.relation, ("王白", "办公室", "章台楼"))
 
     async def test_only_each_original_statement_names_its_entities(self):
         await self.record(
@@ -139,12 +288,6 @@ class EntityTests(unittest.IsolatedAsyncioTestCase):
                     db.execute("PRAGMA integrity_check").fetchone(), ("ok",)
                 )
             self.assertEqual(before, await self.view())
-
-    async def ask(self, text, *, graph="auto", **options):
-        policy = api.MemoryPolicy(
-            write="off", graph=graph, retrieval=api.RetrievalConfig(**options)
-        )
-        return await self.say(text, f"query-{self.model.complete.await_count}", policy)
 
     async def test_name_only_is_not_a_topic_but_a_broad_request_keeps_variety(self):
         person = ("person", "林舟")

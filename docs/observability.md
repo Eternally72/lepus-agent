@@ -116,6 +116,7 @@ for run in api.list_runs(**scope):
 | `memory.upper` 的实体补查 | 找到候选链时，`probe_paths` 是候选链条数，`probe_depth` 是从首段引文到终点的跳数。 |
 | `memory.references.dropped[]` | `name_only` 表示存在更符合问题限定的同名证据，`invalidated` 表示准备后版本变动或自动卡片无法通过来源复核。 |
 | `context.prepare.injected[]` 的实体证据 | `qualified_mentions` 表示按所问对象摘录，`chain_root` 表示只保留各候选共有的起始引文，`unresolved_chain` 提醒回答模型不能确定终点。完整路径按 L0 或 L1 记录一组精确版本。 |
+| 时间与变更 | `timeline` 表示按主体和时间选取的陈述，`state_change` 包含变更前后两个版本，`missing_previous` 表示缺少可核实的先前状态。`previous_versions` 只统计读取计划里单独取出的旧版本。仍在生效的多人卡片也可能提供过去的陈述。 |
 | `memory.recall` | `topic_term_count` 是建议类问题参与词法检索的主题词数，`semantic_floor` 是卡片凭向量独立入选的下限。建议题中，低于下限的词法候选仍可用相似度辅助排序，此时 `semantic_rank` 可以为空。明确类型与卡片标签不符时，过滤原因为 `entity_type`。 |
 | `memory.references.prediction` | `basis` 为 `topic`（直接提及类别）或 `shared_subject`（两条证据与请求共享主题）。`sources` 为两条精确版本，不含特征正文。被纠正时检查 `dropped[].reason=user_feedback`。 |
 | `context.prepare.injected[]` 的 `behavior_pair` | `sources` 表示随提示补入的证据，`requires_all` 表示必须同时在场的其他精确版本。两者合计应为两个版本。只看 `memory.references.prediction` 不能确认提示是否通过预算。 |

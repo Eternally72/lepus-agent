@@ -15,6 +15,7 @@ from .identifiers import IDENTIFIER
 from .provenance import Supplement, statement_times
 from .read_plan import ReadPlan, versions
 from .retrieval import Hit
+from .selection import needs_predecessor
 from .store import AtomicStore
 
 
@@ -26,6 +27,29 @@ def assemble(
     out.add_profiles()
     if plan.paths:
         _selected_path(out)
+        return out
+    if timeline := plan.timeline:
+        items = timeline.sources
+        if len(items) > out.room:
+            out.drop("L0", "max_sources", items)
+        elif plan.current_timeline(store) != timeline:
+            out.drop("L0", "invalidated", items)
+        elif all(out.eligible(m) for m in items):
+            out.add(timeline.render(), "L0", items, "timeline")
+        return out
+    if (
+        plan.period == "previous"
+        and not plan.previous
+        and needs_predecessor(plan.query, out.candidates)
+    ):
+        out.drop("L0", "missing_previous", out.candidates)
+        out.references.append(
+            MemoryReference(
+                "没有查到能核实上一任的记录。不要拿现任代替上一任。",
+                "fixed",
+                key="missing_previous",
+            )
+        )
         return out
     if _field_chain(out):
         return out
@@ -69,6 +93,8 @@ def _selected_path(out: Admission) -> None:
         text = path.render(
             path.members, statements=statement_times(out.store, path.members)
         )
+        if plan.period == "previous" and (plan.timeline or plan.previous):
+            text = "首条只证明变更前的任职，后续信息按各自日期核对。\n" + text
         out.add(text, path.level, path.members, path.revision)
     else:
         if unchanged and not path and out.room:

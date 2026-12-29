@@ -9,7 +9,8 @@ from lepus_agent.storage.transaction import write_transaction
 _REFUSAL = re.compile(
     r"(?:别|不要|不用|无需|不许|禁止|请勿|不必|不想让你)(?:再|帮我|替我|给我|把.{1,18}?)?"
     r"(?:记|存|保存|写入|留档|留存)|忘掉|忘记|遗忘|删除记忆|"
-    r"\b(?:forget|(?:do not|don['’]t|never)\s+(?:remember|save|store|record|memorize))\b",
+    # A compound adjective cannot issue a command. Still scan the rest of the turn.
+    r"\b(?:(?<!\bfire-and-)forget|(?:do not|don['’]t|never)\s+(?:remember|save|store|record|memorize))\b",
     re.IGNORECASE,
 )
 

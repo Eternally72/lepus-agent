@@ -7,10 +7,24 @@ from dataclasses import dataclass, field
 
 from lepus_agent.shared.lexical import normalize, query_terms
 
+from .claims import assignment, replacement
 from .lexical import stem, topic_words
 from .provenance import Evidence, approved_spans
 from .store import AtomicStore, Memory
 from .taxonomy import matches_type, mentions
+
+_QUESTIONS = {
+    "place": r"在哪|哪里|哪儿|哪座城市|什么地方|\bwhere\b",
+    "organization": r"哪[家个所]?(?:公司|组织|机构|学校)|\b(?:which|what) (?:company|organi[sz]ation|school)\b",
+    "person": r"谁|哪位|\bwho\b",
+    "time": r"何时|什么时候|哪天|哪一年|几号|\bwhen\b",
+    "result": r"结果如何|结果是什么|成功了吗|\boutcome\b",
+}
+
+
+def question_type(query: str) -> str | None:
+    fields = [kind for kind, pattern in _QUESTIONS.items() if re.search(pattern, query)]
+    return fields[0] if len(fields) == 1 else None
 
 
 def _named(query: str, tags) -> set[tuple[str, str]]:
@@ -78,10 +92,11 @@ def _joint(scope, query, named, cards):
             scope.qualified[key] = keep
 
 
-def _single(scope, query, anchor, cards):
+def _single(scope, query, anchor, cards, items):
     """For parallel claims about different subjects, keep the requested one."""
     words = topic_terms(query, anchor[1])
     named = set()
+    adjacent = {}
     for key, card in cards.items():
         if not any(anchor in s.entities for s in card):
             continue
@@ -96,6 +111,19 @@ def _single(scope, query, anchor, cards):
         )
         if clues:
             scope.specific.add(key)
+        elif len(card) > 1:
+            # A user can name an activity in one message and describe their
+            # part in the next. Rank the intact card, never tag the second turn.
+            origins = {s.turn_id for s in card if anchor in s.entities}
+            overlap = words.intersection(
+                word
+                for s in card
+                if s.previous_turn in origins
+                and not any(k == anchor[0] and n != anchor[1] for k, n in s.entities)
+                for word in topic_terms(normalize(s.quote), anchor[1])
+            )
+            if overlap:
+                adjacent[key] = overlap
         if not any(
             (k, n) != anchor and (k == anchor[0] or n == anchor[1])
             for s in card
@@ -116,8 +144,42 @@ def _single(scope, query, anchor, cards):
         }
         if peers:
             scope.qualified[key] = tuple(s for s in statements if s not in peers)
+    if not scope.specific and len(adjacent) == 1:
+        key, details = next(iter(adjacent.items()))
+        scope.specific.add(key)
+        scope.qualified.setdefault(key, tuple(cards[key]))
+        scope.excluded.update(
+            m.id
+            for m in items
+            if m.id != key
+            and details.isdisjoint(topic_terms(normalize(m.content), anchor[1]))
+        )
     if scope.specific:
-        scope.excluded = named - scope.specific
+        scope.excluded.update(named - scope.specific)
+        # Once the queried subject supplies a field, a parallel statement
+        # about a different owner cannot supply that same field. Keep mixed
+        # utterances and multi-person questions available for comparison.
+        fields = {
+            normalize(s.relation[1])
+            for key in scope.specific
+            for span in cards[key]
+            for s in span.statements()
+            if s.relation
+            and normalize(s.relation[0]) == anchor[1]
+            and normalize(s.relation[1]) in query
+        }
+        if fields:
+            for item in items:
+                if item.id in named or anchor[1] in item.aliases:
+                    continue
+                claim = replacement(item.content) or assignment(item.content)
+                if (
+                    claim
+                    and normalize(claim.attribute) in fields
+                    and not mentions(query, normalize(claim.entity))
+                    and not mentions(normalize(item.content), anchor[1])
+                ):
+                    scope.excluded.add(item.id)
 
 
 def scope_mentions(store: AtomicStore, query: str, items: list[Memory]) -> MentionScope:
@@ -158,5 +220,5 @@ def scope_mentions(store: AtomicStore, query: str, items: list[Memory]) -> Menti
                 and not all(mentions(normalize(m.content), name) for _, name in tags)
             }
     elif len(tags) == 1:
-        _single(scope, query, tags.pop(), cards)
+        _single(scope, query, tags.pop(), cards, items)
     return scope

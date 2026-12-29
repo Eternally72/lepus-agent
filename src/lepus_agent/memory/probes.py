@@ -10,21 +10,15 @@ from lepus_agent.shared.lexical import match_query, normalize, query_terms
 
 from .claims import linkable_statement
 from .lexical import stem
-from .mentions import query_anchor, topic_terms
+from .mentions import query_anchor, question_type, topic_terms
 from .provenance import Evidence, approved_spans
 from .routes import Connection
 from .selection import disputed_versions
 from .store import COLUMNS, TABLES, Memory
-from .taxonomy import mentions
+from .taxonomy import literal_project, mentions
 from .temporal import quoted_day
+from .timeline import Observation, property_changes, transitions
 
-_QUESTIONS = {
-    "place": r"在哪|哪里|哪儿|哪座城市|什么地方|\bwhere\b",
-    "organization": r"哪[家个所]?(?:公司|组织|机构|学校)|\b(?:which|what) (?:company|organi[sz]ation|school)\b",
-    "person": r"谁|哪位|\bwho\b",
-    "time": r"何时|什么时候|哪天|哪一年|几号|\bwhen\b",
-    "result": r"结果如何|结果是什么|成功了吗|\boutcome\b",
-}
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _ACTIVITY = re.compile(
     r"(?:(?:哪儿|哪里|什么地方)([\u3400-\u9fff]{2,8})|\bwhere (?:do|does|did) .+ ([a-z]{4,}))\??$"
@@ -98,7 +92,12 @@ def _nodes(store, *, ids=(), pivot=None, words=(), limit=64):
             if not linkable_statement(statement.quote):
                 continue
             nodes.append(Node(item, statement, details))
-    return nodes
+    outdated = {
+        evidence
+        for chain in transitions(Observation(n.item, n.evidence) for n in nodes)
+        for evidence in chain.outdated
+    }
+    return [n for n in nodes if n.evidence not in outdated]
 
 
 def _resolved_value(store, value):
@@ -169,29 +168,69 @@ def _supported_paths(paths, words, direct, subjects, activity):
     return tuple((specific or candidates)[:4])
 
 
-def probe(store, query, hits, config):
+def _quoted_role(query: str, roots: list[Node]):
+    """A literal lookup may start at one old quotation, never at an inferred link."""
+    matches = []
+    for node in roots:
+        s = node.evidence
+        if (
+            not s.unindexed
+            or s.role not in {"context", "fact"}
+            or len(s.entities) != 1
+            or s.entities[0][0] != "person"
+        ):
+            continue
+        if project := literal_project(normalize(s.quote), {s.entities[0][1]}):
+            name, role = project
+            if query.startswith(f"{name}项目的{role}") or (
+                mentions(query, f"project {name}") and mentions(query, role)
+            ):
+                matches.append((name, node))
+    return matches[0] if len(matches) == 1 else None
+
+
+def probe(store, query, snapshot, config, *, origin: Observation | None = None):
+    hits = snapshot.hits
     depth = min(
         2, config.graph_hops, config.graph_max_sources - 1, config.max_sources - 1
     )
-    fields = [k for k, r in _QUESTIONS.items() if re.search(r, query)]
-    if depth < 1 or len(fields) != 1 or not hits:
+    field = question_type(query)
+    if depth < 1 or not field or not hits or (origin and field == "person"):
         return ()
     deadline = monotonic() + config.graph_timeout_ms / 1000
-    field = fields[0]
-    roots = _nodes(store, ids=[h.memory.rowid for h in hits[: config.graph_seeds]])
+    if origin:
+        roots = [Node(origin.memory, origin.evidence, {})]
+    else:
+        # Include later changes even outside a one-item window.
+        seed_ids = [h.memory.rowid for h in hits[: config.graph_seeds]]
+        extra = [
+            item.rowid
+            for item in property_changes(snapshot.pool)
+            if item.rowid not in seed_ids
+        ]
+        roots = _nodes(store, ids=seed_ids + extra[: config.graph_seeds])
+        if snapshot.lookup and snapshot.lookup.missing_link:
+            roots = [
+                n for n in roots if snapshot.lookup.matches_origin(n.evidence.quote)
+            ]
     anchor = query_anchor(query, (tag for n in roots for tag in n.evidence.entities))
-    if not anchor:
+    if anchor:
+        roots = [n for n in roots if anchor in n.evidence.entities]
+    elif exact := _quoted_role(query, roots):
+        name, node = exact
+        anchor = ("literal", name)
+        roots = [node]
+    else:
         return ()
     words = topic_terms(query, anchor[1])
     action = _ACTIVITY.search(query) if field == "place" else None
     # Generic terms like "工作" carry meaning as the verb of a location question.
     activity = set(map(stem, query_terms(action[1] or action[2]))) if action else set()
     words.update(activity)
-    roots = [n for n in roots if anchor in n.evidence.entities]
     subjects = [
         words.intersection(map(stem, query_terms(h.memory.content)))
         for h in hits
-        if h.direct and mentions(normalize(h.memory.content), anchor[1])
+        if not origin and h.direct and mentions(normalize(h.memory.content), anchor[1])
     ]
     direct = [n for n in roots if n.supplies(field, query)]
     covered = (

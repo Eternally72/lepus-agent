@@ -13,7 +13,7 @@ from .provenance import approved_spans, statement_times, unverified_automatic
 from .read_plan import ReadPlan, versions
 from .retention import still_shelved
 from .retrieval import Hit
-from .selection import disputed_versions
+from .selection import disputed_versions, previous_states
 from .store import AtomicStore, Memory
 
 
@@ -31,13 +31,24 @@ class Admission:
         )
         self.graph_selected = 0
         self.references: list[MemoryReference] = []
-        self.sources: dict[str, Memory] = {}
+        self.sources: set[str] = set()
+        # Two adjacent versions of one memory count as two evidence sources.
+        self.items: dict[int, Memory] = {}
         self.raw_count = 0
         self.excluded: dict[str, str] = {}
         self.candidates = plan.candidates()
         self.invalid: set[int] = set()
         self.disputed: set[tuple[str, int]] = set()
         self.check_sources((*self.candidates, *plan.previous.values()))
+        if plan.previous:
+            # The endpoints may be intact after a corrected intermediate
+            # version was archived. Revalidate the entire link before reuse.
+            current = previous_states(
+                store, (m for m in self.candidates if m.id in plan.previous)
+            )
+            for key, prior in plan.previous.items():
+                if current.get(key) != prior:
+                    self.invalid.add(prior.rowid)
         if self.disputed:
             self.references.append(
                 MemoryReference(
@@ -67,7 +78,7 @@ class Admission:
 
     @property
     def room(self) -> int:
-        return self.config.max_sources - len(self.sources) - self.raw_count
+        return self.config.max_sources - len(self.items) - self.raw_count
 
     def check_sources(self, items: Iterable[Memory]) -> None:
         """Check planned sources and later supplements in the same read snapshot."""
@@ -100,7 +111,8 @@ class Admission:
         requires: tuple[str, int] | None = None,
         requires_all: tuple[tuple[str, int], ...] = (),
     ) -> None:
-        self.sources.update((m.id, m) for m in items)
+        self.sources.update(m.id for m in items)
+        self.items.update((m.rowid, m) for m in items)
         self.references.append(
             MemoryReference(
                 text,
@@ -132,7 +144,7 @@ class Admission:
         for key in self.plan.profile_ids:
             if not (p := active.get(key)):
                 self.drop(level, "inactive", key=key)
-            elif len({m.id for m in p.sources} - self.sources.keys()) > self.room:
+            elif len({m.id for m in p.sources} - self.sources) > self.room:
                 # A profile cannot lose one of its two supporting versions.
                 self.drop(level, "max_sources", p.sources, key)
             else:
@@ -225,7 +237,7 @@ class Admission:
         return hits
 
     def verify_links(self, hits: list[Hit]) -> None:
-        self.verified = self.sources.keys() | {hit.memory.id for hit in hits}
+        self.verified = self.sources | {hit.memory.id for hit in hits}
         for bridge in self.plan.snapshot.bridges:
             if self.eligible(bridge) and self._unchanged(bridge):
                 self.verified.add(bridge.id)
@@ -265,34 +277,31 @@ class Admission:
                 (item,),
             )
         elif prior := self.plan.previous.get(item.id):
-            self._add_previous(prior)
+            self._add_previous(prior, item)
         else:
             self._add_content(hit)
 
-    def _add_previous(self, prior: Memory) -> None:
-        try:
-            current = self.store.get(prior.id, version=prior.version, history=True)
-        except ValueError:
-            current = None
-        if (
-            current != prior
-            or prior.rowid in self.invalid
-            or prior.closed_by != "superseded"
-        ):
+    def _add_previous(self, prior: Memory, latest: Memory) -> None:
+        if prior.rowid in self.invalid:
             self.drop("L0", "invalidated", (prior,))
             return
-        self.add(
-            f"[{prior.id} v{prior.version} 历史记录，变更前有效] {prior.content}",
-            "L0",
-            (prior,),
-        )
+        before = f"[{prior.id} v{prior.version} 历史记录，变更前有效] {prior.content}"
+        if self.plan.period == "change":
+            if self.room < 2:
+                self.drop("L0", "max_sources", (prior, latest))
+                return
+            after = f"[{latest.id} v{latest.version} 变更后有效] {latest.content}"
+            self.add(f"{before}\n{after}", "L0", (prior, latest), "state_change")
+        else:
+            self.add(before, "L0", (prior,))
 
     def _add_content(self, hit: Hit) -> None:
         item = hit.memory
         if spans := self.mentions.qualified.get(item.id):
             lines = [hit.reference(quote=s.quote, stated_at=s.stated_at) for s in spans]
             self.add(
-                "[按所问对象摘录，请核对主体]\n" + "\n".join(lines),
+                "[用户原话。逐句核对人物，只回答原文明确说明的内容，不要把他人的角色归给用户。]\n"
+                + "\n".join(lines),
                 "L0",
                 (item,),
                 "qualified_mentions",

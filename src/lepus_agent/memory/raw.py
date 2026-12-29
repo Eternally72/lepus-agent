@@ -71,9 +71,7 @@ def _weak_tail(hits, words, limit, needed):
         if (
             m.kind not in {"event", "fact", "experience", "plan"}
             or m.signal
-            or m.confirmed_at is not None
-            or m.importance is not None
-            or m.confidence is not None
+            or m.rated
             or m.version > 1
         ):
             continue
