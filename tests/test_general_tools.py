@@ -7,7 +7,7 @@ import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx2
 
@@ -405,6 +405,99 @@ class GeneralToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("b.py", provider.results[1])
         for error in provider.results[2:]:
             self.assertIn("工具调用失败", error)
+
+    async def test_failed_discovery_can_be_corrected_without_an_implicit_retry(self):
+        (self.root / "借出登记.md").write_text("未还图书：《江边的树》")
+        (self.root / ".env").write_text("不向模型提供的配置")
+        events = []
+        result = await self.run_calls(
+            ("search_files", {"path": "项目文件", "pattern": r".*\.md"}),
+            ("list_files", {"path": "."}),
+            ("read_file", {"path": "借出登记.md"}),
+            on_event=events.append,
+        )
+        failure, listing, read = result.results
+        self.assertIn("工具调用失败", failure)
+        self.assertIn("list_files", failure)
+        self.assertIn('{"path":"."}', failure)
+        self.assertIn("*.md", failure)
+        self.assertNotIn("借出登记", failure)
+        self.assertEqual(listing, "借出登记.md")
+        self.assertEqual(read, "借出登记.md:1: 未还图书：《江边的树》")
+        self.assertEqual(
+            [e.kind for e in events if e.kind in {"tool.succeeded", "tool.failed"}],
+            ["tool.failed", "tool.succeeded", "tool.succeeded"],
+        )
+
+    async def test_missing_subdirectory_never_suggests_a_denied_listing_or_scans_its_parent(
+        self,
+    ):
+        (self.root / "受限").mkdir()
+        (self.root / "受限/相邻.md").write_text("私人内容")
+        policy = api.ToolPolicy(
+            {
+                "list_files": api.Permission.DENY,
+                "search_files": api.Permission.ALLOW,
+            }
+        )
+        result = await self.run_calls(
+            ("search_files", {"path": "受限/不存在", "pattern": "*.md"}),
+            ("search_files", {"path": "受限", "pattern": r".*\.md"}),
+            ("search_files", {"path": "受限", "pattern": "*.md"}),
+            policy=policy,
+        )
+        failure, empty, corrected = result.results
+        self.assertIn("限定", failure)
+        self.assertNotIn('{"path":"."}', failure)
+        self.assertNotIn("list_files", failure)
+        self.assertIn("未发现匹配项", empty)
+        self.assertIn("通配符", empty)
+        for report in (failure, empty):
+            self.assertNotIn("相邻", report)
+            self.assertNotIn("私人内容", report)
+        self.assertEqual(corrected, "受限/相邻.md")
+
+    async def test_known_file_can_be_recovered_in_the_default_turn_budget(self):
+        (self.root / "借出登记.md").write_text("未还图书：《江边的树》")
+        first = api.ToolCall(
+            "search",
+            "search_files",
+            json.dumps({"path": "项目文件", "pattern": r".*\.md"}),
+        )
+        retry = (
+            api.ToolCall("list", "list_files", "{}"),
+            api.ToolCall("read", "read_file", '{"path": "借出登记.md"}'),
+        )
+        model = Mock(
+            complete=AsyncMock(
+                side_effect=[
+                    api.AssistantMessage(tool_calls=(first,)),
+                    api.AssistantMessage(tool_calls=retry),
+                    api.AssistantMessage("还缺《江边的树》"),
+                ]
+            )
+        )
+        policy = api.ToolPolicy(api.tool_grants("workspace"))
+        answer = await api.run_agent(
+            "列出当前项目文件，读借出登记.md 并列出未还书目",
+            model,
+            **self.scope,
+            policy=policy,
+        )
+        self.assertIn("江边的树", answer)
+        _, retry_call, final = model.complete.await_args_list
+        self.assertIn("read_file", retry_call.args[0][-1].content)
+        self.assertIn("同批", retry_call.args[0][-1].content)
+        self.assertIn("借出登记.md", final.args[0][-2].content)
+        self.assertIn("江边的树", final.args[0][-1].content)
+
+        denied = await self.run_calls(
+            ("search_files", {"path": "文档", "pattern": "*.md"}),
+            policy=api.ToolPolicy(
+                api.tool_grants("workspace", {"read_file": api.Permission.DENY})
+            ),
+        )
+        self.assertNotIn("read_file", denied.results[0])
 
     async def test_search_can_target_one_visible_file_without_scanning_neighbors(self):
         # The model supplied a filename as path, plus a directory-only name filter.

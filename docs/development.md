@@ -39,6 +39,15 @@ flowchart LR
 4. [`AgentSession`](../src/lepus_agent/application/session.py) 一并提交消息、完成事件、来源版本和技能使用状态。提交成功后再通知界面。
 5. [学习流程](../src/lepus_agent/learning/pipeline.py)按配置处理后续学习。终端定期检查记忆队列，[后台整理](../src/lepus_agent/application/consolidation.py)另行领取已授权的轮次。
 
+## 一次跟进如何执行
+
+跟进的设计参考了 Anthropic 的 [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)。在 Lepus 里，定时检查、执行一次问答和交付结果是三个独立步骤。空闲期间检查时间不需要模型推理。
+
+1. [跟进工具](../src/lepus_agent/tools/followup.py)生成确认预览。用户允许后，[应用层](../src/lepus_agent/application/followups.py)把一次性计划、项目身份和读取权限存进本地资料库。同一轮重发同一请求不会增加计划。
+2. 用户启动[调度器](../src/lepus_agent/application/scheduling.py)后，[计划队列](../src/lepus_agent/schedules/store.py)在一个事务里领取到期任务、记录本次触发并预留通知编号。随后释放事务，复核权限，再调用 `run_agent`。等待审批、等待模型回答都不占用写事务。
+3. 每次触发使用独立会话。允许读取的记忆和技能仍能帮助完成检查。调度器重复提交的任务不会成为新的用户发言证据、技能教学或工具示范。
+4. [本地收件箱](../src/lepus_agent/application/schedule_history.py)关联已提交的回答或失败状态。进程中断后按原任务核对结果，避免重做已经执行的操作。详情见[定时执行](usage.md#定时执行)。
+
 ## 代码入口
 
 | 改动范围 | 入口 |

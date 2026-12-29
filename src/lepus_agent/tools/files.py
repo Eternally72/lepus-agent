@@ -23,6 +23,11 @@ MAX_FILES = 256
 _PATH = {"type": "string", "description": "工作区相对目录，默认当前目录"}
 _LIMIT = {"type": "integer", "minimum": 1, "maximum": MAX_RESULTS}
 _PATTERN = {"type": "string", "description": "文件名通配符，如 *.py"}
+_GLOB_HINT = "pattern 只匹配文件名，使用通配符，例如 *.md。"
+
+
+class _MissingDirectory(ValueError):
+    """A lookup with an absent path can be retried in the original scope."""
 
 
 def visible(root: Path, profile: Path, path: Path) -> bool:
@@ -106,6 +111,10 @@ async def discover_files(
                 except (OSError, ValueError) as error:
                     raise ValueError("请指定工作区内可读取的普通文件或目录") from error
             if not depth:
+                if isinstance(exc, FileNotFoundError):
+                    raise _MissingDirectory(
+                        "目录不可用。请核对实际相对路径，保持用户限定的范围。"
+                    ) from exc
                 raise ValueError("目录不存在、包含链接或无法访问") from exc
             partial = True
         directories.extend((child, depth + 1) for child in sorted(children))
@@ -131,7 +140,13 @@ def listing_path(path: str) -> str:
     return "." if path == "" else path
 
 
-def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
+def file_tools(
+    root: Path,
+    profile: Path,
+    *,
+    suggest_listing: bool = False,
+    suggest_read: bool = False,
+) -> tuple[Tool, ...]:
     async def list_files(path: str = ".", limit: int = MAX_RESULTS) -> str:
         _check_limit(limit)
         return _report(*await discover_files(root, profile, listing_path(path)), limit)
@@ -142,7 +157,24 @@ def file_tools(root: Path, profile: Path) -> tuple[Tool, ...]:
         _check_limit(limit)
         if not isinstance(pattern, str):
             raise TypeError("pattern 应为文件名或通配符")
-        return _report(*await discover_files(root, profile, path, pattern), limit)
+        try:
+            names, partial = await discover_files(root, profile, path, pattern)
+        except _MissingDirectory as exc:
+            hint = str(exc)
+            if suggest_listing and len(Path(path).parts) == 1:
+                hint += (
+                    '仅当用户要列出工作区根目录时，调用 list_files，参数 {"path":"."}。'
+                )
+                if suggest_read:
+                    hint += (
+                        "用户还指定了要读取的完整相对文件名时，可同批请求 read_file。"
+                    )
+            if pattern != "*":
+                hint += _GLOB_HINT
+            raise ValueError(hint) from exc
+        if not names and not partial and pattern != "*":
+            return "未发现匹配项。" + _GLOB_HINT
+        return _report(names, partial, limit)
 
     async def search_text(
         query: str, path: str = ".", pattern: str = "*", limit: int = 30
