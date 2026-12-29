@@ -19,7 +19,7 @@ from lepus_agent.provider.base import ModelProvider, ProviderError
 from lepus_agent.schedules.store import claim, due_plans
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.locks import try_exclusive_lock
-from lepus_agent.tools import ToolPolicy
+from lepus_agent.tools import Permission, ToolPolicy
 
 from .schedule_history import (
     ScheduleRun,
@@ -66,7 +66,17 @@ async def run_due_schedules(
         or type(record_runs) is not bool
     ):
         raise ValueError("调度执行参数无效")
-    unattended = replace(policy or ToolPolicy(), confirm=None, review_install=None)
+    host = policy or ToolPolicy()
+    unattended = replace(
+        host,
+        confirm=None,
+        review_install=None,
+        overrides={
+            **host.overrides,
+            "memory": Permission.DENY,
+            "memory_write": Permission.DENY,
+        },
+    )
     # A tick replays a standing instruction. It isn't a new statement from the
     # user, a profile edit, a correction, or another independent demonstration.
     memory_policy = replace(memory_policy, write="off")
