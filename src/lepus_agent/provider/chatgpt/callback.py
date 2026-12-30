@@ -48,6 +48,7 @@ async def _listen(show, query, state):
         handlers.add(task)
         try:
             valid = False
+            reply = {}
             try:
                 reply = await asyncio.wait_for(_read(reader, host), 5)
                 if reply and not result.done():
@@ -62,11 +63,16 @@ async def _listen(show, query, state):
             ):
                 pass
             status = "200 OK" if valid else "400 Bad Request"
+            message = (
+                "已收到登录请求。请返回 Lepus 终端确认授权结果和当前模型。"
+                if valid and "error" not in reply and reply.get("code")
+                else "登录未完成。请返回 Lepus 终端查看提示。"
+            )
             writer.write(
                 (
                     f"HTTP/1.1 {status}\r\nCache-Control: no-store\r\nConnection: close\r\n"
                     "Content-Type: text/plain; charset=utf-8\r\nReferrer-Policy: no-referrer\r\n\r\n"
-                    "请返回 Lepus 终端查看登录结果。你可以关闭此页。"
+                    f"{message}你可以关闭此页。"
                 ).encode()
             )
             await writer.drain()

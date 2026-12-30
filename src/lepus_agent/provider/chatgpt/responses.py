@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import httpx2
 from openai import (
     APIConnectionError,
     APIError,
@@ -27,6 +26,7 @@ from lepus_agent.provider.base import (
 )
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 
+from . import transport
 from .callback import RESOURCE
 from .errors import plan_error
 
@@ -234,9 +234,9 @@ async def plan_provider(home: Path, client_id: str, model: str, *, background: b
                 "无法读取 ChatGPT 账户，请检查本地授权文件或重新 /login"
             ) from None
 
-    # Never inherit another provider's URL, proxy, project, headers or credentials.
+    # Never inherit another provider's URL, project, headers or credentials.
     async with (
-        httpx2.AsyncClient(trust_env=False, follow_redirects=False) as http,
+        transport.client(RESOURCE, timeout=30) as http,
         AsyncOpenAI(
             api_key=bearer,
             base_url=RESOURCE,

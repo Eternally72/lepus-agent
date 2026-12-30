@@ -66,6 +66,7 @@ from .dialogs import (
     SkillReview,
     ToolDetails,
 )
+from .help import CommandHelp
 from .models import ModelPrompts, usage_link
 from .personal import PersonalEditor
 from .setup import SetupDialog
@@ -130,7 +131,9 @@ class LepusApp(App[None]):
             highlight_cursor_line=False,
         )
         self.status = Status(markup=False, id="status")
-        self.model_label = Static(markup=False, id="current-model")
+        self.model_label = Button(
+            "/model 模型", id="current-model", tooltip="切换模型 · /model", compact=True
+        )
         self.latest_button = Button(
             "↓ 回到最新", id="latest", compact=True, tooltip="Ctrl+End 回到最新消息"
         )
@@ -240,8 +243,10 @@ class LepusApp(App[None]):
             if result:
                 self.notify(result, title="模型设置", markup=False)
         except TURN_ERRORS as exc:
-            self.notify(
-                str(exc), title="模型设置", severity="error", markup=False, timeout=8
+            self.chat.reload_settings()
+            await ModelPrompts(self).choose(
+                f"模型设置未完成\n{exc}\n当前模型 · {one_line(self.chat.model)}",
+                ["返回"],
             )
         finally:
             self.chat.reload_settings()
@@ -362,7 +367,6 @@ class LepusApp(App[None]):
 
     def _refresh_model(self) -> None:
         model = one_line(self.chat.model)
-        self.model_label.update("·  " + model)
         for welcome in self.transcript.query(Welcome):
             if welcome.card.model != model:
                 welcome.card = WelcomeCard.load(self.chat.home, model)
@@ -372,12 +376,14 @@ class LepusApp(App[None]):
             "  输入消息，或按 / 查看命令" if welcome_visible else ""
         )
         self.query_one("#compose").border_title = "" if welcome_visible else "·─✦ ·"
-        self.hints.set_class(
-            not self.chat.settings
-            or welcome_visible
-            or self.chat.settings.chatgpt_client,
-            "hide-model",
+        self.model_label.label = (
+            "/model 模型"
+            if welcome_visible
+            or not self.chat.settings
+            or self.chat.settings.chatgpt_client
+            else Text(f"{model} ▾")
         )
+        self.hints.set_class(not self.chat.settings, "hide-model")
 
     def _position_changed(self) -> None:
         reading = self.transcript.scroll_y < self.transcript.max_scroll_y
@@ -481,11 +487,7 @@ class LepusApp(App[None]):
             if self.editor.text.startswith("/"):
                 self.call_after_refresh(self.editor.suggestions.sync, self.editor)
             else:
-                self.push_screen(
-                    SkillDetails(
-                        "本地命令", describe(self.chat, parse("/help", "tui"), "tui")
-                    )
-                )
+                self.push_screen(CommandHelp())
         elif event.button.id == "latest":
             self.action_latest()
             self.editor.focus()
@@ -498,6 +500,9 @@ class LepusApp(App[None]):
         elif event.button is self.theme_button:
             if self.turn is None:
                 self.action_appearance()
+        elif event.button is self.model_label:
+            if self.turn is None:
+                self._start_model(parse("/model", "tui"))
         elif event.button is self.send_button:
             if self.turn is not None:
                 self.action_cancel()
@@ -510,7 +515,11 @@ class LepusApp(App[None]):
             "/sessions": self.action_sessions,
             "/tools": self.action_tools,
         }.get(request.name)
-        if request.name == "/setup":
+        if request.name == "/help":
+            guide = CommandHelp(request.argument)
+            self.editor.load_text("")
+            self.push_screen(guide)
+        elif request.name == "/setup":
             self.editor.load_text("")
             self._setup()
         elif request.route == "model":

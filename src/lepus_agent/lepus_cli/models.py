@@ -11,9 +11,13 @@ from .setup import interactive
 
 
 async def show_login(url: str) -> None:
-    opened = open_login_page(url)
+    opened = await open_login_page(url)
     message = "请在浏览器完成登录，若未打开请访问" if opened else "请在本机浏览器打开"
-    print(f"{message}\n{url}\n等待授权 · Ctrl+C 取消", file=sys.stderr, flush=True)
+    print(
+        f"{message}\n{url}\n授权成功后自动切换到 ChatGPT 套餐 · Ctrl+C 取消",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 class _Prompts:
@@ -38,7 +42,12 @@ class _Prompts:
                 return int(value) - 1
 
     async def login(self, home, client_id):
-        return await sign_in(home, show_login, client_id)
+        def received():
+            print(
+                "已收到浏览器回调，正在验证 ChatGPT 账户…", file=sys.stderr, flush=True
+            )
+
+        return await sign_in(home, show_login, client_id, on_callback=received)
 
     async def welcome(self):
         print(WELCOME, file=sys.stderr)

@@ -53,9 +53,9 @@ python -m pip install ./lepus_agent-1.0.0-py3-none-any.whl
 
 使用[仓库版本](#从-github-安装)时，首次启动可以选择 **Continue with ChatGPT**。已有 API 配置时运行 `lepus login`。在源码目录中使用 `uv run --locked lepus login`。v1.0.0 发行包只支持下方的 API Key 方式。
 
-1. 在本机浏览器登录，选择希望使用的 ChatGPT 工作区，确认授权给 Lepus。若浏览器没有自动打开，请在同一台电脑上打开终端显示的临时链接。不要分享该链接。
-2. 浏览器返回本机后，回到终端选择模型。模型列表取自当前账户。登录过程只在 `127.0.0.1` 的临时端口等待回调，三分钟内未完成可重新登录。
-3. 发送问题前，查看终端中的「ChatGPT 套餐」提示。符合条件的请求消耗该账户的套餐额度或点数。用 `/usage` 打开[用量设置](https://chatgpt.com/settings/usage)，用 `/model` 管理模型和后台任务。
+1. Lepus 会打开默认浏览器。在 WSL 中，授权页会在 Windows 默认浏览器打开。登录后选择 ChatGPT 工作区，确认授权给 Lepus。若浏览器没有打开，可在 TUI 中点「打开浏览器」，或在同一台电脑上打开临时登录链接。不要分享该链接。
+2. 回到终端查看当前模型。Lepus 会自动启用该账户可用的第一个模型。同一账户重新授权时，若当前模型仍可用，会保留原选择。登录只在 `127.0.0.1` 的临时端口等待回调，三分钟内未完成可重新登录。
+3. 看到「ChatGPT 套餐」提示后，符合条件的请求会消耗该账户的套餐额度或点数。用 `/usage` 查看[用量设置](https://chatgpt.com/settings/usage)，用 `/model` 或点击 TUI 底部的模型名更换模型。原有 API 配置保留，可用 `/model api` 切回。
 
 可用性受账户、工作区和地区限制。登录不会导入 ChatGPT 网页版的历史或记忆。详见 [OpenAI 的套餐说明](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)和[本机授权流程](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)。
 
@@ -99,6 +99,7 @@ ChatGPT 授权文件位于资料目录内的 `.env.chatgpt.json`，与 API 配�
 | 找不到 `lepus` | 用 uv 安装后运行 `uv tool update-shell` 并重开终端。用 pip 安装时先激活对应的虚拟环境 |
 | 能打开帮助，提问时却报鉴权错误 | 用 `lepus setup` 核对服务地址和密钥，检查终端里是否设置了同名环境变量 |
 | 授权页没有返回终端 | 在同一台电脑上用系统浏览器打开链接。WSL 用户检查本机回环端口转发是否可用。不要把回调网址发到聊天里 |
+| 已登录但获取模型列表失败 | 确认终端能连接 OpenAI 后用 `/model chatgpt` 重试。ChatGPT 请求使用终端环境中的 `HTTPS_PROXY` 和 `NO_PROXY`（也支持小写），不从项目的 `.env` 读取代理 |
 | 已登录但没获准使用套餐 | 用 `/login` 选择原账户重新授权，或用 `/login new` 添加其他工作区 |
 | 授权文件权限过宽 | 确认 `lepus info` 显示的资料目录和文件归属后，令 `.env.chatgpt.json` 仅限本人读写，避免使用符号链接或共享目录 |
 | 切换目录后找不到之前的对话 | 回到原工作区，输入 `/sessions`。检查是否切换过安装方式或 `LEPUS_HOME` |

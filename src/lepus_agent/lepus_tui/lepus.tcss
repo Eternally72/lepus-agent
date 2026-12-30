@@ -170,6 +170,20 @@ ModalScreen {
 .tabs { color: $primary; margin-bottom: 1; }
 .hint { color: $muted; margin-top: 1; }
 .empty { height: 1fr; }
+CommandHelp .panel { width: 94%; max-width: 72; height: 86%; }
+CommandHelp OptionList { text-wrap: nowrap; text-overflow: ellipsis; }
+CommandHelp .title, CommandHelp .hint { padding: 0 1; }
+CommandHelp #syntax {
+    padding: 0 1;
+    height: 2;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    border-top: solid $foreground 16%;
+    color: $primary;
+}
+CommandHelp .hint { margin-top: 0; }
+CommandHelp.compact .panel { height: 100%; }
+CommandHelp.compact .title { margin-bottom: 0; }
 #decisions { height: 3; align: right middle; }
 #decisions Button {
     margin-left: 1;
@@ -224,6 +238,7 @@ Screen.compact #prompt { max-height: 3; }
 Screen.compact .title, Screen.compact .tabs { margin-bottom: 0; }
 Screen.compact .hint { margin-top: 0; }
 Screen.compact .panel { padding: 0 1; }
+CommandHelp.narrow .panel { padding: 0; width: 100%; }
 
 SetupDialog { background: $background; }
 SetupDialog .panel { width: 94%; max-width: 68; height: 96%; max-height: 25; }
@@ -238,7 +253,17 @@ ModelChoices .panel OptionList { height: auto; max-height: 12; }
 ModelChoices .panel.many { height: 92%; max-height: 20; }
 ModelChoices .panel.many OptionList { height: 1fr; max-height: 100%; }
 ChatGPTLogin #login-page { height: 4; margin: 1 0; color: $muted; }
-ChatGPTLogin #copy-login { background: $primary; color: $surface; border: none; height: 1; }
+ChatGPTLogin #login-actions { height: 1; margin-top: 1; }
+ChatGPTLogin Button {
+    width: auto; min-width: 0;
+    background: $tint; color: $foreground; border: none;
+    height: 1; padding: 0 1; margin-right: 1;
+}
+ChatGPTLogin Button:focus, ChatGPTLogin Button:hover { background: $primary; color: $surface; }
+ChatGPTLogin.narrow .panel { width: 100%; padding: 0 1; }
+ChatGPTLogin.compact .panel { max-height: 100%; padding: 0 1; }
+ChatGPTLogin.compact #login-page { height: 2; margin: 0; }
+ChatGPTLogin.compact #login-actions { margin-top: 0; }
 SetupDialog Input {
     background: $background;
     color: $foreground;

@@ -1,6 +1,7 @@
 """Public-client token exchange and verification for ChatGPT plan access."""
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx2
@@ -8,6 +9,7 @@ import jwt
 
 from lepus_agent.provider.base import ProviderError, TransientProviderError
 
+from . import transport
 from .accounts import Account, edit
 from .callback import ISSUER, ShowLogin, authorize
 
@@ -79,9 +81,7 @@ async def _identity(http, token, client_id, nonce):
 async def exchange(form: dict, previous: Account | None, nonce: str | None) -> Account:
     client_id = form["client_id"]
     try:
-        async with httpx2.AsyncClient(
-            timeout=15, follow_redirects=False, trust_env=False
-        ) as http:
+        async with transport.client(ISSUER) as http:
             response = await http.post(TOKEN_URL, data=form)
             _check_status(response)
             body = response.json()
@@ -114,7 +114,9 @@ async def exchange(form: dict, previous: Account | None, nonce: str | None) -> A
                 identity,
             )
     except httpx2.HTTPError:
-        raise TransientProviderError("无法连接 ChatGPT 授权服务，请稍后重试") from None
+        raise TransientProviderError(
+            "无法连接 ChatGPT 授权服务，请检查网络和终端 HTTPS 代理后使用 /login 重试"
+        ) from None
     except (
         jwt.PyJWTError,
         KeyError,
@@ -126,7 +128,13 @@ async def exchange(form: dict, previous: Account | None, nonce: str | None) -> A
         raise ProviderError("ChatGPT 登录身份校验失败，请重新登录") from None
 
 
-async def sign_in(home: Path, show: ShowLogin, client_id: str | None = None) -> Account:
+async def sign_in(
+    home: Path,
+    show: ShowLogin,
+    client_id: str | None = None,
+    *,
+    on_callback: Callable[[], None] | None = None,
+) -> Account:
     with edit(home) as profile:
         previous = profile.find(client_id) if client_id else None
     nonce, form = await authorize(
@@ -135,13 +143,18 @@ async def sign_in(home: Path, show: ShowLogin, client_id: str | None = None) -> 
         client_id,
         consent=bool(previous and previous.access_token and not previous.authorized),
     )
-    try:
-        account = await exchange(form, previous, nonce)
-    except InvalidGrant:
-        # A stale authorization code cannot be replayed. Restart once without
-        # creating a second registration or reusing any one-time challenge.
-        nonce, form = await authorize(show, profile.host_id, form["client_id"])
-        account = await exchange(form, previous, nonce)
+    for attempt in range(2):
+        if on_callback:
+            on_callback()
+        try:
+            account = await exchange(form, previous, nonce)
+            break
+        except InvalidGrant:
+            if attempt:
+                raise
+            # A stale authorization code cannot be replayed. Restart once with
+            # the issued client and a fresh one-time challenge.
+            nonce, form = await authorize(show, profile.host_id, form["client_id"])
     with edit(home) as current:
         saved = next(
             (a for a in current.accounts if a.client_id == account.client_id), None

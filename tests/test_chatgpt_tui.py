@@ -30,7 +30,7 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_first_run_can_log_in_select_and_sign_out_without_a_turn(self):
-        def open_page(url):
+        async def open_page(url):
             self.task = asyncio.create_task(self.browser(url))
             return True
 
@@ -41,14 +41,11 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 await self.task
                 await pilot.pause()
-                self.assertEqual(app.screen.query_one(OptionList).option_count, 2)
-                await pilot.press("down", "enter")
-                await pilot.pause()
                 self.assertIn("已启用 ChatGPT 套餐", app.screen.title_text)
                 await pilot.press("enter")
                 await pilot.pause()
                 self.assertIs(app.focused, app.editor)
-                self.assertEqual(app.chat.model, "plan-a")
+                self.assertEqual(app.chat.model, "plan-b")
                 self.assertIn("ChatGPT", str(app.status.content))
                 self.assertEqual(app.chat.history, [])
                 app.editor.load_text("/usage")
@@ -58,11 +55,11 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
                 app.editor.load_text("/model chatgpt")
                 await pilot.press("enter")
                 await pilot.pause()
-                self.assertEqual(app.screen.query_one(OptionList).highlighted, 1)
-                await pilot.press("up", "enter")
+                self.assertEqual(app.screen.query_one(OptionList).highlighted, 0)
+                await pilot.press("down", "enter")
                 await pilot.pause()
                 self.assertIs(app.focused, app.editor)
-                self.assertEqual(app.chat.model, "plan-b")
+                self.assertEqual(app.chat.model, "plan-a")
                 app.editor.load_text("/logout")
                 await pilot.press("enter")
                 await pilot.pause()
@@ -71,6 +68,54 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.chat.history, [])
                 self.assertNotIn("private", app.export_screenshot())
         self.assertFalse((self.home / ".env").exists())
+
+    async def test_login_replaces_an_active_api_and_the_next_turn_uses_chatgpt(self):
+        import json
+
+        from lepus_agent.config import Settings
+        from tests.test_chatgpt_responses import response, text_item
+        from tests.test_chatgpt_selection import RESPONSES
+
+        self.home.mkdir()
+        config = self.home / ".env"
+        original = "LEPUS_BASE_URL=https://elsewhere.example\nLEPUS_MODEL=devin/swe-2\nLEPUS_API_KEY=api-private\n"
+        config.write_text(original)
+        self.extra[RESPONSES] = lambda r: httpx2.Response(
+            200,
+            text=response(text_item("你好")),
+            headers={"Content-Type": "text/event-stream"},
+        )
+        app = LepusApp(Conversation(None))
+        self.assertEqual(app.chat.model, "devin/swe-2")
+        with patch("lepus_agent.tools.desktop.open_login_page", self.browser):
+            async with app.run_test(size=(82, 24)) as pilot:
+                app.editor.load_text("/login")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(Settings.load().model, "plan-b")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.chat.model, "plan-b")
+                self.assertIn("plan-b", str(app.status.content))
+                app.editor.load_text("你好")
+                await pilot.press("enter")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertEqual(str(self.requests[-1].url), RESPONSES)
+                self.assertEqual(
+                    json.loads(self.requests[-1].content)["model"], "plan-b"
+                )
+                self.assertEqual(app.chat.history[-1][1], "你好")
+                app.editor.load_text("未发送")
+                self.assertTrue(await pilot.click("#current-model"))
+                await pilot.pause()
+                self.assertIn("plan-b", app.screen.title_text)
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(app.editor.text, "未发送")
+                self.assertTrue(app.editor.has_focus)
+                self.assertNotIn("api-private", app.export_screenshot())
+        self.assertEqual(config.read_text(), original)
 
     async def test_escape_in_the_login_window_closes_the_port_and_keeps_api_selected(
         self,
@@ -86,7 +131,7 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         with patch(
             "lepus_agent.tools.desktop.open_login_page", return_value=False
         ) as launch:
-            async with app.run_test(size=(52, 18)) as pilot:
+            async with app.run_test(size=(38, 14)) as pilot:
                 app.editor.load_text("/login")
                 await pilot.press("enter")
                 await pilot.pause()
@@ -94,7 +139,19 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
                 params = parse_qs(urlsplit(launch.call_args.args[0]).query)
                 port = urlsplit(params["redirect_uri"][0]).port
                 self.assertNotIn("api-private", app.export_screenshot())
-                self.assertTrue(app.screen.query_one("#copy-login").visible)
+                rendered = "\n".join(
+                    s.text for s in app.screen._compositor.render_strips()
+                )
+                self.assertIn("复制登录链接", rendered)
+                self.assertIn("Esc", rendered)
+                self.assertTrue(await pilot.click("#copy-login"))
+                self.assertEqual(app.clipboard, launch.call_args.args[0])
+                launch.return_value = True
+                await pilot.click("#open-login")
+                await pilot.pause()
+                self.assertEqual(launch.await_count, 2)
+                self.assertEqual(launch.call_args.args[0], app.clipboard)
+                self.assertFalse(app.screen.query_one("#login-page").display)
                 await pilot.press("escape")
                 await pilot.pause()
                 self.assertIsNone(app.turn)
@@ -103,6 +160,42 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
                 with socket.socket() as listener:
                     listener.bind(("127.0.0.1", port))
                 self.assertFalse(self.requests)
+                self.assertFalse(app.chat.history)
+
+    async def test_model_list_failure_shows_current_api_and_recovers_without_login(
+        self,
+    ):
+        self.home.mkdir()
+        (self.home / ".env").write_text(
+            "LEPUS_BASE_URL=https://elsewhere.example\nLEPUS_MODEL=old\nLEPUS_API_KEY=api-private\n"
+        )
+        available = self.extra[MODELS]
+        self.extra[MODELS] = lambda r: httpx2.Response(503)
+        app = LepusApp(Conversation(None))
+        with patch("lepus_agent.tools.desktop.open_login_page", self.browser):
+            async with app.run_test(size=(85, 20)) as pilot:
+                app.editor.load_text("/login")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn("尚未切换", app.screen.title_text)
+                self.assertIn("/model chatgpt", app.screen.title_text)
+                self.assertIn("当前模型 · old", app.screen.title_text)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.chat.model, "old")
+                self.extra[MODELS] = available
+                self.assertTrue(await pilot.click("#current-model"))
+                await pilot.pause()
+                self.assertIn("切换到 ChatGPT", app.screen.options[0])
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn("已启用 ChatGPT 套餐", app.screen.title_text)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.chat.model, "plan-b")
+                self.assertEqual(len(self.authorizations), 1)
                 self.assertFalse(app.chat.history)
 
     async def test_insecure_login_file_blocks_startup_requests_without_crashing_ui(

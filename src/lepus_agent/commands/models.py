@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Protocol
 
 from lepus_agent.config import Settings, config_file, profile_home
+from lepus_agent.provider.base import ProviderError
 from lepus_agent.provider.chatgpt.accounts import (
     Account,
     Profile,
@@ -22,8 +23,7 @@ CONTINUE = "Continue with ChatGPT"
 USAGE = f"ChatGPT 套餐 · 管理用量 {USAGE_URL}"
 WELCOME = (
     "已启用 ChatGPT 套餐。符合条件的请求会使用套餐额度或点数。\n"
-    "后台模型默认关闭。用 /model background 设置，或 /consolidate 手动整理记忆。\n"
-    + USAGE
+    "用 /model chatgpt 更换模型，/model api 切回 API。后台模型默认关闭。\n" + USAGE
 )
 
 
@@ -61,14 +61,18 @@ def _account(profile: Profile, number: str) -> Account:
         and 0 < int(number) <= len(profile.accounts)
     ):
         return profile.accounts[int(number) - 1]
-    raise ValueError("账户编号无效，使用 /login 查看账户或 /login new 添加")
+    raise ValueError("账户编号无效，使用 /login 登录或 /login new 添加账户")
 
 
-async def _login(home: Path, ui: ModelUI, argument: str):
+async def _login(
+    home: Path, ui: ModelUI, argument: str, *, choose_account: bool = False
+) -> str | None:
     profile = load(home)
     client_id = None
     if argument and argument != "new":
         client_id = _account(profile, argument).client_id
+    elif not argument and len(profile.accounts) == 1 and not choose_account:
+        client_id = profile.accounts[0].client_id
     elif not argument and profile.accounts:
         choices = [_label(profile, a) for a in profile.accounts]
         current = (
@@ -88,31 +92,60 @@ async def _login(home: Path, ui: ModelUI, argument: str):
         raise ValueError(
             "已登录，但未授权使用 ChatGPT 套餐。请用 /login 重新授权或 /setup 配置 API。"
         )
-    return await _choose_model(home, ui, account)
+    return await _choose_model(home, ui, account, automatic=True)
 
 
-async def _choose_model(home: Path, ui: ModelUI, account: Account) -> str | None:
+async def _choose_model(
+    home: Path, ui: ModelUI, account: Account, *, automatic: bool = False
+) -> str | None:
     profile = load(home)
-    choices = await models(home, account.client_id)
+    try:
+        choices = await models(home, account.client_id)
+    except ProviderError as exc:
+        if not automatic or not load(home).find(account.client_id).authorized:
+            raise
+        raise ProviderError(
+            f"ChatGPT 已登录，尚未切换模型。{exc}\n用 /model chatgpt 重试。"
+        ) from None
     active = profile.active
     current = active.model if active and active.client_id == account.client_id else None
     selected = next((i for i, m in enumerate(choices) if m.slug == current), 0)
-    index = await ui.choose(
-        _label(profile, account) + " · 选择模型\n确认后使用 ChatGPT 套餐或点数",
-        [m.name if m.name == m.slug else f"{m.name} · {m.slug}" for m in choices],
-        selected,
-    )
-    if index is None:
-        return None
+    if not automatic:
+        selected = await ui.choose(
+            _label(profile, account) + " · 选择模型\n确认后使用 ChatGPT 套餐或点数",
+            [m.name if m.name == m.slug else f"{m.name} · {m.slug}" for m in choices],
+            selected,
+        )
+        if selected is None:
+            return None
     if home != profile_home():
         raise ValueError("资料目录已变更，请重新打开终端")
     prepare_home(home)
-    select_model(home, account.client_id, choices[index])
+    model = choices[selected]
+    select_model(home, account.client_id, model)
     if not profile.welcomed:
         await ui.welcome()
         with edit(home) as updated:
             updated.welcomed = True
-    return f"已选择 {choices[index].name} · {USAGE}"
+    return f"已切换到 ChatGPT · {model.name}    /model 更换模型\n{USAGE}"
+
+
+async def _chatgpt(home: Path, ui: ModelUI, profile: Profile) -> str | None:
+    if profile.active:
+        current = profile.find(profile.active.client_id)
+        if current.authorized:
+            return await _choose_model(home, ui, current)
+    saved = [a for a in profile.accounts if a.authorized]
+    if not saved:
+        return await _login(home, ui, "")
+    index = 0
+    if len(saved) > 1:
+        index = await ui.choose(
+            "选择 ChatGPT 账户", [_label(profile, a) for a in saved]
+        )
+        if index is None:
+            return None
+    return await _choose_model(home, ui, saved[index])
 
 
 async def _logout(home: Path, ui: ModelUI, argument: str) -> str | None:
@@ -191,6 +224,8 @@ async def manage_model(home: Path, request: Request, ui: ModelUI) -> str | None:
     if not arg:
         title = "模型设置"
         options = {}
+        if any(a.authorized for a in profile.accounts):
+            options["chatgpt"] = "切换到 ChatGPT · 选择模型"
         if active:
             account = profile.find(active.client_id)
             title = _label(profile, account)
@@ -199,6 +234,13 @@ async def manage_model(home: Path, request: Request, ui: ModelUI) -> str | None:
             if profile.using_plan:
                 title += f" · {active.model}\n{USAGE}"
                 options["background"] = "后台模型 · " + _background_name(active)
+        else:
+            try:
+                api_model = Settings.load(config_file(), terminal=True).model
+            except OSError, ValueError:
+                pass
+            else:
+                title = f"当前使用 API · {api_model}"
         options["login"] = "登录或切换 ChatGPT 账户" if profile.accounts else CONTINUE
         options["api"] = "使用已配置的 API Key"
         selection = await ui.choose(title, list(options.values()))
@@ -213,10 +255,8 @@ async def manage_model(home: Path, request: Request, ui: ModelUI) -> str | None:
         settings = Settings.load(config_file(), terminal=True)
         select_api(home)
         return f"已切换到 API · {settings.model}，由对应服务计费"
-    if arg == "chatgpt" and active:
-        account = profile.find(active.client_id)
-        if account.authorized:
-            return await _choose_model(home, ui, account)
-    if arg in ("chatgpt", "login"):
-        return await _login(home, ui, "")
+    if arg == "chatgpt":
+        return await _chatgpt(home, ui, profile)
+    if arg == "login":
+        return await _login(home, ui, "", choose_account=True)
     raise ValueError("用法 /model [api|chatgpt|background]")

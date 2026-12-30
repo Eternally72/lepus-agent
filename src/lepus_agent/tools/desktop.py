@@ -1,5 +1,6 @@
-"""Approved Windows launches from native Windows or WSL. No shell or arbitrary paths."""
+"""Approved Windows launches. Model tools cannot supply shell commands or paths."""
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -94,16 +95,58 @@ def _launch(program: Path, *arguments: str) -> None:
     Thread(target=child.wait, daemon=True).start()
 
 
-def open_login_page(url: str) -> bool:
+def _wsl_login(url: str) -> bool:
+    # Explorer can silently drop long OAuth URLs. Launch the registered
+    # protocol handler and pass the URL as data, never PowerShell source.
+    program = _windows() / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        result = subprocess.run(
+            [
+                str(program),
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                '$ErrorActionPreference = "Stop"; Start-Process -FilePath ([Console]::In.ReadToEnd())',
+            ],
+            check=False,
+            input=url.encode("ascii"),
+            cwd=program.parent,
+            env={
+                k: os.environ[k]
+                for k in ("WSL_INTEROP", "WSL_DISTRO_NAME")
+                if k in os.environ
+            },
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=7,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0
+
+
+async def open_login_page(url: str) -> bool:
     """User-initiated login, separate from tools available to the model."""
-    if not url.startswith("https://auth.openai.com/api/accounts/authorize?"):
+    if (
+        not url.startswith("https://auth.openai.com/api/accounts/authorize?")
+        or not url.isascii()
+        or not url.isprintable()
+        or " " in url
+    ):
         raise ValueError("登录地址无效")
-    if available():
+    return await asyncio.to_thread(_open_browser, url)
+
+
+def _open_browser(url: str) -> bool:
+    if sys.platform == "win32":
         try:
-            _launch(_windows() / "explorer.exe", url)
+            os.startfile(url)
             return True
-        except ToolExecutionError, KeyError:
+        except OSError:
             return False
+    if available():
+        return _wsl_login(url)
     program = "/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open"
     keep = {
         "HOME",

@@ -39,7 +39,7 @@ Lepus 需要 Python 3.14.6 或更高版本。如果 uv 选中了较早的 Python
 
 运行 `lepus` 进入命令行，或用 `lepus-tui` 打开全屏对话。使用 API Key 时，运行 `lepus setup` 填写兼容 Chat Completions 的服务地址、模型 ID 和密钥。
 
-**使用 ChatGPT 套餐**　[从 GitHub 安装](docs/install.md#从-github-安装)后运行 `lepus login`，在浏览器授权，回到终端选择模型。也可以在首次启动时选择 **Continue with ChatGPT**。输入 `/model` 切换模型，`/usage` 查看用量。PyPI 的 v1.0.0 仅支持 API Key。
+**使用 ChatGPT 套餐**　[从 GitHub 安装](docs/install.md#从-github-安装)后运行 `lepus login`，或在首次启动时选择 **Continue with ChatGPT**。Lepus 会打开默认浏览器，授权成功后自动切换到可用的 ChatGPT 模型。输入 `/model` 更换模型，`/model api` 切回原来的 API 配置，`/usage` 查看用量。PyPI 的 v1.0.0 仅支持 API Key。
 
 无需密钥即可运行 `lepus info` 查看版本、源码位置和资料目录，或用 `lepus /help` 浏览命令。用 uv 安装后若找不到 `lepus`，运行 `uv tool update-shell` 并重开终端。更多说明见[安装与配置](docs/install.md)。
 

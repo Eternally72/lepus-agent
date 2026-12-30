@@ -72,6 +72,116 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("未知命令", err)
         self.complete.assert_not_awaited()
 
+    def test_help_columns_align_in_all_terminals_and_keep_usage_in_details(self):
+        from rich.cells import cell_len
+
+        from lepus_agent.commands.actions import actions
+        from lepus_agent.commands.registry import catalog, help_text
+
+        for surface in ("once", "cli", "tui"):
+            lines = help_text(surface).splitlines()
+            offsets = set()
+            for command, line in zip(catalog(surface), lines, strict=True):
+                self.assertTrue(line.endswith(command.description))
+                label = line.removesuffix(command.description)
+                offsets.add(cell_len(label))
+                self.assertEqual(label.strip(), command.name)
+                detail = help_text(surface, topic=command.name)
+                self.assertIn(f"{command.name} {command.usage}".rstrip(), detail)
+                self.assertIn(command.description, detail)
+                positions = set()
+                for key, text in actions(command.name, surface).items():
+                    row = next(
+                        s
+                        for s in detail.splitlines()
+                        if s.startswith(f"{command.name} {key} ")
+                    )
+                    self.assertTrue(row.endswith(text))
+                    prefix = row.removesuffix(text)
+                    self.assertEqual(prefix.strip(), f"{command.name} {key}")
+                    positions.add(cell_len(prefix))
+                self.assertLessEqual(len(positions), 1)
+            self.assertEqual(len(offsets), 1, offsets)
+        self.assertEqual(self.cli("/help")[1].rstrip(), help_text("once"))
+        self.assertNotIn("\x1b", self.cli("/help memory")[1])
+        self.complete.assert_not_awaited()
+
+    def test_narrow_help_and_mixed_width_completion_keep_the_full_command(self):
+        from rich.cells import cell_len
+
+        from lepus_agent.commands.completion import Choice, Menu
+        from lepus_agent.commands.presentation import suggestion_rows
+        from lepus_agent.commands.registry import help_text
+
+        for memory in (True, False):
+            for width in (26, 38, 68):
+                listing = help_text("cli", memory=memory, width=width)
+                self.assertTrue(
+                    all(cell_len(line) <= width for line in listing.splitlines())
+                )
+                self.assertEqual(
+                    listing.split()[:1], help_text("cli", memory=memory).split()[:1]
+                )
+                self.assertEqual(
+                    "".join(listing.split()),
+                    "".join(help_text("cli", memory=memory).split()),
+                )
+        menu = Menu("cli")
+        menu.update("/sessions ", 10)
+        names = ["a", "中文会话", "project/" + "z" * 60]
+        menu.items = [Choice(name, "说明", True) for name in names]
+        menu.index = 2
+        rows = list(suggestion_rows(menu, 38, 3))
+        self.assertEqual([selected for _, selected in rows], [False, False, True])
+        self.assertEqual(
+            len({cell_len(row.plain.split("说明")[0]) for row, _ in rows}), 1
+        )
+        self.assertTrue(all(row.cell_len == 36 for row, _ in rows))
+        self.assertIn("…", rows[2][0].plain)
+        self.assertEqual(menu.key("tab")[0], "/sessions " + names[2])
+
+    async def test_tui_help_browser_aligns_rows_and_never_submits_a_draft(self):
+        from rich.cells import cell_len
+        from textual.widgets import OptionList
+
+        from lepus_agent.commands.registry import catalog
+
+        app = LepusApp(Conversation("demo"))
+        async with app.run_test(size=(120, 30)) as pilot:
+            app.editor.load_text("你好")
+            await pilot.click("#slash")
+            await pilot.pause()
+            listing = app.screen.query_one(OptionList)
+            self.assertEqual(listing.option_count, len(catalog("tui")))
+            rows = [listing.render_line(i).text for i in range(10)]
+            offsets = set()
+            for command, row in zip(catalog("tui"), rows):
+                self.assertIn(command.name, row)
+                self.assertIn(command.description, row)
+                offsets.add(cell_len(row.split(command.description)[0]))
+            self.assertEqual(len(offsets), 1)
+            await pilot.press("down", "down")
+            self.assertIn("/memory [changes|undo|dismiss|restore]", self.rendered(app))
+            await pilot.press("enter")
+            self.assertIn("/memory undo", self.rendered(app))
+            await pilot.press("escape")
+            self.assertIs(app.focused, listing)
+            self.assertEqual(listing.highlighted, 2)
+            await pilot.resize_terminal(38, 14)
+            await pilot.press("end")
+            await pilot.pause()
+            self.assertIn("/exit", self.rendered(app))
+            self.assertIn("Esc", self.rendered(app))
+            await pilot.press("escape")
+            self.assertTrue(app.editor.has_focus)
+            self.assertEqual(app.editor.text, "你好")
+            self.assertFalse(app.chat.history)
+        self.complete.assert_not_awaited()
+
+    @staticmethod
+    def rendered(app):
+        return "\n".join(s.text for s in app.screen._compositor.render_strips())
+
     async def test_tui_keeps_unknown_input_and_routes_panel_shortcuts_locally(self):
         from lepus_agent.lepus_tui.dialogs import MemoryPanel, Sessions, ToolDetails
 
@@ -96,8 +206,12 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
             app.editor.load_text("/help")
             await pilot.press("enter")
-            self.assertIn("/episodes", app.screen.text)
-            self.assertNotIn("/approve", app.screen.text)
+            from textual.widgets import OptionList
+
+            options = app.screen.query_one(OptionList).options
+            names = [str(option.prompt).split()[0] for option in options]
+            self.assertIn("/episodes", names)
+            self.assertNotIn("/approve", names)
             self.complete.assert_not_awaited()
 
     def test_tab_cycles_the_original_prefix_and_escape_restores_the_draft(self):

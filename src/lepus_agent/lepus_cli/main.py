@@ -245,7 +245,8 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
                 "使用 /approve 候选ID [align 或 update|correct 目标ID 版本] 或 /reject 候选ID"
             )
     else:
-        print(describe(chat, request, surface))
+        width = terminal_console().width if sys.stdout.isatty() else None
+        print(describe(chat, request, surface, width=width))
 
 
 class _Answer:

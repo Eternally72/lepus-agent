@@ -11,6 +11,7 @@ import httpx2
 from lepus_agent.provider.base import ProviderError
 from lepus_agent.storage.locks import try_exclusive_lock
 
+from . import transport
 from .accounts import Account, load, save
 from .callback import ISSUER, RESOURCE
 from .oauth import InvalidGrant, exchange
@@ -100,9 +101,7 @@ async def sign_out(home: Path, client_id: str) -> bool:
                 "token_type_hint": "refresh_token",
                 "client_id": client_id,
             }
-            async with httpx2.AsyncClient(
-                timeout=5, follow_redirects=False, trust_env=False
-            ) as http:
+            async with transport.client(ISSUER, timeout=5) as http:
                 for delay in (0, 0.4):
                     if delay:
                         await asyncio.sleep(delay)
@@ -115,6 +114,8 @@ async def sign_out(home: Path, client_id: str) -> bool:
                     if response.status_code < 500:
                         return response.status_code == 200
                 return False
+        except ProviderError:
+            return False
         finally:
             profile.update_grant(_cleared(account))
             save(home, profile)

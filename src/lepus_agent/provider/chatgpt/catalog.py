@@ -1,4 +1,4 @@
-"""Discover this account's models. A sign-in and a billing choice are separate actions."""
+"""Discover account models and persist the selected conversation provider."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,6 +7,7 @@ import httpx2
 
 from lepus_agent.provider.base import ProviderError, TransientProviderError
 
+from . import transport
 from .accounts import Selection, edit, load
 from .callback import RESOURCE
 from .errors import plan_error
@@ -21,9 +22,7 @@ class Model:
 
 async def models(home: Path, client_id: str) -> list[Model]:
     token = await access_token(home, client_id)
-    async with httpx2.AsyncClient(
-        timeout=15, trust_env=False, follow_redirects=False
-    ) as http:
+    async with transport.client(RESOURCE) as http:
         try:
             response = await http.get(
                 RESOURCE + "/models", headers={"Authorization": f"Bearer {token}"}

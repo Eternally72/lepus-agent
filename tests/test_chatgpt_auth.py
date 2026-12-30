@@ -11,6 +11,66 @@ from tests.chatgpt_case import ChatGPTCase
 
 
 class LoginTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
+    async def test_wsl_opens_login_with_the_default_browser_and_keeps_the_url_as_data(
+        self,
+    ):
+        from lepus_agent.tools.desktop import open_login_page
+
+        url = "https://auth.openai.com/api/accounts/authorize?state=once&redirect_uri=http%3A%2F%2F127.0.0.1"
+        with (
+            patch.dict(
+                os.environ, WSL_INTEROP="/run/WSL/test", LEPUS_API_KEY="private"
+            ),
+            patch("sys.platform", "linux"),
+            patch("subprocess.Popen") as explorer,
+            patch("subprocess.run") as launch,
+        ):
+            launch.return_value.returncode = 0
+            self.assertTrue(await open_login_page(url))
+            explorer.assert_not_called()
+            request = launch.call_args
+            self.assertIn("powershell.exe", request.args[0][0].lower())
+            self.assertNotIn(url, str(request.args))
+            self.assertEqual(request.kwargs["input"], url.encode("ascii"))
+            self.assertFalse(request.kwargs.get("shell", False))
+            self.assertNotIn("LEPUS_API_KEY", request.kwargs["env"])
+            launch.return_value.returncode = 1
+            self.assertFalse(await open_login_page(url))
+            launch.reset_mock()
+            with self.assertRaises(ValueError):
+                await open_login_page(
+                    "https://auth.openai.com.example.org/api/accounts/authorize?"
+                )
+            launch.assert_not_called()
+
+    async def test_sign_in_uses_only_the_process_https_proxy_and_honors_no_proxy(self):
+        import httpx2
+
+        from lepus_agent.provider.chatgpt.catalog import models
+        from tests.test_chatgpt_selection import MODELS
+
+        proxy = "http://proxy.example:8080"
+        os.environ.update(
+            HTTPS_PROXY=proxy,
+            NO_PROXY="api.openai.com",
+            HTTP_PROXY="bad",
+            SSL_CERT_FILE="/untrusted.pem",
+        )
+        self.extra[MODELS] = lambda r: httpx2.Response(
+            200, json={"models": [{"slug": "plan", "visibility": "list"}]}
+        )
+        with patch("httpx2.AsyncClient", wraps=httpx2.AsyncClient) as client:
+            account = await sign_in(self.home, self.browser)
+            self.assertEqual(client.call_args.kwargs.get("proxy"), proxy)
+            self.assertFalse(client.call_args.kwargs["trust_env"])
+            self.assertFalse(client.call_args.kwargs["follow_redirects"])
+            await models(self.home, account.client_id)
+            self.assertIsNone(client.call_args.kwargs.get("proxy"))
+            os.environ["https_proxy"] = "unsupported://user:private@proxy.example"
+            with self.assertRaisesRegex(ProviderError, "代理") as error:
+                await sign_in(self.home, self.browser, account.client_id)
+            self.assertNotIn("private", str(error.exception))
+
     async def test_sign_in_uses_issued_client_and_persists_only_in_the_given_profile(
         self,
     ):

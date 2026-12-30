@@ -5,6 +5,7 @@ from textual.geometry import Size
 from textual.widgets import Static, TextArea
 
 from lepus_agent.commands.completion import Menu
+from lepus_agent.commands.presentation import suggestion_rows
 
 
 class Suggestions(Static):
@@ -30,16 +31,11 @@ class Suggestions(Static):
         width = max(1, min(132, size.width) - (4 if size.width < 72 else 6))
         count = min(6, max(1, size.height - 13))
         rows = Text(no_wrap=True)
-        for item, selected in self.menu.visible(count):
+        for item, selected in suggestion_rows(self.menu, width, count):
             row = Text("› " if selected else "  ")
-            row.append(
-                item.value.ljust(9 if width < 45 else 16) + "  ",
-                style=f"bold {theme.primary}",
-            )
-            row.append(item.description)
-            row.truncate(width, overflow="ellipsis", pad=True)
+            row.append(item)
             if selected:
-                row.stylize_before(f"on {theme.variables['tint']}")
+                row.stylize_before(f"{theme.primary} on {theme.variables['tint']}")
             rows.append(row)
             rows.append("\n")
         hint = "↑↓  Tab  Esc" if width < 40 else "↑↓ 选择   Tab 补全   Esc 关闭"
