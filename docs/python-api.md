@@ -596,11 +596,17 @@ def approve_change(db, workspace, policy, candidate, old, action, now):
 
 ## 更换模型
 
-实现 `ModelProvider.complete(messages, *, tools=())` 并返回 `AssistantMessage` 即可。可选的 `TokenUsage` 仅在有统计数据时填写。接入真实服务时，可显式构造 `Settings(base_url=..., model=..., api_key=..., home=home, budget=budget)`，用 `async with api.openai_provider(settings) as provider` 管理连接。将同一份 `budget` 和期望的策略传给 `run_agent`。`Settings.load()` 和未传 `home` 的 `Settings` 会读取环境配置，隔离实验请始终显式提供这些值。
+实现 `ModelProvider.complete(messages, *, tools=())` 并返回 `AssistantMessage` 即可。可选的 `TokenUsage` 仅在有统计数据时填写。接入真实服务时，可显式构造 `Settings(base_url=..., model=..., api_key=..., home=home, budget=budget)`，用 `async with api.model_provider(settings) as provider` 管理连接。将同一份 `budget` 和期望的策略传给 `run_agent`。`Settings.load()` 和未传 `home` 的 `Settings` 会读取环境配置，隔离实验请始终显式提供这些值。
 
-`Settings.load()` 读取所选账户与模型。已在终端选择 ChatGPT 时，`api.openai_provider(settings)` 使用 Responses，自动从同一资料目录取得有效凭据。`settings.api_key` 为空。请勿把这个空值或授权文件内容传给第三方服务。要明确使用某份独立的 API 配置，可用 `Settings.load(env_file=path)`。
+`Settings.load()` 读取终端所选的账户与模型。`settings.subscription` 为 `None` 表示使用 API Key，传入 `Settings.load(env_file=path)` 可明确选择独立的 API 配置。订阅模式下，`settings.subscription.service` 标明服务商，`settings.api_key` 为空。由对应服务在本机加载授权，切换服务或账户后请重新加载设置并创建连接。原有的 `api.openai_provider(settings)` 入口仍可用。
 
 终端按 `settings.for_background()` 路由后台模型。返回 `None` 时，`consolidate_memory(None, ...)` 只进行获准的本地归档和索引，保留待整理的对话。自行调用 `run_agent` 时由宿主决定技能观察策略。可传入同一计费范围的 `observation_provider` 单独处理回答后的技能观察，额度与主请求共用。要禁用额外的观察请求，传入 `SkillPolicy(observation_calls=0)`。
+
+### 接入新的订阅服务
+
+1. 参照 [ChatGPT 适配器](../src/lepus_agent/provider/chatgpt/subscription.py) 实现 [Subscription](../src/lepus_agent/provider/subscriptions.py)。使用稳定的服务标识，声明登录和推理地址。没有用量页面时将 `usage_url` 设为 `None`。
+2. 在适配器内部管理授权、续期、注销和模型列表。账户列表只返回不含凭据的标识、脱敏名称和授权状态。`connect` 按账户、模型和前后台用途创建 `ModelProvider`。登录地址必须匹配该服务声明的 HTTPS 端点。
+3. 在 `_builtins()` 注册受信任的适配器，登录菜单、命令补全、模型切换和用量入口会使用同一份列表。可用[双服务回归测试](../tests/test_subscriptions.py)检查同名模型、相同账户编号、跨终端切换和旧连接失效。
 
 ## 从已选轮次审核技能
 

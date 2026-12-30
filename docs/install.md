@@ -51,7 +51,7 @@ python -m pip install ./lepus_agent-1.0.0-py3-none-any.whl
 
 ### 使用 ChatGPT 套餐
 
-使用[仓库版本](#从-github-安装)时，首次启动可以选择 **Continue with ChatGPT**。已有 API 配置时运行 `lepus login`。在源码目录中使用 `uv run --locked lepus login`。v1.0.0 发行包只支持下方的 API Key 方式。
+使用[仓库版本](#从-github-安装)时，首次启动可以选择 **Continue with ChatGPT**。已有 API 配置时运行 `lepus login`。在源码目录中使用 `uv run --locked lepus login`。当前内置的订阅服务是 ChatGPT，也可用 `lepus login chatgpt` 直接指定。v1.0.0 发行包只支持下方的 API Key 方式。
 
 1. Lepus 会打开默认浏览器。在 WSL 中，授权页会在 Windows 默认浏览器打开。登录后选择 ChatGPT 工作区，确认授权给 Lepus。若浏览器没有打开，可在 TUI 中点「打开浏览器」，或在同一台电脑上打开临时登录链接。不要分享该链接。
 2. 回到终端查看当前模型。Lepus 会自动启用该账户可用的第一个模型。同一账户重新授权时，若当前模型仍可用，会保留原选择。登录只在 `127.0.0.1` 的临时端口等待回调，三分钟内未完成可重新登录。
@@ -84,11 +84,14 @@ python -m pip install ./lepus_agent-1.0.0-py3-none-any.whl
 
 在 CLI 或 TUI 里可以直接[填写个人偏好和助手风格](usage.md#个人偏好和助手风格)。如需阅读或修改程序，`lepus info` 的「程序源码」一行指向当前运行的 Python 包。安装升级可能替换包内文件，长期修改建议在[源码仓库](development.md)中进行。
 
-ChatGPT 授权文件位于资料目录内的 `.env.chatgpt.json`，与 API 配置分开。它保存本机标识、各账户的注册信息、登录令牌和模型选择。授权有效时按需续期。用 `lepus logout` 退出会清除该账户的本地令牌，并尝试撤销远端授权。已注册的账户信息保留以便再次登录。
+订阅设置和登录凭据分开保存在资料目录中。
+
+- `.env.subscription.json` 记录当前服务商、账户标识、对话模型、后台模型和已读的套餐提示。这里不保存令牌。升级后首次读取会沿用旧文件中的选择，更改选择时才写入新文件。
+- `.env.chatgpt.json` 保存 ChatGPT 的本机标识、账户注册信息和登录令牌。授权有效时按需续期。用 `lepus logout` 退出会清除该账户的本地令牌，并尝试撤销远端授权。已注册的账户信息保留以便再次登录。
 
 启动目录决定文件工具和会话的工作区。安装版不会读取其他项目的 `.env`。密钥和令牌以明文保存在本机，POSIX 系统上的授权文件只允许本人读写（`0600`）。请勿提交或分享配置文件及资料目录。
 
-- API 模式下进程环境变量优先于文件配置。ChatGPT 模式下，API 的地址、模型和密钥不会覆盖订阅设置。向导不会将环境变量的值复制到文件里。使用 `LEPUS_BASE_URL` 切换服务时，请同时设置相应的 `LEPUS_API_KEY`。`LEPUS_MODEL` 指定模型 ID。
+- API 模式下进程环境变量优先于文件配置。订阅模式下，API 的地址、模型和密钥不会覆盖订阅设置。向导不会将环境变量的值复制到文件里。使用 `LEPUS_BASE_URL` 切换服务时，请同时设置相应的 `LEPUS_API_KEY`。`LEPUS_MODEL` 指定模型 ID。
 - 使用 `LEPUS_HOME` 指定资料目录。安装版使用用户主目录下的子目录，源码版使用仓库中的子目录。安装版自定义目录时，在启动前设置该环境变量。更换目录不会迁移旧资料。
 - 模型服务会收到问题和选入上下文的项目说明、历史、记忆、技能与工具结果。自动整理也可能产生费用。运行 `lepus --memory-write explicit` 可改为显式写入。详见[记忆设置](session-memory.md)。
 
@@ -101,7 +104,7 @@ ChatGPT 授权文件位于资料目录内的 `.env.chatgpt.json`，与 API 配�
 | 授权页没有返回终端 | 在同一台电脑上用系统浏览器打开链接。WSL 用户检查本机回环端口转发是否可用。不要把回调网址发到聊天里 |
 | 已登录但获取模型列表失败 | 确认终端能连接 OpenAI 后用 `/model chatgpt` 重试。ChatGPT 请求使用终端环境中的 `HTTPS_PROXY` 和 `NO_PROXY`（也支持小写），不从项目的 `.env` 读取代理 |
 | 已登录但没获准使用套餐 | 用 `/login` 选择原账户重新授权，或用 `/login new` 添加其他工作区 |
-| 授权文件权限过宽 | 确认 `lepus info` 显示的资料目录和文件归属后，令 `.env.chatgpt.json` 仅限本人读写，避免使用符号链接或共享目录 |
+| 授权或订阅文件权限过宽 | 确认 `lepus info` 显示的资料目录和文件归属后，令提示中的 `.env.chatgpt.json` 或 `.env.subscription.json` 仅限本人读写，避免使用符号链接或共享目录 |
 | 切换目录后找不到之前的对话 | 回到原工作区，输入 `/sessions`。检查是否切换过安装方式或 `LEPUS_HOME` |
 | 终端无法显示全屏界面 | 在交互式终端运行 `lepus-tui`。脚本可用 `lepus "问题"` 获取单次回答 |
 

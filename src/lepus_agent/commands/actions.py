@@ -33,9 +33,8 @@ _SKILLS = {
 }
 
 _GROUPS = {
-    "/login": {"new": "添加一个 ChatGPT 账户或工作区"},
+    "/login": {"new": "添加订阅账户或工作区"},
     "/model": {
-        "chatgpt": "从当前账户选择模型",
         "api": "切换到已配置的 API Key",
         "background": "后台模型 [off|same]，或从当前账户选择",
     },
@@ -143,6 +142,11 @@ def actions(name: str, surface: str) -> dict[str, str]:
 
         return APPS.copy()
     group = _GROUPS.get(name, {})
+    if name in {"/login", "/logout", "/model"}:
+        from lepus_agent.provider.subscriptions import providers
+
+        verb = {"/login": "登录", "/logout": "退出", "/model": "选择模型"}[name]
+        return {s.key: f"{s.name} · {verb}" for s in providers()} | group
     if surface == "tui" and name == "/skills":
         return {key: label for key, label in group.items() if key in TUI_SKILLS}
     return group

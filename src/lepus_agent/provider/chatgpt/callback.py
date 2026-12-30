@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from lepus_agent.provider.base import ProviderError
 
 ISSUER = "https://auth.openai.com"
+AUTHORIZE = ISSUER + "/api/accounts/authorize"
 RESOURCE = "https://api.openai.com/v1"
 REGISTER = "dynamic_agent_client"
 _PATH = "/auth/callback"
@@ -88,7 +89,7 @@ async def _listen(show, query, state):
     query.update(state=state, redirect_uri=redirect)
     try:
         async with asyncio.timeout(180):
-            await show(f"{ISSUER}/api/accounts/authorize?{urlencode(query)}")
+            await show(f"{AUTHORIZE}?{urlencode(query)}")
             return redirect, await result
     finally:
         server.close()

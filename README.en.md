@@ -41,7 +41,7 @@ Lepus requires Python 3.14.6 or later. If uv selects an older Python, run `uv to
 
 Run `lepus` for the command line or `lepus-tui` for full-screen chat. To use an API key, run `lepus setup` and enter your Chat Completions endpoint, model ID and key.
 
-**Use your ChatGPT plan** · [Install from GitHub](docs/install.md#从-github-安装) and run `lepus login`, or select **Continue with ChatGPT** during setup. Lepus opens your default browser and switches to an available ChatGPT model once you authorize it. Use `/model` to change models, `/model api` to return to your API configuration and `/usage` to manage usage. The v1.0.0 release on PyPI supports API keys only.
+**Use a subscription** · [Install from GitHub](docs/install.md#从-github-安装) and run `lepus login`. ChatGPT is the first supported service. You can also select **Continue with ChatGPT** during setup. After browser authorization, Lepus switches to an available model. Use `/model` to check the active account or change models, `/model api` to return to your API configuration and `/usage` to view usage. The v1.0.0 release on PyPI supports API keys only.
 
 Run `lepus info` to find the installed version, Python source and data directory, or `lepus /help` to browse commands. Neither requires an API key. If your shell cannot find Lepus, run `uv tool update-shell` and restart your terminal. See the [installation guide](docs/install.md) for wheel installation and configuration.
 

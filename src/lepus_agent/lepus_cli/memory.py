@@ -33,7 +33,7 @@ from lepus_agent.memory.routes import disconnect
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
 from lepus_agent.memory.transfer import export_file, import_file
 from lepus_agent.provider.base import ProviderError
-from lepus_agent.provider.openai import openai_provider
+from lepus_agent.provider.runtime import model_provider
 from lepus_agent.sessions.summary import read_digest
 
 
@@ -357,7 +357,7 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
 async def _evaluate(args: argparse.Namespace) -> Evaluation:
     if not args.live:
         return await evaluate(args.k)
-    async with openai_provider(Settings.load()) as provider:
+    async with model_provider(Settings.load()) as provider:
         return await evaluate(args.k, provider)
 
 

@@ -250,19 +250,15 @@ class OpenAIProvider:
         return reply
 
 
-@asynccontextmanager
-async def openai_provider(settings: Settings) -> AsyncIterator[ModelProvider]:
-    if settings.chatgpt_client is not None:
-        from .chatgpt.responses import plan_provider
+def openai_provider(settings: Settings):
+    """Compatibility entry point for callers predating multiple subscriptions."""
+    from .runtime import model_provider
 
-        async with plan_provider(
-            settings.home,
-            settings.chatgpt_client,
-            settings.model,
-            background=settings.background_request,
-        ) as provider:
-            yield provider
-        return
+    return model_provider(settings)
+
+
+@asynccontextmanager
+async def api_provider(settings: Settings) -> AsyncIterator[ModelProvider]:
     async with AsyncOpenAI(
         api_key=settings.api_key,
         base_url=settings.base_url,

@@ -484,8 +484,12 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
 
         chat = Conversation(None, {})
         await chat.send("继续上次的工作", AsyncMock(), lambda _: None)
+        from lepus_agent.provider.selection import Plan
+
         chat.settings = replace(
-            chat.settings, chatgpt_client="fixture", model="很长的模型名" * 9
+            chat.settings,
+            subscription=Plan("chatgpt", "fixture", "plan"),
+            model="很长的模型名" * 9,
         )
         app = LepusApp(chat)
         async with app.run_test(size=(100, 24)) as pilot:

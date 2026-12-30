@@ -37,7 +37,7 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         app = LepusApp(Conversation(None))
         with patch("lepus_agent.tools.desktop.open_login_page", open_page):
             async with app.run_test(size=(72, 24)) as pilot:
-                await pilot.click("#setup-chatgpt")
+                await pilot.click("#setup-subscription")
                 await pilot.pause()
                 await self.task
                 await pilot.pause()
@@ -221,15 +221,18 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
     async def test_narrow_account_menu_keeps_actions_visible_and_links_to_usage(self):
         from textual.widgets import Static
 
-        from lepus_agent.commands.models import USAGE
         from lepus_agent.lepus_tui.models import ModelChoices
+        from lepus_agent.provider.chatgpt.errors import USAGE_URL
 
         app = LepusApp(Conversation(None))
         async with app.run_test(size=(38, 14)) as pilot:
             await pilot.press("escape")
             await app.push_screen(
                 ModelChoices(
-                    f"ChatGPT #1\n{USAGE}", [f"Model {i}" for i in range(20)], 0
+                    "ChatGPT #1",
+                    [f"Model {i}" for i in range(20)],
+                    0,
+                    usage_url=USAGE_URL,
                 )
             )
             await pilot.pause()

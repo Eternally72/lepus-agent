@@ -130,7 +130,7 @@ def command_prompt(
                 model = model_label(chat)
                 if not chat.history and model == initial_model:
                     model = "/model 切换"
-                if chat.settings and chat.settings.chatgpt_client:
+                if chat.settings and chat.settings.subscription:
                     model += "   /usage 用量"
                 if Text(keys + model).cell_len + 4 <= width:
                     keys = set_cell_size(keys, width - Text(model).cell_len - 1) + model

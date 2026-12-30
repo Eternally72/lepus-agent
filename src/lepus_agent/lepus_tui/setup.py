@@ -8,7 +8,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
-from lepus_agent.commands.models import CONTINUE
+from lepus_agent.commands.models import setup_title
 from lepus_agent.commands.setup import BASE, KEY, MODEL, ModelSetup
 
 
@@ -43,10 +43,10 @@ class SetupDialog(ModalScreen[bool | str]):
         with Vertical(classes="panel"):
             yield Static("✦ Lepus   ·   模型配置", classes="title")
             yield Button(
-                CONTINUE,
-                id="setup-chatgpt",
+                setup_title(),
+                id="setup-subscription",
                 compact=True,
-                tooltip="使用 ChatGPT 套餐或点数",
+                tooltip="使用订阅额度",
             )
             with VerticalScroll():
                 yield Static("或使用 API Key  ·  由对应服务计费")
@@ -85,7 +85,7 @@ class SetupDialog(ModalScreen[bool | str]):
         self.dismiss(False)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "setup-chatgpt":
+        if event.button.id == "setup-subscription":
             self.key.value = ""
             self.dismiss("login")
         elif event.button.id == "allow":

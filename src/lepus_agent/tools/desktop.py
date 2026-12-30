@@ -128,14 +128,9 @@ def _wsl_login(url: str) -> bool:
 
 async def open_login_page(url: str) -> bool:
     """User-initiated login, separate from tools available to the model."""
-    if (
-        not url.startswith("https://auth.openai.com/api/accounts/authorize?")
-        or not url.isascii()
-        or not url.isprintable()
-        or " " in url
-    ):
-        raise ValueError("登录地址无效")
-    return await asyncio.to_thread(_open_browser, url)
+    from lepus_agent.provider.subscriptions import login_url
+
+    return await asyncio.to_thread(_open_browser, login_url(url))
 
 
 def _open_browser(url: str) -> bool:

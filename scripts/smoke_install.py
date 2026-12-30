@@ -259,6 +259,9 @@ def main() -> None:
         (cases / "__init__.py").touch()
         for item in (ROOT / "tests").glob("*chatgpt*.py"):
             shutil.copyfile(item, cases / item.name)
+        shutil.copyfile(
+            ROOT / "tests/test_subscriptions.py", cases / "test_subscriptions.py"
+        )
         subprocess.run(
             [
                 python,
@@ -266,6 +269,7 @@ def main() -> None:
                 "unittest",
                 "tests.test_chatgpt_cli",
                 "tests.test_chatgpt_tui",
+                "tests.test_subscriptions",
                 "-q",
             ],
             cwd=work,
@@ -274,7 +278,7 @@ def main() -> None:
             timeout=90,
         )
         print(
-            "全新安装通过，四个入口均可启动，模型配置独立于工作目录，ChatGPT 离线登录回归通过。"
+            "全新安装通过，四个入口均可启动，模型配置独立于工作目录，订阅登录与服务切换回归通过。"
         )
 
 

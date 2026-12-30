@@ -1,15 +1,12 @@
 """Local ChatGPT account registrations. No credentials in the workspace config or SQLite."""
 
-import json
 import math
-import os
-import stat
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 
+from lepus_agent.storage import private_json
 from lepus_agent.storage.locks import exclusive_lock
 
 FILENAME = ".env.chatgpt.json"
@@ -56,6 +53,8 @@ class Account:
 
 @dataclass(frozen=True)
 class Selection:
+    """Legacy selection read only when the shared subscription file is absent."""
+
     client_id: str
     # After logout keep the registration selected to prevent implicit API billing.
     model: str | None = None
@@ -80,14 +79,6 @@ class Profile:
     active: Selection | None = None
     welcomed: bool = False
 
-    @property
-    def using_plan(self) -> bool:
-        return bool(
-            self.active
-            and self.active.model
-            and self.find(self.active.client_id).authorized
-        )
-
     def update_grant(self, account: Account) -> None:
         old = self.find(account.client_id)
         if old.subject != account.subject:
@@ -108,33 +99,10 @@ class Profile:
 
 
 def load(home: Path) -> Profile:
-    path = home / FILENAME
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
+    doc = private_json.read(home / FILENAME, "ChatGPT 授权文件")
+    if doc is None:
         return Profile()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_nlink != 1
-        or info.st_size > 1024 * 1024
-    ):
-        raise ValueError("ChatGPT 授权文件须为普通文件，不能使用链接")
-    if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
-        raise ValueError(
-            f"ChatGPT 授权文件必须仅限本人读写，请检查 {FILENAME} 的权限（600）"
-        )
     try:
-        with open(
-            path,
-            "rb",
-            opener=lambda name, flags: os.open(
-                name,
-                flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
-            ),
-        ) as source:
-            if not os.path.samestat(info, os.fstat(source.fileno())):
-                raise ValueError
-            doc = json.load(source)
         host = doc["host_id"]
         accounts = [Account(**row) for row in doc["accounts"]]
         if UUID(host).urn != host or len({a.client_id for a in accounts}) != len(
@@ -158,18 +126,7 @@ def load(home: Path) -> Profile:
 
 
 def save(home: Path, profile: Profile) -> None:
-    with NamedTemporaryFile(
-        "w", encoding="utf-8", dir=home, prefix=FILENAME + "-", delete=False
-    ) as f:
-        draft = Path(f.name)
-        try:
-            json.dump(asdict(profile), f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-            f.close()
-            draft.replace(home / FILENAME)
-        finally:
-            draft.unlink(missing_ok=True)
+    private_json.write(home / FILENAME, asdict(profile))
 
 
 @contextmanager
