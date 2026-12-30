@@ -1,23 +1,17 @@
 """Discover account models and persist the selected conversation provider."""
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import httpx2
 
 from lepus_agent.provider.base import ProviderError, TransientProviderError
 
+from .. import selection
+from ..subscriptions import Model
 from . import transport
-from .accounts import Selection, edit, load
 from .callback import RESOURCE
 from .errors import plan_error
 from .session import access_token
-
-
-@dataclass(frozen=True)
-class Model:
-    slug: str
-    name: str
 
 
 async def models(home: Path, client_id: str) -> list[Model]:
@@ -57,17 +51,11 @@ async def models(home: Path, client_id: str) -> list[Model]:
 
 
 def select_model(home: Path, client_id: str, model: Model) -> None:
-    with edit(home) as profile:
-        if not profile.find(client_id).authorized:
-            raise ValueError("账户状态已变更，请使用 /login 重新登录")
-        current = profile.active
-        background = (
-            current.background if current and current.client_id == client_id else "off"
-        )
-        profile.active = Selection(client_id, model.slug, background)
+    from .subscription import CHATGPT
+
+    current = selection.load(home).active
+    selection.select_model(home, CHATGPT, client_id, model.slug, expected=current)
 
 
 def select_api(home: Path) -> None:
-    if load(home).active is not None:
-        with edit(home) as profile:
-            profile.active = None
+    selection.select_api(home, expected=selection.load(home).active)

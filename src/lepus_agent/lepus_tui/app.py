@@ -135,8 +135,7 @@ class LepusApp(App[None]):
         self.model_label = Button(
             "/model 切换", id="current-model", tooltip="切换模型 · /model", compact=True
         )
-        self.plan_usage = Static(usage_link(), id="plan-usage")
-        self.plan_usage.tooltip = "ChatGPT 套餐用量 · /usage"
+        self.plan_usage = Static(id="plan-usage")
         self.latest_button = Button(
             "↓ 回到最新", id="latest", compact=True, tooltip="Ctrl+End 回到最新消息"
         )
@@ -370,9 +369,14 @@ class LepusApp(App[None]):
         if self.welcome and self.welcome.card.model != model_label(self.chat):
             self.welcome.card = WelcomeCard.current(self.chat)
             self.welcome.paint()
-        self.hints.set_class(
-            bool(self.chat.settings and self.chat.settings.chatgpt_client), "plan"
+        plan = self.chat.settings.subscription if self.chat.settings else None
+        service = plan.provider if plan else None
+        url = service.usage_url if service else None
+        self.plan_usage.update(usage_link(url) if url else "")
+        self.plan_usage.tooltip = (
+            f"{service.name} 套餐用量 · /usage" if service and url else None
         )
+        self.hints.set_class(bool(url), "plan")
         self.hints.set_class(not self.chat.settings, "hide-model")
 
     def _position_changed(self) -> None:

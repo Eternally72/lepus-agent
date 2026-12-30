@@ -9,6 +9,7 @@ from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.observability.limits import TokenLimits
 from lepus_agent.observability.pricing import ModelPrice
+from lepus_agent.provider import selection
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.database import STATE_FILE
 from lepus_agent.tools.search import terminal_search_url
@@ -32,12 +33,16 @@ def environment(
     check_model: bool = False,
 ) -> dict[str, str | None]:
     values, error = model_environment(env_file)
-    if check_model and error:
-        from lepus_agent.provider.chatgpt.accounts import load
-
-        # A conflicting API override must not disable an independently authorized plan.
-        if env_file is not None or load(_home(values.get("LEPUS_HOME"))).active is None:
-            raise ValueError(error)
+    # A conflicting API override must not disable an independently authorized plan.
+    if (
+        check_model
+        and error
+        and (
+            env_file is not None
+            or selection.load(_home(values.get("LEPUS_HOME"))).active is None
+        )
+    ):
+        raise ValueError(error)
     if expected_home is not None and _home(values.get("LEPUS_HOME")) != expected_home:
         raise ValueError("资料目录已变更，请重新打开终端")
     return values
@@ -141,7 +146,7 @@ class Settings:
     price: ModelPrice | None = None
     limits: TokenLimits | None = None
     search_url: str | None = field(default=None, repr=False)
-    chatgpt_client: str | None = field(default=None, repr=False)
+    subscription: selection.Plan | None = field(default=None, repr=False)
     background_model: str = "same"
     background_request: bool = False
 
@@ -154,7 +159,7 @@ class Settings:
         if self.background_model == "off":
             return None
         model = self.model if self.background_model == "same" else self.background_model
-        if model == self.model and self.chatgpt_client is None:
+        if model == self.model and self.subscription is None:
             return self
         # Even a shared plan model needs its own authorization check after an opt-out.
         return replace(self, model=model, background_request=True)
@@ -168,20 +173,15 @@ class Settings:
         terminal: bool = False,
         skill_activation: str | None = None,
     ) -> Settings:
-        from lepus_agent.provider.chatgpt.accounts import load
-        from lepus_agent.provider.chatgpt.callback import RESOURCE
-
         values = environment(env_file, check_model=True)
         home = _home(values.get("LEPUS_HOME"))
         # An explicit API dotenv (including the setup wizard's draft) is self-contained.
-        profile = load(home) if env_file is None else None
-        plan = profile.active if profile else None
+        plan = selection.load(home).active if env_file is None else None
         if plan:
-            if not profile.find(plan.client_id).authorized:
-                raise ValueError("ChatGPT 未登录或未授权，请使用 /login 或 /model api")
+            plan.require_authorized(home)
             if plan.model is None:
                 raise ValueError(
-                    "使用 /model chatgpt 选择模型，或 /model api 切换到 API"
+                    f"使用 /model {plan.service} 选择模型，或 /model api 切换到 API"
                 )
 
         def required(name: str) -> str:
@@ -190,7 +190,9 @@ class Settings:
                 raise ValueError(f"缺少 {name}，请运行 lepus setup 或设置环境变量")
             return value
 
-        base_url = RESOURCE if plan else service_url(required("LEPUS_BASE_URL"))
+        base_url = (
+            plan.provider.resource if plan else service_url(required("LEPUS_BASE_URL"))
+        )
         budget = context_budget(values)
         try:
             max_steps = int(values.get("LEPUS_MAX_STEPS") or "3")
@@ -198,7 +200,7 @@ class Settings:
             raise ValueError("LEPUS_MAX_STEPS 应为正整数") from exc
         parameter = values.get("LEPUS_OUTPUT_PARAMETER") or "max_completion_tokens"
         if plan:
-            parameter = "responses"
+            parameter = plan.provider.output_parameter
         elif parameter not in ("max_completion_tokens", "max_tokens"):
             raise ValueError(
                 "LEPUS_OUTPUT_PARAMETER 应为 max_completion_tokens 或 max_tokens"
@@ -223,7 +225,7 @@ class Settings:
             price=None
             if plan
             else ModelPrice.select(values.get("LEPUS_PRICES_CNY"), model),
-            chatgpt_client=plan.client_id if plan else None,
+            subscription=plan,
             background_model=plan.background if plan else "same",
             limits=TokenLimits.from_values(values),
             search_url=terminal_search_url(values)

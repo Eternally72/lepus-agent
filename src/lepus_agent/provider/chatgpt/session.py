@@ -45,17 +45,13 @@ async def access_token(
     async with _locked(home) as profile:
         account = profile.find(client_id)
         _require_access(account)
-        # Browsing a new account's catalog is allowed before activating it.
-        # A long-running inference client, however, must honor later switches.
         if model is not None:
-            active = profile.active
-            if not active or active.client_id != client_id:
-                raise ProviderError("当前账户已切换，请通过 /model 确认后再试")
-            expected = active.model
-            if background and active.background != "same":
-                expected = None if active.background == "off" else active.background
-            if model != expected:
-                raise ProviderError("模型已切换或停用，请通过 /model 确认后再试")
+            from ..selection import Plan, check_request
+            from .subscription import CHATGPT
+
+            check_request(
+                home, Plan(CHATGPT.key, client_id), model, background=background
+            )
         if account.expires_at > time.time() + 60:
             return account.access_token
         if not account.refresh_token:

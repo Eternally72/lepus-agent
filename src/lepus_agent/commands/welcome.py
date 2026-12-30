@@ -26,8 +26,8 @@ def _version() -> str:
 
 def model_label(chat: Conversation) -> str:
     model = one_line(chat.model)
-    if chat.settings and chat.settings.chatgpt_client:
-        return f"ChatGPT · {model}"
+    if chat.settings and chat.settings.subscription:
+        return f"{chat.settings.subscription.provider.name} · {model}"
     return model
 
 

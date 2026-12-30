@@ -5,7 +5,7 @@ from textual import events
 from textual.containers import HorizontalGroup, VerticalGroup
 from textual.widgets import Static
 
-from lepus_agent.commands.presentation import display_fragment, one_line
+from lepus_agent.commands.presentation import display_fragment, one_line, summary_text
 from lepus_agent.commands.receipts import Receipt, tool_activity, tool_receipt
 from lepus_agent.events import RunEvent
 from lepus_agent.provider.streaming import StreamDelta
@@ -25,7 +25,8 @@ class SummaryLine(Static):
 
     def paint(self) -> None:
         line = Text("✦ 思考摘要  ")
-        line.append(self.text if self.expanded else one_line(self.text))
+        body = summary_text(self.text)
+        line.append(body if self.expanded else one_line(body))
         line.append("  ▾" if self.expanded else "  ▸")
         if not self.expanded:
             line.truncate(max(1, self.size.width), overflow="ellipsis")

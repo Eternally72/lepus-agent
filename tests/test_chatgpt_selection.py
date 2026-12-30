@@ -39,6 +39,39 @@ class SelectionTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         }
         self.account = await sign_in(self.home, self.browser)
 
+    async def test_existing_registration_keeps_model_and_background_without_relogin(
+        self,
+    ):
+        from lepus_agent.provider import selection
+        from lepus_agent.provider.chatgpt.accounts import FILENAME
+
+        path = self.home / FILENAME
+        previous = json.loads(path.read_bytes())
+        previous.update(
+            active={
+                "client_id": self.issued,
+                "model": "plan-b",
+                "background": "plan-a",
+            },
+            welcomed=True,
+        )
+        path.write_text(json.dumps(previous))
+        original = path.read_bytes()
+        count = len(self.requests)
+        settings = Settings.load()
+        self.assertEqual(settings.subscription.service, "chatgpt")
+        self.assertEqual(settings.model, "plan-b")
+        self.assertEqual(settings.for_background().model, "plan-a")
+        self.assertIn("chatgpt", selection.load(self.home).welcomed)
+        self.assertFalse((self.home / selection.FILENAME).exists())
+        os.environ.update(self.api)
+        select_api(self.home)
+        self.assertEqual(Settings.load().model, "third-party")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(len(self.requests), count)
+        self.assertNotIn("private", (self.home / selection.FILENAME).read_text())
+        self.assertTrue(load(self.home).find(self.issued).authorized)
+
     async def test_grant_does_not_switch_provider_until_a_visible_model_is_selected(
         self,
     ):
@@ -55,7 +88,7 @@ class SelectionTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         select_model(self.home, self.issued, choices[1])
         settings = Settings.load()
         self.assertEqual(settings.model, "plan-a")
-        self.assertEqual(settings.chatgpt_client, self.issued)
+        self.assertEqual(settings.subscription.account_id, self.issued)
         self.assertEqual(settings.api_key, "")
         self.assertEqual(settings.base_url, "https://api.openai.com/v1")
         self.assertIsNone(settings.price)
@@ -120,13 +153,13 @@ class SelectionTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.requests[-1].headers["Authorization"], "Bearer second-grant"
         )
-        self.assertEqual(Settings.load().chatgpt_client, other)
+        self.assertEqual(Settings.load().subscription.account_id, other)
         choices = await models(self.home, self.account.client_id)
         self.assertEqual(
             self.requests[-1].headers["Authorization"], "Bearer access-private"
         )
         self.assertEqual(choices[0].slug, "plan-b")
-        self.assertEqual(Settings.load().chatgpt_client, other)
+        self.assertEqual(Settings.load().subscription.account_id, other)
 
     async def test_disabled_scope_never_fetches_models_and_no_redirect_is_followed(
         self,

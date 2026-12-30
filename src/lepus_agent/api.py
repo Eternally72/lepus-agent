@@ -63,6 +63,7 @@ from .provider.base import (
     TransientProviderError,
 )
 from .provider.openai import OpenAIProvider, openai_provider
+from .provider.runtime import model_provider
 from .provider.streaming import StreamDelta
 from .schedules.store import (
     Schedule,
@@ -227,6 +228,7 @@ __all__ = [
     "list_schedules",
     "list_tasks",
     "list_workflows",
+    "model_provider",
     "open_local_memory",
     "open_registry",
     "open_session",

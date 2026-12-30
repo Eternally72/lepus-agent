@@ -46,6 +46,14 @@ def arguments(
     validate_home(home)
     workspace = Path.cwd()
     match path:
+        case ("/login", key):
+            from lepus_agent.provider.subscriptions import providers
+
+            if any(s.key == key for s in providers()):
+                yield "new", "添加账户或工作区"
+        case ("/model", "background"):
+            yield "off", "关闭后台模型"
+            yield "same", "跟随对话模型"
         case ("$",):
             if (
                 skill_policy(

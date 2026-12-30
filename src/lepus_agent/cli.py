@@ -10,7 +10,7 @@ from lepus_agent.application.schedule_history import ScheduleRun
 from lepus_agent.application.scheduling import run_due_schedules
 from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
-from lepus_agent.provider.openai import openai_provider
+from lepus_agent.provider.runtime import model_provider as openai_provider
 from lepus_agent.provider.streaming import StreamSink
 from lepus_agent.skills import assessments
 from lepus_agent.skills.drafting import Material, model_draft

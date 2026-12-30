@@ -14,8 +14,7 @@ from lepus_agent.config import (
     profile_home,
     service_url,
 )
-from lepus_agent.provider.chatgpt.accounts import load
-from lepus_agent.provider.chatgpt.catalog import select_api
+from lepus_agent.provider import selection
 from lepus_agent.storage.locks import exclusive_lock
 
 BASE = "LEPUS_BASE_URL"
@@ -39,7 +38,7 @@ class ModelSetup:
         self.path = config_file()
         self.revision = _revision(self.path)
         self.home = profile_home()
-        self.plan_selected = load(self.home).active is not None
+        self._active = selection.load(self.home).active
         values, error = model_environment(self.path)
         self.locked = {key for key in FIELDS if key in os.environ}
         self.base = (values.get(BASE) or "").strip()
@@ -61,6 +60,10 @@ class ModelSetup:
         )
         if not self.model.isprintable():
             self.model = ""
+
+    @property
+    def plan_selected(self) -> bool:
+        return self._active is not None
 
     @property
     def needed(self) -> bool:
@@ -92,7 +95,7 @@ class ModelSetup:
             raise ValueError("资料目录已变更，请重新打开终端")
         if not changes:
             prepare_home(self.home)
-            select_api(self.home)
+            selection.select_api(self.home, expected=self._active)
             return
         with exclusive_lock(
             self.home, "model-setup", busy="其他终端正在保存，请稍后重试"
@@ -124,5 +127,6 @@ class ModelSetup:
                 draft.chmod(0o600)
                 Settings.load(draft, terminal=True)
                 prepare_home(self.home)
-                draft.replace(self.path)
-        select_api(self.home)
+                with selection.edit(self.home) as prefs:
+                    prefs.switch(self._active, None)
+                    draft.replace(self.path)

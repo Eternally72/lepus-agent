@@ -4,11 +4,12 @@ import getpass
 import sys
 import warnings
 
-from lepus_agent.commands.models import CONTINUE
+from lepus_agent.commands.models import setup_title
 from lepus_agent.commands.personal import WELCOME
 from lepus_agent.commands.registry import parse
 from lepus_agent.commands.setup import BASE, KEY, MODEL, ModelSetup
 from lepus_agent.config import service_url
+from lepus_agent.provider.subscriptions import providers
 
 
 def interactive() -> bool:
@@ -33,7 +34,7 @@ def configure(form: ModelSetup) -> bool:
         raise ValueError(form.error)
     print(f"✦ Lepus · 模型配置    {form.path}", file=sys.stderr)
     print(
-        f"  1  {CONTINUE} · 使用 ChatGPT 套餐或点数\n"
+        f"  1  {setup_title()} · 使用订阅额度\n"
         "  2  API Key · 使用兼容 Chat Completions 的服务\n"
         "仅保存到本机，Ctrl+C 取消。",
         file=sys.stderr,
@@ -48,10 +49,11 @@ def configure(form: ModelSetup) -> bool:
             "选择方式或直接填写 Base URL" if BASE not in form.locked else "选择方式",
             form.base if BASE not in form.locked else "2",
         )
-        if choice in ("1", "chatgpt"):
+        if choice == "1" or any(choice == s.key for s in providers()):
             from .models import configure_model
 
-            return configure_model(form.home, parse("/login", "cli"))
+            command = "/login" if choice == "1" else f"/login {choice}"
+            return configure_model(form.home, parse(command, "cli"))
         base = form.base
         model = form.model
         while BASE not in form.locked:

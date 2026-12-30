@@ -20,13 +20,17 @@ def switch_session(chat: Conversation, request: Request) -> None:
 def render_report(home, request: Request, session_id: str | None) -> str:
     content = report.render(home, request.text, session_id)
     if request.name == "/usage":
-        from lepus_agent.provider.chatgpt.accounts import load
+        from lepus_agent.provider.selection import load
 
-        from .models import USAGE
+        from .models import usage
 
-        profile = load(home)
-        if profile.using_plan:
-            return USAGE + "\n以下为 Lepus 本地统计，不代表套餐余额。\n\n" + content
+        active = load(home).active
+        if active and active.model and active.account(home).authorized:
+            return (
+                usage(active.provider)
+                + "\n以下为 Lepus 本地统计，不代表套餐余额。\n\n"
+                + content
+            )
     return content
 
 

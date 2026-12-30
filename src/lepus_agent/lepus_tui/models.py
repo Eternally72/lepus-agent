@@ -10,31 +10,37 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static
 
-from lepus_agent.commands.models import CONTINUE, USAGE, WELCOME
+from lepus_agent.commands.models import login_title, welcome
 from lepus_agent.provider.base import ProviderError
-from lepus_agent.provider.chatgpt.accounts import Account
-from lepus_agent.provider.chatgpt.errors import USAGE_URL
-from lepus_agent.provider.chatgpt.oauth import sign_in
+from lepus_agent.provider.subscriptions import Account, Subscription, login_url
 from lepus_agent.tools import desktop
 
 
-def usage_link() -> Text:
-    return Text("管理用量", Style(link=USAGE_URL, underline=True))
+def usage_link(url: str) -> Text:
+    return Text("管理用量", Style(link=url, underline=True))
 
 
 class ModelChoices(ModalScreen[int | None]):
     BINDINGS: ClassVar = [("escape", "dismiss", "取消")]
 
-    def __init__(self, title: str, options: list[str], selected: int):
+    def __init__(
+        self,
+        title: str,
+        options: list[str],
+        selected: int,
+        *,
+        usage_url: str | None = None,
+    ):
         super().__init__()
         self.title_text = title
+        self.usage_url = usage_url
         self.options = options
         self.selected = selected
 
     def compose(self) -> ComposeResult:
-        title = Text(self.title_text.removesuffix(USAGE))
-        if self.title_text.endswith(USAGE):
-            title.append(usage_link())
+        title = Text(self.title_text)
+        if self.usage_url:
+            title.append("\n").append(usage_link(self.usage_url))
         with Vertical(classes="panel many" if len(self.options) > 4 else "panel"):
             yield Static(title, markup=False, classes="title")
             yield OptionList(*self.options, markup=False)
@@ -54,18 +60,19 @@ class ModelChoices(ModalScreen[int | None]):
         self.dismiss(event.option_index)
 
 
-class ChatGPTLogin(ModalScreen[Account | Exception | None]):
+class SubscriptionLogin(ModalScreen[Account | Exception | None]):
     BINDINGS: ClassVar = [("escape", "dismiss", "取消")]
 
-    def __init__(self, home: Path, client_id: str | None):
+    def __init__(self, service: Subscription, home: Path, account_id: str | None):
         super().__init__()
         self.home = home
-        self.client_id = client_id
+        self.service = service
+        self.account_id = account_id
         self.url = ""
 
     def compose(self):
         with Vertical(classes="panel"):
-            yield Static(CONTINUE, classes="title")
+            yield Static(login_title(self.service), classes="title", markup=False)
             yield Static("正在准备本机登录…", id="login-state", markup=False)
             with VerticalScroll(id="login-page"):
                 yield Static("", id="login-url", markup=False)
@@ -78,7 +85,7 @@ class ChatGPTLogin(ModalScreen[Account | Exception | None]):
         self.run_worker(self._login())
 
     async def _show(self, url):
-        self.url = url
+        self.url = login_url(url, self.service)
         self.query_one("#login-url", Static).update(url)
         self.query_one("#login-page").display = False
         self.query_one("#login-actions").display = True
@@ -91,7 +98,7 @@ class ChatGPTLogin(ModalScreen[Account | Exception | None]):
         self.query_one("#login-actions").display = False
         self.query_one("#login-url", Static).update("")
         self.query_one("#login-state", Static).update(
-            "已收到浏览器回调，正在验证 ChatGPT 账户…"
+            f"已收到浏览器回调，正在验证 {self.service.name} 账户…"
         )
 
     async def _open_browser(self):
@@ -107,7 +114,7 @@ class ChatGPTLogin(ModalScreen[Account | Exception | None]):
             return
         self.query_one("#login-page").display = not opened
         status.update(
-            "请在浏览器完成授权，成功后自动切换到 ChatGPT 套餐。"
+            f"请在浏览器完成授权，成功后自动切换到 {self.service.name} 套餐。"
             if opened
             else "未能打开浏览器。请重试或复制下方链接，在本机浏览器完成授权。"
         )
@@ -126,8 +133,8 @@ class ChatGPTLogin(ModalScreen[Account | Exception | None]):
 
     async def _login(self):
         try:
-            result = await sign_in(
-                self.home, self._show, self.client_id, on_callback=self._received
+            result = await self.service.sign_in(
+                self.home, self._show, self.account_id, on_callback=self._received
             )
         except (ProviderError, ValueError, OSError) as exc:
             self.dismiss(exc)
@@ -139,14 +146,18 @@ class ModelPrompts:
     def __init__(self, app: App):
         self.app = app
 
-    async def choose(self, title, options, selected=0):
-        return await self.app.push_screen_wait(ModelChoices(title, options, selected))
+    async def choose(self, title, options, selected=0, *, usage_url=None):
+        return await self.app.push_screen_wait(
+            ModelChoices(title, options, selected, usage_url=usage_url)
+        )
 
-    async def login(self, home, client_id):
-        result = await self.app.push_screen_wait(ChatGPTLogin(home, client_id))
+    async def login(self, service, home, account_id):
+        result = await self.app.push_screen_wait(
+            SubscriptionLogin(service, home, account_id)
+        )
         if isinstance(result, Exception):
             raise result
         return result
 
-    async def welcome(self):
-        await self.choose(WELCOME, ["知道了"])
+    async def welcome(self, service):
+        await self.choose(welcome(service), ["知道了"], usage_url=service.usage_url)

@@ -15,7 +15,7 @@ from lepus_agent.commands.dispatch import describe, render_report, switch_sessio
 from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.links import search_output
 from lepus_agent.commands.maintenance import INTERVAL, MemoryMaintenance
-from lepus_agent.commands.models import USAGE
+from lepus_agent.commands.models import usage
 from lepus_agent.commands.personal import (
     PersonalDocument,
     installation_info,
@@ -285,8 +285,8 @@ def _interactive(chat: Conversation, trace: bool) -> int:
     else:
         print(f"Lepus  ·  {chat.model}  ·  /help 查看命令", file=sys.stderr)
         print(f"会话 ID：{chat.session_id}", file=sys.stderr)
-    if not prompt and chat.settings and chat.settings.chatgpt_client:
-        print(USAGE, file=sys.stderr)
+    if not prompt and chat.settings and chat.settings.subscription:
+        print(usage(chat.settings.subscription.provider), file=sys.stderr)
     if chat.configuration_error:
         print(chat.configuration_error, file=sys.stderr)
     elif not terminal:
@@ -372,8 +372,9 @@ def main() -> int:
     parser.add_argument(
         "prompt",
         nargs="?",
-        help="问题、login 登录 ChatGPT、model 切换模型、logout 退出、setup 配置或 info 查看路径",
+        help="问题、login 登录订阅、model 切换模型、logout 退出、setup 配置或 info 查看路径",
     )
+    parser.add_argument("arguments", nargs="*", help="login、logout、model 的可选参数")
     parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
     args = parser.parse_args()
     if args.prompt is not None and not args.prompt.strip():
@@ -386,7 +387,12 @@ def main() -> int:
             name: "/" + name for name in ("setup", "login", "logout", "model", "usage")
         }
         shortcuts["info"] = "/home"
-        request = parse(shortcuts.get(args.prompt, args.prompt or ""), "once")
+        command = shortcuts.get(args.prompt, args.prompt or "")
+        if args.arguments:
+            if command not in {"/login", "/logout", "/model"}:
+                parser.error("请用引号把一条问题括起来")
+            command = " ".join([command, *args.arguments])
+        request = parse(command, "once")
         if request.name == "/home":
             print(installation_info(profile_home()))
             return 0
@@ -442,8 +448,8 @@ def main() -> int:
             skill_activation=args.skills,
         )
         prepare_home(settings.home)
-        if settings.chatgpt_client:
-            print(USAGE, file=sys.stderr)
+        if settings.subscription:
+            print(usage(settings.subscription.provider), file=sys.stderr)
         if settings.memory.collects_sessions:
             # Repeated one-shot invocations must not turn consolidation into a per-turn call.
             jobs = MemoryMaintenance(
