@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from rich.cells import cell_len
 from rich.color import Color, ColorSystem
-from textual.widgets import Footer, OptionList
+from textual.widgets import OptionList
 
 from lepus_agent.application.runtime import open_session
 from lepus_agent.branding import terminal_logo
@@ -1367,9 +1367,11 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(err, "isatty", return_value=True),
             ):
                 self.assertEqual(main(), 0)
-                self.assertNotIn("PERSONAL AI AGENT", out.getvalue())
-                self.assertEqual("PERSONAL AI AGENT" in err.getvalue(), interactive)
-                self.assertEqual("█" in err.getvalue(), interactive and term == "xterm")
+                self.assertNotIn("Lepus Agent", out.getvalue())
+                self.assertEqual("Lepus Agent" in err.getvalue(), interactive)
+                self.assertEqual(
+                    "最近会话" in err.getvalue(), interactive and term == "xterm"
+                )
 
     def test_terminal_logo_fits_long_project_names_and_small_windows(self):
         for width, height in ((80, 24), (40, 8), (32, 8), (7, 1), (0, 0)):
@@ -1383,12 +1385,15 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         app = LepusApp(Conversation("empty", {}))
         async with app.run_test(size=(88, 24)) as pilot:
             welcome = app.query_one("#welcome")
-            for width, height, rows in ((88, 24, 12), (50, 19, 8), (34, 16, 2)):
+            for width, height, rows in ((88, 24, 9), (50, 19, 8), (34, 16, 3)):
                 await pilot.resize_terminal(width, height)
                 await pilot.pause()
                 self.assertEqual(len(welcome.content.plain.splitlines()), rows)
-                self.assertIn("今天想做什么？", welcome.content.plain)
-                self.assertNotIn(Path.cwd().name, welcome.content.plain)
+                self.assertIn("Lepus Agent", welcome.content.plain)
+                self.assertIn(Path.cwd().name, welcome.content.plain)
+                self.assertEqual("最近会话" in welcome.content.plain, width >= 40)
+                for line in welcome.content.plain.splitlines():
+                    self.assertLessEqual(cell_len(line), welcome.size.width)
 
     async def test_stars_keep_the_mark_fixed_and_pause_for_typing_and_dialogs(
         self,
@@ -1469,7 +1474,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         app = LepusApp(Conversation(None, {}))
         app.animation_level = "none"
         async with app.run_test() as pilot:
-            self.assertIn("▎输入消息", app.editor.render_line(0).text)
+            self.assertIn("▎ 输入消息", app.editor.render_line(0).text)
             await pilot.pause(0.55)
             self.assertEqual(app.editor.pulse, 0)
             self.assertEqual(app.query_one("#welcome").phase, 0)
@@ -1477,31 +1482,35 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.editor.cursor_blink)
             self.assertEqual(app.editor.text, "a")
 
-    async def test_footer_exposes_all_shortcuts_and_resizes_without_a_menu(self):
+    async def test_footer_stays_one_line_and_guide_keeps_the_draft(self):
         app = LepusApp(Conversation(None, {}))
         async with app.run_test(size=(120, 30)) as pilot:
-            footer = app.query_one(Footer)
+            hints = app.query_one("#hints")
             for width in (120, 104, 90, 72, 64, 42, 28, 120):
                 await pilot.resize_terminal(width, 18)
                 await pilot.pause()
                 with self.subTest(width=width):
-                    self.assertEqual(footer.size.height, 1 if width >= 72 else 2)
-                    self.assertEqual(
-                        [button.key for button in footer.children],
-                        [f"ctrl+{key}" for key in "jnstkprq"],
-                    )
-                    for button in footer.children:
-                        self.assertTrue(footer.region.contains_region(button.region))
-                        self.assertLessEqual(
-                            button.render().cell_len, button.size.width
-                        )
+                    self.assertEqual(hints.size.height, 1)
+                    self.assertEqual(hints.region.bottom, app.size.height)
+                    self.assertTrue(app.query_one("#keys").display)
+                    for button in hints.children:
+                        if button.display and button.region.width:
+                            self.assertTrue(
+                                hints.region.contains_region(button.region), button
+                            )
             app.editor.load_text("草稿")
             app.editor.move_cursor(app.editor.document.end)
-            await pilot.press("f1")
-            self.assertIs(app.focused, app.editor)
-            self.assertTrue(await pilot.click(footer.children[0]))
+            await pilot.pause()
+            self.assertTrue(await pilot.click("#keys"))
+            self.assertTrue(app.guide.display)
+            self.assertGreater(app.guide.region.height, 0)
+            guide = app.query_one("#key-reference").content.plain
+            for key in "JONSTKPRQ":
+                self.assertIn(f"Ctrl+{key}", guide)
+            await pilot.press("escape", "ctrl+j")
+            self.assertFalse(app.guide.display)
             self.assertEqual(app.editor.text, "草稿\n")
-            self.assertTrue(await pilot.click(footer.children[2]))
+            self.assertTrue(await pilot.click("#sessions"))
             self.assertIsInstance(app.screen, Sessions)
             await pilot.press("escape")
             self.assertIs(app.focused, app.editor)
@@ -1516,7 +1525,9 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         await chat.send("问候", AsyncMock(), lambda event: None)
         app = LepusApp(chat)
         async with app.run_test() as pilot:
-            self.assertEqual(app.session_label.content, "问候")
+            self.assertEqual(app.session_label.content, "")
+            self.assertEqual(app.query_one(".user").content, "问候")
+            self.assertNotIn("private-", app.export_screenshot())
             self.assertIsNone(app.session_label.tooltip)
             self.assertFalse(app.query("#model"))
             self.assertFalse(app.review_label.display)
@@ -1549,15 +1560,15 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         app = LepusApp(Conversation(None, {}))
         draft = "第一行\n第二行"
         async with app.run_test(size=(42, 15)) as pilot:
-            self.assertEqual(app.theme, "mist")
+            self.assertEqual(app.theme, "ink")
             app.editor.load_text(draft)
             before = set(self.home.rglob("*"))
             app.editor.move_cursor((1, 1))
             await pilot.press("f2", "down")
             self.assertIsInstance(app.screen, ThemePicker)
-            self.assertEqual(app.theme, "mint")
+            self.assertEqual(app.theme, "paper")
             await pilot.press("escape")
-            self.assertEqual(app.theme, "mist")
+            self.assertEqual(app.theme, "ink")
             self.assertEqual(set(self.home.rglob("*")), before)
             self.assertFalse((self.home / PREFERENCE).exists())
             self.assertIs(app.focused, app.editor)
@@ -1581,19 +1592,22 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         (self.home / PREFERENCE).write_bytes(b"\xff")
         app = LepusApp(Conversation("demo", {}))
         async with app.run_test() as pilot:
-            self.assertEqual(app.theme, "mist")
+            self.assertEqual(app.theme, "ink")
             with patch(
                 "lepus_agent.lepus_tui.app.save_theme", side_effect=PermissionError
             ):
                 await pilot.press("f2", "down", "enter")
-            self.assertEqual(app.theme, "mint")
+            self.assertEqual(app.theme, "paper")
             self.assertIs(app.focused, app.editor)
-            self.assertEqual(app.session_label.content, "新会话")
+            self.assertEqual(app.session_label.content, "")
+            self.assertTrue(app.query("#welcome"))
             self.assertIsNone(app.session_label.tooltip)
         self.assertEqual((self.home / PREFERENCE).read_bytes(), b"\xff")
 
     async def test_theme_change_preserves_chat_and_composer_adapts_to_window(self):
-        self.complete.return_value = AssistantMessage("```python\nprint(1)\n```")
+        self.complete.return_value = AssistantMessage(
+            "```python\n" + "print(1)\n" * 10 + "```"
+        )
         chat = Conversation(None, {})
         app = LepusApp(chat)
         async with app.run_test(size=(140, 30)) as pilot:
@@ -1603,12 +1617,13 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.editor.size.height, 2)
             await pilot.press("enter")
             await pilot.pause()
-            self.assertEqual(app.session_label.content, "请检查 [demo] 代码")
+            self.assertEqual(app.session_label.content, "")
+            self.assertEqual(app.query_one(".user").content, "请检查 [demo]\n代码")
             self.assertIsNone(app.session_label.tooltip)
             self.assertEqual(app.editor.size.height, 1)
             self.assertEqual(app.transcript.region.center[0], 70)
             reply = app.query_one(".assistant")
-            self.assertEqual(reply.content.code_theme, "friendly")
+            self.assertEqual(reply.content.code_theme, "mono")
             await pilot.press("f2", "end", "enter")
             self.assertIs(app.query_one(".assistant"), reply)
             self.assertEqual(reply.content.code_theme, "monokai")
@@ -1884,9 +1899,13 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("a", "enter")
             await asyncio.wait_for(started.wait(), timeout=2)
             self.assertEqual(app.status.content, "正在思考…")
+            self.assertIn("Esc", str(app.keys_button.label))
+            self.assertFalse(app.theme_button.display)
             await pilot.press("ctrl+n", "escape")
             await pilot.pause()
             self.assertEqual(app.chat.session_id, "cancel")
+            self.assertIn("快捷键", str(app.keys_button.label))
+            self.assertTrue(app.theme_button.display)
             self.assertIsNone(app.turn)
             self.assertEqual(read_history(self.home, "cancel"), [])
             self.assertEqual(app.chat.events[-1].kind, "turn.cancelled")

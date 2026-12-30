@@ -56,16 +56,16 @@ lepus-tui --session atlas
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/chat-graphite.png">
-    <img src="assets/terminal/chat-mint.png" width="780" alt="Lepus lists setup and test commands from lines 3–5 of the Atlas README">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/chat-ink.png">
+    <img src="assets/terminal/chat-paper.png" width="780" alt="Lepus lists setup and test commands from lines 3–5 of the Atlas README">
   </picture>
 </p>
 
-<p align="center"><sub>Atlas sample project · <a href="assets/README.md#终端预览">Screenshots</a></sub></p>
+<p align="center"><sub>Atlas sample project · <a href="docs/install.md#从-github-安装">GitHub build</a> · <a href="assets/README.md#终端预览">Screenshots</a></sub></p>
 
-Press `Ctrl+T` to inspect the tool calls. In the example, Lepus read lines 3–5 of the README without running the commands it found. Ask a follow-up question or press `Ctrl+S` to switch sessions.
+Press `Ctrl+O` to expand the [tool preview](assets/terminal/excerpt-ink.png) or `Ctrl+T` to inspect the full tool calls. In the example, Lepus read lines 3–5 of the README without running the commands it found. Ask a follow-up question or press `Ctrl+S` to switch sessions.
 
-Next time you run `lepus` in the same directory, it opens the last selected session. Use `lepus --new` to start a fresh conversation.
+Next time you run `lepus` in the same directory, it opens the last selected session. Use `lepus --new` or `lepus-tui --new` to start a fresh conversation. The [welcome panel](assets/terminal/start-ink.png) disappears when you send the first message. Press `?` at an empty prompt for shortcuts or `F2` in the TUI to change themes.
 
 ## Everyday commands
 

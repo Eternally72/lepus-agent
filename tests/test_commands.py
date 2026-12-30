@@ -435,8 +435,6 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback.items[0].value, "/tasks")
 
     async def test_resize_with_open_menu_keeps_the_composer_above_shortcuts(self):
-        from textual.widgets import Footer
-
         app = LepusApp(Conversation("test"))
         async with app.run_test(size=(90, 26)) as pilot:
             await pilot.press("slash", "t")
@@ -446,7 +444,11 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 panel = app.query_one("#completions")
                 self.assertLessEqual(panel.region.height, min(5, max(2, size[1] - 12)))
                 self.assertLess(
-                    app.editor.region.bottom, app.query_one(Footer).region.y
+                    app.editor.region.bottom, app.query_one("#hints").region.y
+                )
+                self.assertGreaterEqual(panel.region.y, app.editor.region.bottom)
+                self.assertLessEqual(
+                    panel.region.bottom, app.query_one("#hints").region.y
                 )
                 self.assertIs(app.focused, app.editor)
             await pilot.press("tab")

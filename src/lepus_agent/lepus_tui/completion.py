@@ -1,4 +1,4 @@
-"""Non-focusable command list above the composer."""
+"""Non-focusable command list below the composer."""
 
 from rich.text import Text
 from textual.geometry import Size
@@ -27,7 +27,7 @@ class Suggestions(Static):
         self.display = True
         theme = self.app.current_theme
         size = size or self.app.size
-        width = max(1, min(104, size.width) - (5 if size.width < 72 else 8))
+        width = max(1, min(132, size.width) - (4 if size.width < 72 else 6))
         count = min(6, max(1, size.height - 13))
         rows = Text(no_wrap=True)
         for item, selected in self.menu.visible(count):

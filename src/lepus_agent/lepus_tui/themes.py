@@ -15,6 +15,30 @@ from textual.widgets import OptionList, Static
 # Keep large surfaces close to neutral even after Rich maps them to xterm-256.
 # Primary is for text, accent for edges and tint for highlighted rows.
 THEMES = {
+    "墨黑": Theme(
+        name="ink",
+        dark=True,
+        background="#111111",
+        surface="#111111",
+        foreground="#E9E9E9",
+        primary="#FAFAFA",
+        accent="#888888",
+        error="#FFAAAA",
+        warning="#F2CA8F",
+        variables={"muted": "#AAAAAA", "tint": "#2A2A2A"},
+    ),
+    "素白": Theme(
+        name="paper",
+        dark=False,
+        background="#FFFFFF",
+        surface="#FFFFFF",
+        foreground="#242424",
+        primary="#0A0A0A",
+        accent="#929292",
+        error="#A02E3B",
+        warning="#87520F",
+        variables={"muted": "#646464", "tint": "#EDEDED"},
+    ),
     "雾蓝": Theme(
         name="mist",
         dark=False,
@@ -65,13 +89,20 @@ THEMES = {
     ),
 }
 LABELS = {theme.name: label for label, theme in THEMES.items()}
-DEFAULT_THEME = "mist"
+DEFAULT_THEME = "ink"
 PREFERENCE = "tui-theme"
+
+
+def code_theme(theme: Theme) -> str:
+    if theme.name in {"paper", "ink"}:
+        return "mono"
+    return "monokai" if theme.dark else "friendly"
 
 
 def markdown_theme(theme: Theme) -> RichTheme:
     return RichTheme(
         {
+            "markdown.h1": f"bold {theme.primary}",
             "markdown.code": f"bold {theme.primary} on {theme.variables['tint']}",
             "markdown.h2": f"bold {theme.primary}",
             "markdown.h3": f"bold {theme.primary}",
