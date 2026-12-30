@@ -30,11 +30,13 @@ from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.observability.scope import scope_key
 from lepus_agent.provider.base import ModelProvider
 from lepus_agent.provider.observed import LimitedProvider
+from lepus_agent.provider.runtime import subscription_search
 from lepus_agent.provider.streaming import StreamSink
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.tasks.snapshots import MAX_BYTES, Journal, task_target
 from lepus_agent.tools import ToolPolicy, build_tools
-from lepus_agent.tools.base import ToolResultSink
+from lepus_agent.tools.base import Permission, ToolResultSink
+from lepus_agent.tools.search import AUTO_SEARCH
 from lepus_agent.tracing import Observer, Trace
 
 from .answers import with_followup_status, with_learning_status, with_search_links
@@ -200,6 +202,11 @@ async def run_agent(
                 home=home,
                 engine=memory,
                 policy=tool_policy,
+                hosted_search=subscription_search(provider, trace)
+                if tool_policy.search_url == AUTO_SEARCH
+                and tool_policy.confirm is not None
+                and tool_policy.optional_permission("web_search") == Permission.ASK
+                else None,
                 tool_event_id=recorder.tool_event_id,
                 now=now,
             )

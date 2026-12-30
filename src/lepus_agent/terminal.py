@@ -201,7 +201,7 @@ async def sandbox_command(
 def approval_question(call: ToolCall) -> str:
     if call.name == "web_search":
         service = call.target if isinstance(call, ApprovalCall) else "搜索服务"
-        return f"允许向{service}发送以下公开搜索词？"
+        return f"允许用 {service} 搜索以下公开关键词？"
     if call.name == "sandbox_run":
         files = json.loads(call.arguments).get("files")
         scope = (

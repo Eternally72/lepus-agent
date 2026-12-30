@@ -115,7 +115,7 @@ answer = await api.run_agent(
 )
 ```
 
-也可使用 `api.ToolPolicy(api.tool_grants("workspace,git"))` 按组启用。Python API 默认不选搜索服务，单独启用 `web` 只提供网页读取。要与终端使用相同的内置搜索，可显式传入以下地址，也可以换成启用了 JSON 的公网 SearXNG 接口。
+也可使用 `api.ToolPolicy(api.tool_grants("workspace,git"))` 按组启用。Python API 默认不选搜索服务，单独启用 `web` 只提供网页读取。将下面的 `url` 设为 `auto` 可与终端对话一样，优先使用当前订阅支持的联网搜索。使用 `api.model_provider(settings)` 打开订阅，搜索需逐次确认，会消耗套餐额度。也可以固定使用下方的 DuckDuckGo 地址或启用了 JSON 的公网 SearXNG 接口。
 
 ```python
 url = "https://lite.duckduckgo.com/lite/"

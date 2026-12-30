@@ -65,7 +65,7 @@ lepus-tui --session atlas
 
 The GitHub version [streams replies](docs/usage.md#开始对话) and shows each tool call as it runs. Press `Ctrl+O` to expand the [tool preview](assets/terminal/excerpt-ink.png) or `Ctrl+T` to inspect the full tool calls. In the example, Lepus read lines 3–5 of the README without running the commands it found. Ask a follow-up question or press `Ctrl+S` to switch sessions.
 
-Next time you run `lepus` in the same directory, it opens the last selected session. Use `lepus --new` or `lepus-tui --new` to start a [new conversation](assets/terminal/start-ink.png). The model and working directory scroll away with the first messages. The [CLI](assets/terminal/cli-ink.png) keeps your terminal’s scrollback. The TUI keeps the prompt at the bottom. Press `?` at an empty prompt for shortcuts or `F2` in the TUI to change themes.
+Next time you run `lepus` in the same directory, it opens the last selected session. Use `lepus --new` or `lepus-tui --new` to start a [new conversation](assets/terminal/start-ink.png). The model and working directory scroll away with the first messages. The [CLI](assets/terminal/cli-ink.png) keeps your terminal’s scrollback. The TUI keeps the prompt at the bottom. Press `F1` for shortcuts or `/` at an empty prompt to find commands. In the TUI, press `F2` to switch themes.
 
 ## Everyday commands
 
@@ -84,7 +84,7 @@ Type `/` to see available commands. Press `Tab` to cycle through matches.
 | [Draft a skill from the last exchange](docs/skills.md#创建技能草稿) | `/learn --turns last` |
 | [Check Linux sandbox support](docs/usage.md#断网沙箱) | `/sandbox` |
 
-Lepus asks you to confirm search terms and app or link targets before it acts. Skills inherit the current task’s tool permissions.
+Lepus shows the search service and keywords before asking for approval. In a conversation, a supported plan can search the web using your subscription allowance. Use `/search` for a model-free search. Opening apps and links requires your approval. Skills inherit the current task’s tool permissions.
 
 ## Memory and privacy
 

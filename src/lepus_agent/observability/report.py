@@ -17,6 +17,7 @@ _STATUS = {"ok": "完成", "cancelled": "已取消", "error": "失败"}
 _PURPOSE = {
     "main": "主回答",
     "subagent": "子代理",
+    "web_search": "联网搜索",
     "memory_extraction": "记忆提取",
     "skill_observation": "技能观察",
 }

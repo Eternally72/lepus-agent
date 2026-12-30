@@ -223,10 +223,15 @@ class Composer(TextArea):
         )
 
     def on_key(self, event: events.Key) -> None:
-        if event.character == "?" and not self.text:
+        if event.character in ("?", "？") and not self.text:
             event.stop()
             event.prevent_default()
             self.post_message(self.Guide())
+            return
+        if event.character == "／" and not self.text:
+            event.stop()
+            event.prevent_default()
+            self.insert("/", maintain_selection_offset=False)
             return
         if event.key in {
             "up",

@@ -63,7 +63,7 @@ lepus-tui --session atlas
 
 仓库版支持[流式回答](docs/usage.md#开始对话)，每次工具调用都会显示进度和结果。按 `Ctrl+O` 展开[工具摘录](assets/terminal/excerpt-ink.png)，按 `Ctrl+T` 查看完整记录。这里 Lepus 读取了 README 第 3 至 5 行，尚未运行测试。可以继续追问「测试还需要哪些环境变量？」或按 `Ctrl+S` 切换会话。
 
-下次在同一目录运行 `lepus`，会自动回到上次选中的会话。用 `lepus --new` 或 `lepus-tui --new` 另开对话。[新会话](assets/terminal/start-ink.png)开头显示当前模型和工作目录，随对话滚动。[CLI](assets/terminal/cli-ink.png) 保留终端滚动记录，TUI 将输入框固定在底部。空输入框按 `?` 查看快捷键，在 TUI 按 `F2` 切换主题。
+下次在同一目录运行 `lepus`，会自动回到上次选中的会话。用 `lepus --new` 或 `lepus-tui --new` 另开对话。[新会话](assets/terminal/start-ink.png)开头显示当前模型和工作目录，随对话滚动。[CLI](assets/terminal/cli-ink.png) 保留终端滚动记录，TUI 将输入框固定在底部。按 `F1` 查看快捷键，输入框为空时按 `/` 查找命令。TUI 还可以按 `F2` 切换主题。
 
 ## 常用命令
 
@@ -83,7 +83,7 @@ lepus-tui --session atlas
 | [查看记忆候选、技能提案和重复的文件操作](docs/skill-learning.md#在对话里教步骤) | `/learn inbox` |
 | [检查 Linux 隔离环境](docs/usage.md#断网沙箱) | `/sandbox` |
 
-搜索前会显示准备发送的关键词。打开应用或链接时，Lepus 会请你确认目标。技能沿用当前任务的工具权限。
+搜索前会显示搜索服务和关键词。使用支持联网的订阅时，在对话中说「帮我查一下」即可调用订阅搜索，消耗套餐额度。`/search` 直接查网页，不调用模型。打开应用或链接时，Lepus 会请你确认目标。技能沿用当前任务的工具权限。
 
 ## 记忆与数据
 

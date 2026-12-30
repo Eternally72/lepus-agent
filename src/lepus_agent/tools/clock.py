@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .base import Permission, Tool, ToolDefinition
 
 
-def clock_tool(now: Callable[[], float]) -> Tool:
+def clock_tool(now: Callable[[], float], *, include_date: bool = False) -> Tool:
     def current_time(timezone: str = "local") -> str:
         if not isinstance(timezone, str) or not timezone or len(timezone) > 100:
             raise ValueError("请提供有效时区名")
@@ -23,10 +23,15 @@ def clock_tool(now: Callable[[], float]) -> Tool:
             label = timezone
         return f"{moment.isoformat(timespec='seconds')} ({label})"
 
+    description = "获取日期和时间，默认本地时区，可指定 UTC 或 Asia/Shanghai 等时区。"
+    if include_date:
+        today = datetime.fromtimestamp(now(), UTC).astimezone().date()
+        description += f"本轮本地日期为 {today}，只需日期时直接使用。"
+
     return Tool(
         ToolDefinition(
             "current_time",
-            "获取日期和时间，默认本地时区，可指定 UTC 或 Asia/Shanghai 等时区。",
+            description,
             {
                 "type": "object",
                 "properties": {"timezone": {"type": "string"}},

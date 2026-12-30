@@ -250,6 +250,31 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ProviderError):
                     await self.provider.complete([])
 
+    async def test_completed_items_fill_empty_output_only_after_the_stream_completes(
+        self,
+    ):
+        from lepus_agent.provider.base import ProviderError
+
+        item = event(
+            "response.output_item.done", output_index=0, item=text_item("逐项送达")
+        )
+        self.responses.extend(
+            [item + response(), item + response(text_item("以汇总为准")), item]
+        )
+        self.assertEqual((await self.provider.complete([])).content, "逐项送达")
+        self.assertEqual((await self.provider.complete([])).content, "以汇总为准")
+        with self.assertRaises(ProviderError):
+            await self.provider.complete([])
+        for malformed in (
+            item + item,
+            event(
+                "response.output_item.done", output_index=1, item=text_item("缺首项")
+            ),
+        ):
+            self.responses.append(malformed + response())
+            with self.assertRaises(ProviderError):
+                await self.provider.complete([])
+
     async def test_structured_memory_extraction_only_affects_the_expected_request(self):
         from lepus_agent.provider.base import TextMessage, response_schema
 

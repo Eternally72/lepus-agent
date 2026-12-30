@@ -408,7 +408,7 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(welcome.content.plain.splitlines()), 3)
             self.assertEqual(welcome.region.height, 3)
             self.assertLess(welcome.region.y, 2)
-            self.assertIn("?", app.export_screenshot())
+            self.assertIn("F1", app.export_screenshot())
             await pilot.press("ctrl+s", "enter")
             await pilot.pause()
             self.assertFalse(app.query("#welcome"))
@@ -501,7 +501,7 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 row = app.screen._compositor.render_strips()[-1].text
                 with self.subTest(width=width):
-                    self.assertIn("? 快捷键", row)
+                    self.assertIn("F1 快捷键", row)
                     self.assertIn("未读 20+", row)
                     if width >= 62:
                         self.assertIn("管理用量", row)
@@ -548,6 +548,60 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("私有回执", str(receipt.content))
                 self.assertEqual(app.editor.text, "草稿")
             self.assertEqual(self.complete.await_count, 2)
+
+    async def test_guide_and_commands_have_distinct_keys_and_targets(self):
+        app = LepusApp(Conversation("guide", {}))
+        async with app.run_test(size=(119, 15)) as pilot:
+            for key in ("f1", "question_mark", "FULLWIDTH QUESTION MARK"):
+                with self.subTest(key=key):
+                    await pilot.press(key)
+                    self.assertTrue(app.guide.display)
+                    self.assertFalse(app.editor.suggestions.display)
+                    self.assertEqual(app.editor.text, "")
+                    await pilot.press("escape")
+            for key in ("slash", "FULLWIDTH SOLIDUS"):
+                with self.subTest(key=key):
+                    app.editor.load_text("")
+                    await pilot.press(key, "m")
+                    self.assertEqual(app.editor.text, "/m")
+                    self.assertTrue(app.editor.suggestions.display)
+                    await pilot.press("f1")
+                    self.assertTrue(app.guide.display)
+                    self.assertFalse(app.editor.suggestions.display)
+                    await pilot.resize_terminal(80, 20)
+                    await pilot.pause()
+                    self.assertFalse(app.editor.suggestions.display)
+                    await pilot.press("escape")
+                    self.assertFalse(app.guide.display)
+                    self.assertEqual(app.editor.text, "/m")
+                    self.assertTrue(app.editor.suggestions.display)
+            app.editor.load_text("")
+            await pilot.press(
+                "a",
+                "FULLWIDTH QUESTION MARK",
+                "FULLWIDTH SOLIDUS",
+                "question_mark",
+                "slash",
+            )
+            draft = "a？／?/"
+            self.assertEqual(app.editor.text, draft)
+            await pilot.press("f1", "f1")
+            self.assertFalse(app.guide.display)
+            self.assertEqual(app.editor.text, draft)
+            app.editor.load_text("")
+            for width in (119, 72, 55):
+                await pilot.resize_terminal(width, 15)
+                await pilot.pause()
+                slash = app.query_one("#slash")
+                self.assertFalse(app.keys_button.region.overlaps(slash.region))
+                self.assertTrue(await pilot.click("#keys", offset=(2, 0)))
+                self.assertTrue(app.guide.display)
+                self.assertTrue(await pilot.click("#slash", offset=(2, 0)))
+                self.assertFalse(app.guide.display)
+                self.assertEqual(app.editor.text, "/")
+                self.assertTrue(app.editor.suggestions.display)
+                app.editor.load_text("")
+        self.complete.assert_not_awaited()
 
     async def test_shortcuts_local_history_and_literal_questions(self):
         chat = Conversation(None, {})
@@ -649,6 +703,12 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             read = command_prompt(chat=Conversation("local", {}))
             source.send_text("??说说?\x0f\x0f\n第二行\r")
             self.assertEqual(read(), "说说?\n第二行")
+            source.send_text("？？草稿？／?/\x1bOP\x1bOP\r")
+            self.assertEqual(read(), "草稿？／?/")
+            source.send_text("／help\r")
+            self.assertEqual(read(), "/help")
+            source.send_text("/tas\x1bOP\x1bOP\x1b[B\r\r")
+            self.assertEqual(read(), "/task")
         self.complete.assert_not_awaited()
 
     def test_narrow_cli_wraps_instead_of_truncating_questions_and_replies(self):

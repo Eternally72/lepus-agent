@@ -9,6 +9,7 @@ from rich.text import Text
 if TYPE_CHECKING:
     from .completion import Menu
 
+HELP_HINT = "F1 快捷键"
 _COMMON = [
     ("/", "命令"),
     ("Tab", "补全"),

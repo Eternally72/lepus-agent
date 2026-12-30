@@ -2,18 +2,28 @@
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
 LINK_PREFIX = "链接 "
 RESULT_LINK = re.compile(rf"^{re.escape(LINK_PREFIX)}(https://\S+)$", re.MULTILINE)
 DEFAULT_SEARCH_URL = "https://lite.duckduckgo.com/lite/"
+AUTO_SEARCH = "auto"
+
+
+@dataclass(frozen=True)
+class HostedSearch:
+    """An optional subscription search returning the same JSON as a search endpoint."""
+
+    service: str
+    query: Callable[[str, int], Awaitable[str]]
 
 
 def terminal_search_url(values: Mapping[str, str | None]) -> str | None:
     url = (values.get("LEPUS_SEARCH_URL") or "").strip()
-    return None if url.lower() == "off" else url or DEFAULT_SEARCH_URL
+    return None if url.lower() == "off" else url or AUTO_SEARCH
 
 
 def _destination(href: str) -> str:

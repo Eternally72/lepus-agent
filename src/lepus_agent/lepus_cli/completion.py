@@ -16,6 +16,7 @@ from rich.text import Text
 
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.presentation import (
+    HELP_HINT,
     input_history,
     shortcut_guide,
     suggestion_rows,
@@ -55,7 +56,8 @@ def command_prompt(
         app = get_app()
         buffer = app.current_buffer
         if (
-            app.is_done
+            panel == "guide"
+            or app.is_done
             or buffer.selection_state
             or buffer is not session.default_buffer
         ):
@@ -123,7 +125,7 @@ def command_prompt(
         if active():
             rows.extend(choices(width, size.rows))
         else:
-            keys = "   Esc 返回" if panel else "   ? 快捷键   / 命令"
+            keys = "   Esc 返回" if panel else f"   {HELP_HINT}   / 命令"
             if chat and not panel:
                 if chat.latest_receipt and width >= 72:
                     keys += "   Ctrl+O 摘录"
@@ -137,12 +139,18 @@ def command_prompt(
             rows.append(("dim", set_cell_size(keys, width)))
         return rows
 
-    @bindings.add(
-        "?", filter=Condition(lambda: not get_app().current_buffer.text), eager=True
-    )
+    empty = Condition(lambda: not get_app().current_buffer.text)
+
+    @bindings.add("f1", eager=True)
+    @bindings.add("?", filter=empty, eager=True)
+    @bindings.add("？", filter=empty, eager=True)
     def guide(event: KeyPressEvent) -> None:
         nonlocal panel
         panel = "" if panel == "guide" else "guide"
+
+    @bindings.add("／", filter=empty, eager=True)
+    def commands(event: KeyPressEvent) -> None:
+        event.current_buffer.insert_text("/")
 
     @bindings.add("c-o", eager=True)
     def tools(event: KeyPressEvent) -> None:
@@ -183,6 +191,8 @@ def command_prompt(
             {"bottom-toolbar": "noreverse", "bottom-toolbar.text": "noreverse"}
         ),
     )
+    # Esc alone closes a panel. Allow a short gap for the rest of a function key.
+    session.app.ttimeoutlen = 0.1
 
     # Keep the closing rule beside the cursor even when the shell has space below.
     session.layout.current_window.dont_extend_height = to_filter(True)

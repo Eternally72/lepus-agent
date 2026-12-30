@@ -28,7 +28,7 @@ from lepus_agent.commands.links import Answer, search_output
 from lepus_agent.commands.maintenance import INTERVAL
 from lepus_agent.commands.models import manage_model
 from lepus_agent.commands.personal import WELCOME, PersonalDocument, prepare_home
-from lepus_agent.commands.presentation import one_line, shortcut_guide
+from lepus_agent.commands.presentation import HELP_HINT, one_line, shortcut_guide
 from lepus_agent.commands.receipts import Receipt
 from lepus_agent.commands.registry import Request, parse
 from lepus_agent.commands.setup import ModelSetup
@@ -90,6 +90,7 @@ class LepusApp(App[None]):
     HORIZONTAL_BREAKPOINTS: ClassVar = [(0, "narrow"), (72, "wide")]
     VERTICAL_BREAKPOINTS: ClassVar = [(0, "compact"), (19, "regular")]
     BINDINGS: ClassVar = [
+        Binding("f1", "guide", "快捷键", show=False, priority=True),
         Binding("f2", "appearance", "主题", show=False, priority=True),
         Binding("ctrl+j", "newline", "换行", priority=True),
         Binding("ctrl+n", "new", "新建", priority=True),
@@ -114,7 +115,7 @@ class LepusApp(App[None]):
             self.register_theme(theme)
         self.theme = load_theme(chat.home)
         self.hints = HintBar(id="hints")
-        self.keys_button = Button("? 快捷键", id="keys", compact=True)
+        self.keys_button = Button(HELP_HINT, id="keys", compact=True)
         self.inbox_button = Button(
             "未读", id="inbox", tooltip="打开收件箱 · /inbox", compact=True
         )
@@ -229,7 +230,7 @@ class LepusApp(App[None]):
 
     def _start_job(self, job: Coroutine[Any, Any, None], name: str) -> None:
         self.chat.maintenance.cancel()
-        self.guide.display = False
+        self._hide_guide()
         self.theme_button.disabled = True
         self.send_button.label = "■"
         self.hints.add_class("working")
@@ -325,7 +326,7 @@ class LepusApp(App[None]):
         self.theme_button.disabled = False
         self.editor.set_prompts(self.chat.history)
         self.hints.remove_class("working")
-        self.keys_button.label = "? 快捷键"
+        self.keys_button.label = HELP_HINT
         self.hints.fit()
         self.send_button.tooltip = "Enter 发送，Ctrl+J 换行"
         self.send_button.label = "❯"
@@ -401,7 +402,7 @@ class LepusApp(App[None]):
     async def _render_session(self) -> None:
         await self.thread.remove_children()
         self.welcome = None
-        self.guide.display = False
+        self._hide_guide()
         self.transcript.anchor()
         if self.chat.history:
             for i, (role, content) in enumerate(self.chat.history):
@@ -460,20 +461,29 @@ class LepusApp(App[None]):
         guide = shortcut_guide(max(1, self.guide.content_size.width - 1), tui=True)
         self.guide.query_one("#key-reference", Static).update(guide)
 
-    def action_guide(self) -> None:
-        self.guide.display = not self.guide.display
+    def _hide_guide(self) -> None:
         if self.guide.display:
+            self.guide.display = False
+            self.editor.suggestions.suspended = False
+            self.editor.suggestions.sync(self.editor)
+
+    def action_guide(self) -> None:
+        self.editor.focus()
+        if self.guide.display:
+            self._hide_guide()
+        else:
+            self.editor.suggestions.suspended = True
             self.editor.suggestions.display = False
+            self.guide.display = True
             self.guide.scroll_home(animate=False)
             self.call_after_refresh(self._paint_guide)
-        self.editor.focus()
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if event.text_area is self.editor:
-            self.guide.display = False
+            self._hide_guide()
 
     async def on_composer_submitted(self) -> None:
-        self.guide.display = False
+        self._hide_guide()
         await self._send()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -483,7 +493,7 @@ class LepusApp(App[None]):
             else:
                 self.action_guide()
         elif event.button.id == "slash":
-            self.guide.display = False
+            self._hide_guide()
             self.editor.focus()
             if not self.editor.text:
                 self.editor.insert("/", maintain_selection_offset=False)
@@ -888,7 +898,7 @@ class LepusApp(App[None]):
 
     def action_cancel(self) -> None:
         if self.guide.display:
-            self.guide.display = False
+            self._hide_guide()
             return
         if self.turn is not None:
             self.turn.cancel()
@@ -899,6 +909,7 @@ class LepusApp(App[None]):
         if action == "cancel":
             return self.guide.display or self.turn is not None
         if action in {
+            "guide",
             "new",
             "sessions",
             "tools",
