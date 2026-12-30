@@ -13,6 +13,7 @@ class Suggestions(Static):
         super().__init__(id="completions", markup=False)
         self.menu = menu
         self.display = False
+        self.suspended = False
 
     def sync(self, editor: TextArea) -> None:
         if editor.selection.is_empty and editor.has_focus:
@@ -22,7 +23,7 @@ class Suggestions(Static):
         self.paint_menu()
 
     def paint_menu(self, size: Size | None = None) -> None:
-        if not self.menu.items:
+        if self.suspended or not self.menu.items:
             self.display = False
             return
         self.display = True
@@ -47,6 +48,8 @@ class Suggestions(Static):
         self.update(rows)
 
     def handle(self, editor: TextArea, key: str) -> bool:
+        if self.suspended:
+            return False
         self.sync(editor)
         result = self.menu.key(key)
         if result is None:
