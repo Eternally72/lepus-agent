@@ -265,6 +265,15 @@ class ResponsesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.provider.complete([])).content, "以汇总为准")
         with self.assertRaises(ProviderError):
             await self.provider.complete([])
+        for malformed in (
+            item + item,
+            event(
+                "response.output_item.done", output_index=1, item=text_item("缺首项")
+            ),
+        ):
+            self.responses.append(malformed + response())
+            with self.assertRaises(ProviderError):
+                await self.provider.complete([])
 
     async def test_structured_memory_extraction_only_affects_the_expected_request(self):
         from lepus_agent.provider.base import TextMessage, response_schema

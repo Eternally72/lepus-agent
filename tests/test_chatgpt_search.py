@@ -191,6 +191,46 @@ class SubscriptionSearchTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         self.assertIn(URL, answer)
         self.assertNotIn("made-up", self.bodies[-1]["input"][-1]["output"])
 
+    async def test_untitled_citation_falls_back_to_hostname(self):
+        message = referenced("学生放假[1]", URL)
+        del message["content"][0]["annotations"][0]["title"]
+        self.streams.append(response(SEARCH, message, usage=USAGE))
+        answer = await self.turn()
+        self.assertIn(URL, answer)
+        self.assertIn("1. university.example\n", self.bodies[-1]["input"][-1]["output"])
+
+    async def test_tui_requires_a_visible_quota_prompt_before_dispatch(self):
+        from lepus_agent.lepus_tui.app import LepusApp
+        from lepus_agent.lepus_tui.dialogs import Approval
+        from lepus_agent.terminal import Conversation
+
+        self.streams.extend(
+            (
+                response(SEARCH, cited(), usage=USAGE),
+                response(text_item("已核对。"), usage=USAGE),
+            )
+        )
+        app = LepusApp(Conversation(None))
+        async with app.run_test(size=(119, 15)) as pilot:
+            app.editor.load_text("查校历")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, Approval)
+            self.assertEqual(len(self.bodies), 1)
+            title = str(app.screen.query_one(".title").content)
+            self.assertIn("ChatGPT", title)
+            self.assertIn("套餐额度", title)
+            self.assertIn(
+                "校历", str(app.screen.query_one("VerticalScroll Static").content)
+            )
+            self.assertTrue(app.screen.query_one("#deny").has_focus)
+            await pilot.press("y")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(len(self.bodies), 3)
+            self.assertIn(URL, app.chat.history[-1][1])
+            self.assertIn("1 条结果", str(app.thread.query_one(".receipt").content))
+
     async def test_two_facts_from_one_page_share_a_link_without_losing_dates(self):
         text = "寒假从 1 月 18 日开始[1]\n2 月 28 日结束[2]"
         message = referenced(text, URL, URL)

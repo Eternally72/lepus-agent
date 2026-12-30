@@ -191,6 +191,8 @@ def command_prompt(
             {"bottom-toolbar": "noreverse", "bottom-toolbar.text": "noreverse"}
         ),
     )
+    # Esc alone closes a panel. Allow a short gap for the rest of a function key.
+    session.app.ttimeoutlen = 0.1
 
     # Keep the closing rule beside the cursor even when the shell has space below.
     session.layout.current_window.dont_extend_height = to_filter(True)

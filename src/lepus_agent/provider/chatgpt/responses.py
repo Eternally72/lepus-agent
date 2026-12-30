@@ -247,7 +247,10 @@ class ChatGPTProvider:
                         summary_part = part
                         preview.emit("summary", event.delta)
                 if event.type == "response.output_item.done":
-                    done[event.output_index] = event.item
+                    index = event.output_index
+                    if type(index) is not int or index < 0 or index in done:
+                        raise ProviderError("ChatGPT 回复条目编号无效")
+                    done[index] = event.item
                 if event.type == "error":
                     raise plan_error(event.code)
                 if event.type in ("response.failed", "response.incomplete"):
@@ -264,7 +267,7 @@ class ChatGPTProvider:
                     if (
                         event.response.output == []
                         and done
-                        and sorted(done) == list(range(len(done)))
+                        and max(done) == len(done) - 1
                     ):
                         event.response.output = [done[i] for i in range(len(done))]
                     reply = self._completed(event.response)

@@ -707,6 +707,8 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(read(), "草稿？／?/")
             source.send_text("／help\r")
             self.assertEqual(read(), "/help")
+            source.send_text("/tas\x1bOP\x1bOP\x1b[B\r\r")
+            self.assertEqual(read(), "/task")
         self.complete.assert_not_awaited()
 
     def test_narrow_cli_wraps_instead_of_truncating_questions_and_replies(self):
