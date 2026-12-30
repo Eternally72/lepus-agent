@@ -70,6 +70,7 @@ from .help import CommandHelp
 from .models import ModelPrompts, usage_link
 from .personal import PersonalEditor
 from .setup import SetupDialog
+from .streaming import LiveTurn
 from .surface import Composer, Status, ToolLine, Welcome
 from .themes import (
     LABELS,
@@ -267,6 +268,7 @@ class LepusApp(App[None]):
         ):
             return
         self.editor.advance()
+        self.status.advance()
         if (
             self.editor.pulse % 4 == 0
             and not self.editor.text
@@ -417,7 +419,9 @@ class LepusApp(App[None]):
     ) -> None:
         if role in {"user", "assistant"}:
             if receipt:
-                await self.thread.mount(ToolLine(receipt))
+                await self.thread.mount(
+                    *(ToolLine(part) for part in receipt.parts or (receipt,))
+                )
             if role == "assistant":
                 answer = render_answer(text, tui=True)
                 answer.code_theme = code_theme(self.current_theme)
@@ -798,26 +802,37 @@ class LepusApp(App[None]):
     def _on_event(self, event: RunEvent) -> None:
         if event.kind == "model.started":
             summary = "正在思考…"
+        elif event.kind == "tool.started":
+            summary = "等待工具返回…"
         elif event.kind == "skill.paused":
             summary = "有技能收到负面反馈，已暂停自动批准的版本"
         else:
             summary = describe_event(event)
         if summary:
-            self.status.update(summary)
+            if event.kind in {"model.started", "tool.started"}:
+                self.status.waiting(summary)
+            else:
+                self.status.update(summary)
         if event.kind == "memory.proposed":
             self.notify(f"{summary} · Ctrl+R 审核")
         elif event.kind in {"memory.extraction_failed", "skill.paused"}:
             self.notify(summary, severity="warning")
 
-    def _show_answer(self, answer: str) -> None:
-        self._answered = True
-        receipt = self.chat.receipts.get(len(self.chat.history) - 1)
-        self.call_later(self._append, "assistant", answer, receipt)
-
     async def _respond(self, prompt: str, *, task: TaskRequest | None = None) -> None:
-        def resumed(answer: str) -> None:
+        live = LiveTurn(self.thread, self.status)
+
+        def progress(event: RunEvent) -> None:
+            live.event(event)
+            self._on_event(event)
+
+        def committed(answer: str) -> None:
             self._answered = True
-            self.call_later(self._render_session)
+            if number is not None:
+                live.discard_draft()
+                self.call_later(self._render_session)
+            else:
+                receipt = self.chat.receipts.get(len(self.chat.history) - 1)
+                self.call_later(self._append, "assistant", answer, live.commit(receipt))
 
         number = task.resume if task else None
         if number is None:
@@ -829,9 +844,11 @@ class LepusApp(App[None]):
             await self.chat.send(
                 prompt,
                 self._confirm,
-                self._on_event,
+                progress,
                 self._review_install,
-                on_answer=resumed if number else self._show_answer,
+                on_delta=live.delta,
+                on_tool_result=live.tool_result,
+                on_answer=committed,
                 resumable=task is not None,
                 resume_number=number,
             )
@@ -846,6 +863,8 @@ class LepusApp(App[None]):
                     "/" + prompt if prompt.startswith("/") else prompt
                 )
             return
+        finally:
+            live.discard_draft()
 
     async def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         if event.worker is not self.turn:
@@ -917,13 +936,12 @@ class LepusApp(App[None]):
         await self._render_session()
 
     def action_excerpt(self) -> None:
-        latest = self.transcript.query(ToolLine)
-        if not latest:
-            self.notify("本会话暂无工具记录")
-            return
-        row = latest.last()
-        row.toggle()
-        self.call_after_refresh(row.scroll_visible, animate=False)
+        for row in reversed(list(self.transcript.query(ToolLine))):
+            if row.receipt.result:
+                row.toggle()
+                self.call_after_refresh(row.scroll_visible, animate=False)
+                return
+        self.notify("本会话暂无可展开的工具摘录")
 
     def action_tools(self) -> None:
         try:

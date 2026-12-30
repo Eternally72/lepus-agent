@@ -269,7 +269,9 @@ def _interactive(chat: Conversation, trace: bool) -> int:
     prompt = None
     menu = None
     console = terminal_console()
-    terminal = tty and console.is_terminal and sys.stderr.isatty()
+    terminal = (
+        tty and sys.stdout.isatty() and console.is_terminal and sys.stderr.isatty()
+    )
     transcript = None
     if terminal and not console.is_dumb_terminal and console.encoding == "utf-8":
         transcript = Transcript(console, chat)
@@ -341,6 +343,10 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                     lambda call: _confirm(call, chat.home),
                     _trace if trace else progress,
                     skills.review_install,
+                    on_delta=transcript.delta if transcript and not trace else None,
+                    on_tool_result=transcript.tool_result
+                    if transcript and not trace
+                    else None,
                     on_answer=output,
                     resumable=task is not None,
                     resume_number=task.resume if task else None,
@@ -450,7 +456,27 @@ def main() -> int:
         if not (task and task.resume):
             if session_id is None:
                 session_id = selected_session(settings.home, Path.cwd()) or uuid4().hex
-            print(f"会话 ID：{session_id}", file=sys.stderr)
+            if args.trace or not sys.stderr.isatty():
+                print(f"会话 ID：{session_id}", file=sys.stderr)
+        console = terminal_console()
+        if (
+            not args.trace
+            and console.is_terminal
+            and sys.stdout.isatty()
+            and not console.is_dumb_terminal
+            and console.encoding == "utf-8"
+            and sys.stderr.isatty()
+        ):
+            output.transcript = Transcript(console)
+
+        def progress(event: RunEvent) -> None:
+            if output.transcript:
+                output.transcript.progress(event)
+            if settings.memory.write == "review" and not (
+                output.transcript and event.tool_call_id
+            ):
+                _progress(event)
+
         asyncio.run(
             ask(
                 task.prompt if task else args.prompt,
@@ -459,15 +485,17 @@ def main() -> int:
                 resumable=task is not None,
                 resume_number=task.resume if task else None,
                 session_id=session_id,
+                on_delta=output.transcript.delta if output.transcript else None,
+                on_tool_result=output.transcript.tool_result
+                if output.transcript
+                else None,
                 on_answer=output,
                 policy=ToolPolicy(
                     overrides,
                     lambda call: _confirm(call, settings.home),
                     skills.review_install,
                 ),
-                on_event=_trace
-                if args.trace
-                else (_progress if settings.memory.write == "review" else None),
+                on_event=_trace if args.trace else progress,
             )
         )
     except TaskPaused as exc:
@@ -484,4 +512,7 @@ def main() -> int:
         if task:
             print("本轮已中断 · /tasks 查看进度", file=sys.stderr)
         return 130
+    finally:
+        if output.transcript:
+            output.transcript.clear()
     return 0

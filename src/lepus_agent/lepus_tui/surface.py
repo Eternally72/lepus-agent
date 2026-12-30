@@ -1,5 +1,7 @@
 """Welcome artwork and the message composer. Motion never edits the document."""
 
+from time import monotonic
+
 from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
@@ -11,7 +13,7 @@ from textual.strip import Strip
 from textual.widgets import Static, TextArea
 
 from lepus_agent.commands.completion import Menu
-from lepus_agent.commands.presentation import input_history
+from lepus_agent.commands.presentation import input_history, waiting_label
 from lepus_agent.commands.receipts import Receipt
 from lepus_agent.commands.welcome import WelcomeCard
 
@@ -73,11 +75,12 @@ class Welcome(Static):
 class ToolLine(Static):
     """One compact row in its original turn, with a local, opt-in excerpt."""
 
-    def __init__(self, receipt: Receipt):
+    def __init__(self, receipt: Receipt, *, saved: bool = True):
         super().__init__(classes="receipt", markup=False)
         self.receipt = receipt
+        self.saved = saved
         self.expanded = False
-        self.tooltip = "点击或按 Ctrl+O 展开最近一次工具摘录，Ctrl+T 查看完整记录"
+        self.tooltip = "点击查看本条摘录 · Ctrl+O 最近一条 · 回答后按 Ctrl+T 查看记录"
 
     def on_resize(self, event: events.Resize) -> None:
         self.paint()
@@ -86,13 +89,17 @@ class ToolLine(Static):
         heading = self.receipt.heading(
             self.size.width, expanded=self.expanded, tui=True
         )
-        text = Text.assemble(("● ", "dim"), heading)
+        marker = ("▾ " if self.expanded else "▸ ") if self.receipt.result else "● "
+        text = Text.assemble((marker, "dim"), heading)
         if self.expanded:
             text.append("\n  " + self.receipt.result.replace("\n", "\n  "), style="dim")
-            text.append("\n  Ctrl+T 完整记录", style="dim")
+            if self.saved:
+                text.append("\n  Ctrl+T 完整记录", style="dim")
         self.update(text)
 
     def toggle(self) -> None:
+        if not self.receipt.result:
+            return
         self.expanded = not self.expanded
         self.paint()
 
@@ -104,9 +111,21 @@ class ToolLine(Static):
 class Status(Static):
     """Leave the full row to the conversation while idle."""
 
+    _waiting = ""
+
     def update(self, content: str | Text = "", *, layout: bool = True) -> None:
+        self._waiting = ""
         self.display = bool(content)
         super().update(content, layout=layout)
+
+    def waiting(self, label: str) -> None:
+        self.update(label)
+        self._waiting = label
+        self._since = monotonic()
+
+    def advance(self) -> None:
+        if self._waiting and (elapsed := monotonic() - self._since) >= 1:
+            super().update(waiting_label(self._waiting, elapsed))
 
 
 class Composer(TextArea):

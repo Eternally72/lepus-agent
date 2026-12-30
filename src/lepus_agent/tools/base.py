@@ -57,6 +57,9 @@ class ToolResult:
     content: str
 
 
+type ToolResultSink = Callable[[int, ToolCall, ToolResult], None]
+
+
 @dataclass(frozen=True)
 class Tool:
     definition: ToolDefinition

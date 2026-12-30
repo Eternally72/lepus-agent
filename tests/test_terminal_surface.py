@@ -1,5 +1,6 @@
 """Exercise what a person sees and types in the two interactive terminals."""
 
+import asyncio
 import io
 import os
 import unittest
@@ -63,6 +64,278 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("答复内容", out)
         piped, _ = self.cli("换个问题\n/exit\n", tty=False)
         self.assertEqual(piped, "答复内容\n")
+
+    async def test_live_turn_renders_each_tool_before_the_answer_and_replaces_draft(
+        self,
+    ):
+        from lepus_agent.provider.streaming import current_stream
+
+        Path("a.txt").write_text("不要自动展开")
+        Path("b.txt").write_text("仅在点开后显示")
+        waiting = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def reply(messages, *, tools):
+            output = current_stream.get()
+            if output.step == 1:
+                output.emit("summary", "核对两个文件" + "摘要" * 70)
+                return AssistantMessage(
+                    tool_calls=(
+                        ToolCall("hidden-id", "read_file", '{"path":"a.txt"}'),
+                        ToolCall("hidden-two", "read_file", '{"path":"b.txt"}'),
+                    )
+                )
+            output.emit("text", "第一段")
+            output.emit("text", "\x1b[9m草稿")
+            waiting.set()
+            await finish.wait()
+            return AssistantMessage("第一段，**这是终稿**")
+
+        self.complete.side_effect = reply
+        app = LepusApp(Conversation("stream"))
+        async with app.run_test(size=(94, 25)) as pilot:
+            await pilot.press("a", "enter")
+            await asyncio.wait_for(waiting.wait(), 3)
+            await pilot.pause(0.12)
+            self.assertEqual(len(app.query(".receipt")), 2)
+            view = "\n".join(s.text for s in app.screen._compositor.render_strips())
+            self.assertIn("核对两个文件", view)
+            self.assertEqual(view.count("已读 1 个文件"), 2)
+            self.assertIn("第一段", view)
+            self.assertIn("草稿", view)
+            self.assertNotIn("hidden-id", view)
+            self.assertNotIn("不要自动展开", view)
+            self.assertFalse(app.chat.history)
+            self.assertFalse(app.query(".assistant"))
+            self.assertNotIn("\x1b", str(app.query_one(".draft").content))
+            first, last = app.query(".receipt")
+            self.assertIn("a.txt", str(first.content))
+            self.assertIn("b.txt", str(last.content))
+            await pilot.press("ctrl+o")
+            self.assertIn("仅在点开后显示", str(last.content))
+            self.assertNotIn("不要自动展开", str(first.content))
+            await pilot.press("ctrl+o")
+            finish.set()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertFalse(app.query(".draft"))
+            self.assertEqual(len(app.query(".assistant")), 1)
+            self.assertEqual(len(app.query(".receipt")), 2)
+            view = "\n".join(s.text for s in app.screen._compositor.render_strips())
+            self.assertEqual(view.count("第一段"), 1)
+            self.assertIn("这是终稿", view)
+            self.assertNotIn("草稿", view)
+            self.assertIn("a.txt", view)
+            self.assertIn("b.txt", view)
+            self.assertEqual(app.chat.history[-1][1], "第一段，**这是终稿**")
+            first, last = app.query(".receipt")
+            await pilot.click(first)
+            await pilot.pause()
+            self.assertIn("不要自动展开", str(first.content))
+            self.assertNotIn("仅在点开后显示", str(last.content))
+            await pilot.press("ctrl+o")
+            self.assertIn("仅在点开后显示", str(last.content))
+            await pilot.press("ctrl+n", "ctrl+s", "enter")
+            await pilot.pause()
+            self.assertFalse(app.query(".summary"))
+            self.assertEqual(len(app.query(".receipt")), 2)
+            self.assertEqual(len(app.query(".assistant")), 1)
+
+    async def test_web_steps_show_results_and_source_without_model_instructions(self):
+        from lepus_agent.lepus_tui.dialogs import Approval
+        from lepus_agent.tools.web import PAGE_NOTICE, SEARCH_NOTICE
+
+        os.environ["LEPUS_SEARCH_URL"] = "https://example.org/search"
+        download = self.enterContext(patch("lepus_agent.tools.web._download"))
+        fetch = asyncio.Event()
+
+        async def page_contents(url, types, **options):
+            if url.path == "/search":
+                return (
+                    "application/json",
+                    '{"results":[{"title":"北京天气预报","url":"https://example.org/bj"}]}',
+                )
+            await fetch.wait()
+            return "text/plain", "北京白天多云，夜间晴。"
+
+        download.side_effect = page_contents
+        self.complete.side_effect = [
+            AssistantMessage(
+                tool_calls=(ToolCall("one", "web_search", '{"query":"北京天气"}'),)
+            ),
+            AssistantMessage(
+                tool_calls=(
+                    ToolCall(
+                        "two", "web_fetch", '{"url":"https://example.org/bj?q=private"}'
+                    ),
+                )
+            ),
+            AssistantMessage("见[北京天气预报](https://example.org/bj)"),
+        ]
+        app = LepusApp(Conversation("weather"))
+        async with app.run_test(size=(96, 27)) as pilot:
+            app.editor.load_text("查一下北京天气")
+            await pilot.press("enter")
+            for i, name in enumerate(("web_search", "web_fetch")):
+                await pilot.pause()
+                self.assertIsInstance(app.screen, Approval)
+                self.assertEqual(app.screen.call.name, name)
+                self.assertEqual(download.await_count, i)
+                self.assertIn(
+                    "等待确认", str(app.thread.query(".receipt").last().content)
+                )
+                await pilot.press("y")
+            await pilot.pause()
+            search, page = app.query(".receipt")
+            self.assertIn("执行中", str(page.content))
+            await pilot.press("ctrl+o")
+            self.assertIn("北京天气预报", str(search.content))
+            self.assertNotIn("Ctrl+T", str(search.content))
+            fetch.set()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertIn("Ctrl+T", str(search.content))
+            self.assertIn("1 条结果", str(search.content))
+            self.assertIn("example.org", str(page.content))
+            self.assertLess(search.region.y, page.region.y)
+            self.assertLess(page.region.y, app.query_one(".assistant").region.y)
+            await pilot.press("ctrl+o")
+            self.assertIn("北京天气预报", str(search.content))
+            self.assertIn("北京白天多云", str(page.content))
+            for row in (search, page):
+                self.assertNotIn("仅作参考", str(row.content))
+                self.assertNotIn("q=private", str(row.content))
+            inputs = self.complete.await_args.args[0]
+            self.assertTrue(inputs[-3].content.startswith(SEARCH_NOTICE))
+            self.assertTrue(inputs[-1].content.startswith(PAGE_NOTICE))
+            await pilot.press("ctrl+o")
+            await pilot.resize_terminal(44, 20)
+            await pilot.pause()
+            self.assertIn("example.org", str(page.content))
+            self.assertIn("1 条结果", str(search.content))
+            self.assertNotIn("Ctrl+O", str(search.content))
+
+    async def test_escape_cleans_partial_stream_and_restores_editor(self):
+        from lepus_agent.provider.streaming import current_stream
+
+        async def blocked(messages, *, tools):
+            current_stream.get().emit("text", "还没有结束")
+            await asyncio.Event().wait()
+
+        self.complete.side_effect = blocked
+        app = LepusApp(Conversation("interrupted"))
+        async with app.run_test(size=(42, 14)) as pilot:
+            await pilot.press("a", "enter")
+            await pilot.pause(0.1)
+            self.assertIn("还没有结束", str(app.query_one(".draft").content))
+            app.editor.load_text("下一条问题")
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertFalse(app.query(".draft"))
+            self.assertFalse(app.query(".assistant"))
+            self.assertFalse(app.chat.history)
+            self.assertEqual(app.editor.text, "下一条问题")
+            self.assertTrue(app.editor.has_focus)
+
+    async def test_follow_long_draft_scroll_back_and_retry_a_failed_stream(self):
+        from lepus_agent.provider.base import TransientProviderError
+        from lepus_agent.provider.streaming import current_stream
+
+        more, fail = asyncio.Event(), asyncio.Event()
+
+        async def reply(messages, *, tools):
+            if self.complete.await_count > 1:
+                return AssistantMessage("重试成功")
+            stream = current_stream.get()
+            stream.emit("text", "开头\n" + "测试\n" * 35 + "当前结尾")
+            await more.wait()
+            stream.emit("text", "\n补充一段")
+            await fail.wait()
+            raise TransientProviderError("连接中断")
+
+        self.complete.side_effect = reply
+        app = LepusApp(Conversation("long"))
+        async with app.run_test(size=(48, 15)) as pilot:
+            app.editor.load_text("原问题")
+            await pilot.press("enter")
+            await pilot.pause(0.15)
+            view = "\n".join(s.text for s in app.screen._compositor.render_strips())
+            self.assertIn("当前结尾", view)
+            await pilot.press("ctrl+home")
+            more.set()
+            await pilot.pause(0.15)
+            self.assertEqual(app.transcript.scroll_y, 0)
+            await pilot.press("ctrl+end")
+            await pilot.pause()
+            view = "\n".join(s.text for s in app.screen._compositor.render_strips())
+            self.assertIn("补充一段", view)
+            fail.set()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertFalse(app.query(".draft"))
+            self.assertFalse(app.chat.history)
+            self.assertEqual(app.editor.text, "原问题")
+            self.assertIn("连接中断", str(app.query_one(".error").content))
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(
+                app.chat.history, [("user", "原问题"), ("assistant", "重试成功")]
+            )
+            self.assertEqual(len(app.query(".assistant")), 1)
+
+    def test_cli_live_output_clears_before_commit_and_pipes_see_only_the_answer(self):
+        from lepus_agent.provider.streaming import current_stream
+
+        async def reply(messages, *, tools):
+            if preview := current_stream.get():
+                if preview.step == 1:
+                    preview.emit("summary", "公开摘要")
+                    return AssistantMessage(
+                        tool_calls=(ToolCall("ignored-key", "current_time", "{}"),)
+                    )
+                preview.emit("text", "临时预览")
+            return AssistantMessage("完整回复")
+
+        self.complete.side_effect = reply
+        out, _ = self.cli("看看时间\n/exit\n")
+        self.assertIn("公开摘要", out)
+        self.assertIn("临时预览", out)
+        self.assertEqual(out.count("完整回复"), 1)
+        self.assertEqual(out.count("已完成"), 1)
+        self.assertNotIn("ignored-key", out)
+        plain, _ = self.cli("看看时间\n/exit\n", tty=False)
+        self.assertEqual(plain, "完整回复\n")
+
+    def test_one_shot_shows_preview_only_to_a_terminal_and_keeps_id_for_scripts(self):
+        from lepus_agent.provider.streaming import current_stream
+
+        async def reply(messages, *, tools):
+            if preview := current_stream.get():
+                preview.emit("text", "仅供预览")
+            return AssistantMessage("确认结果")
+
+        self.complete.side_effect = reply
+        for terminal, trace in ((True, False), (False, False), (True, True)):
+            out, err = io.StringIO(), io.StringIO()
+            out.isatty = err.isatty = lambda terminal=terminal: terminal
+            args = ["lepus", "--session", "private-label", "单次请求"]
+            if trace:
+                args.insert(1, "--trace")
+            with (
+                self.subTest(terminal=terminal, trace=trace),
+                patch("sys.argv", args),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(main(), 0, err.getvalue())
+                self.assertEqual("仅供预览" in out.getvalue(), terminal and not trace)
+                self.assertEqual(
+                    "private-label" in err.getvalue(), trace or not terminal
+                )
+                self.assertEqual(out.getvalue().count("确认结果"), 1)
+                if not terminal:
+                    self.assertEqual(out.getvalue(), "确认结果\n")
 
     async def test_welcome_only_in_empty_project_session(self):
         chat = Conversation("private-label", {})

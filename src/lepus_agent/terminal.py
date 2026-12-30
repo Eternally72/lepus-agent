@@ -41,6 +41,7 @@ from lepus_agent.memory.profiles import Profile, declare, profiles, review_profi
 from lepus_agent.memory.reviews import review as review_memory
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
+from lepus_agent.provider.streaming import StreamSink
 from lepus_agent.schedules.commands import manage, run_summary
 from lepus_agent.sessions.history import (
     SessionSummary,
@@ -66,7 +67,7 @@ from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.skills.releases import ReviewRelease
 from lepus_agent.storage.database import read_timeout
 from lepus_agent.tools import Permission, ToolCall, ToolPolicy, ToolResult, build_tools
-from lepus_agent.tools.base import ApprovalCall
+from lepus_agent.tools.base import ApprovalCall, ToolResultSink
 from lepus_agent.tools.permissions import tool_grants
 from lepus_agent.tools.plugins.commands import plugin_command
 from lepus_agent.tools.sandbox.backend import sandbox_status
@@ -713,6 +714,8 @@ class Conversation:
         on_event: Callable[[RunEvent], None],
         review_install: ReviewInstall | None = None,
         *,
+        on_delta: StreamSink | None = None,
+        on_tool_result: ToolResultSink | None = None,
         on_answer: Callable[[str], None] | None = None,
         resumable: bool = False,
         resume_number: int | None = None,
@@ -751,5 +754,7 @@ class Conversation:
             detect_loops=self.detect_loops,
             policy=ToolPolicy(self.overrides, confirm, review_install),
             on_event=receive,
+            on_delta=on_delta,
+            on_tool_result=on_tool_result,
             on_answer=committed,
         )

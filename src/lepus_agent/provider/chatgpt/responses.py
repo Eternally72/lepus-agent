@@ -24,6 +24,7 @@ from lepus_agent.provider.base import (
     TransientProviderError,
     response_schema,
 )
+from lepus_agent.provider.streaming import current_stream
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 
 from . import transport
@@ -104,6 +105,17 @@ def _tools(tools):
     }
 
 
+def _summary(response) -> str:
+    return "\n".join(
+        section.text
+        for item in response.output
+        if item.type == "reasoning"
+        for section in (getattr(item, "summary", None) or ())
+        if getattr(section, "type", None) == "summary_text"
+        and isinstance(getattr(section, "text", None), str)
+    )
+
+
 def _reply(response):
     if response.status != "completed" or not isinstance(response.output, list):
         raise ProviderError("ChatGPT 回复状态异常")
@@ -159,8 +171,16 @@ class ChatGPTProvider:
             raise ProviderError("ChatGPT 响应格式无效") from None
 
     async def _stream(self, messages, tools):
-        options = {}
+        preview = current_stream.get()
+        options = {
+            "model": self.model,
+            "input": list(_input(messages, self._replay)),
+            "stream": True,
+            "store": False,
+            "tools": [_tools(tools)] if tools else [],
+        }
         if (schema := response_schema.get()) is not None:
+            preview = None
             options["text"] = {
                 "format": (
                     {
@@ -173,15 +193,40 @@ class ChatGPTProvider:
                     else {"type": "json_object"}
                 )
             }
-        async with await self.client.responses.create(
-            model=self.model,
-            input=list(_input(messages, self._replay)),
-            stream=True,
-            store=False,
-            tools=[_tools(tools)] if tools else [],
-            **options,
-        ) as stream:
+        if preview:
+            options["reasoning"] = {"summary": "auto"}
+        try:
+            response = await self.client.responses.create(**options)
+        except APIStatusError as exc:
+            # Some models reject the optional summary before a stream starts.
+            if (
+                not preview
+                or exc.status_code not in {400, 422}
+                or exc.param not in ("reasoning", "reasoning.summary")
+            ):
+                raise
+            del options["reasoning"]
+            response = await self.client.responses.create(**options)
+        summary_part = None
+        async with response as stream:
             async for event in stream:
+                if preview:
+                    # Allow only public text channels. Never expose raw reasoning,
+                    # encrypted replay, or partial function arguments.
+                    if event.type in (
+                        "response.output_text.delta",
+                        "response.refusal.delta",
+                    ):
+                        preview.emit("text", event.delta)
+                    elif event.type == "response.reasoning_summary_text.delta":
+                        part = (
+                            getattr(event, "item_id", None),
+                            getattr(event, "summary_index", 0),
+                        )
+                        if summary_part is not None and part != summary_part:
+                            preview.emit("summary", "\n")
+                        summary_part = part
+                        preview.emit("summary", event.delta)
                 if event.type == "error":
                     raise plan_error(event.code)
                 if event.type in ("response.failed", "response.incomplete"):
@@ -193,7 +238,12 @@ class ChatGPTProvider:
                     error.usage = _usage(event.response)
                     raise error
                 if event.type == "response.completed":
-                    return self._completed(event.response)
+                    reply = self._completed(event.response)
+                    if preview and summary_part is None:
+                        # Some gateways bundle the public summary into the
+                        # completed item instead of sending delta events.
+                        preview.emit("summary", _summary(event.response))
+                    return reply
         raise ProviderError("ChatGPT 回复中断")
 
     def _completed(self, response):
@@ -209,7 +259,7 @@ class ChatGPTProvider:
             items = [
                 item.model_dump(mode="json", by_alias=True, exclude_none=True)
                 for item in response.output
-                if item.type != "reasoning" or item.encrypted_content
+                if item.type != "reasoning" or getattr(item, "encrypted_content", None)
             ]
             self._replay.append((reply, items))
         return reply
