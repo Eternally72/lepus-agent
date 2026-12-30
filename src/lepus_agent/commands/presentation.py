@@ -40,6 +40,19 @@ def one_line(value: str) -> str:
     return " ".join("".join(c if c.isprintable() else " " for c in value).split())
 
 
+def display_fragment(value: str) -> str:
+    """Plain terminal preview. A partial link or control sequence is never live."""
+    return "".join(c for c in value if c.isprintable() or c in "\n\t")
+
+
+def waiting_label(label: str, elapsed: float) -> str:
+    """Animate longer waits without flashing for quick local calls."""
+    if elapsed < 1:
+        return label
+    frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    return f"{frames[int(elapsed * 8) % len(frames)]} {label}  {int(elapsed)} 秒"
+
+
 def command_row(name: str, description: str, key_width: int) -> Text:
     """A single display row. Truncating a long suggestion never changes its value."""
     key = Text(name, style="bold")

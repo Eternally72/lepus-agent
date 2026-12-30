@@ -63,6 +63,7 @@ from .provider.base import (
     TransientProviderError,
 )
 from .provider.openai import OpenAIProvider, openai_provider
+from .provider.streaming import StreamDelta
 from .schedules.store import (
     Schedule,
     cancel_schedule,
@@ -177,6 +178,7 @@ __all__ = [
     "SkillPolicy",
     "SkillReleasePolicy",
     "StepLimitExceeded",
+    "StreamDelta",
     "Task",
     "TaskPaused",
     "TextBrowser",

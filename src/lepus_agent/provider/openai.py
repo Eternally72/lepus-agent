@@ -30,6 +30,8 @@ from lepus_agent.provider.base import (
     economy_request,
     response_schema,
 )
+from lepus_agent.provider.chat_stream import TOOL_MARKERS, receive
+from lepus_agent.provider.streaming import current_stream
 from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 
 
@@ -195,13 +197,24 @@ class OpenAIProvider:
                     and isinstance(messages[-1], ToolResult)
                 ):
                     options["tool_choice"] = "none"
-            response = await self._client.chat.completions.create(
+            request = dict(
                 model=self.model,
                 messages=[_encode_message(message) for message in messages],
                 tools=definitions or omit,
                 **options,
                 **self._output_limit,
             )
+            completions = self._client.chat.completions
+            preview = current_stream.get()
+            if preview and schema is None:
+                response = await receive(
+                    completions,
+                    request,
+                    preview,
+                    after_tool=bool(messages and isinstance(messages[-1], ToolResult)),
+                )
+            else:
+                response = await completions.create(**request)
         except APITimeoutError as exc:
             raise ProviderTimeout("模型请求超时") from exc
         except APIConnectionError as exc:
@@ -229,9 +242,7 @@ class OpenAIProvider:
             messages
             and isinstance(messages[-1], ToolResult)
             and reply.content
-            and reply.content.lstrip().startswith(
-                ("<｜｜DSML｜｜", "<｜DSML｜", "<||DSML||")
-            )
+            and reply.content.lstrip().startswith(TOOL_MARKERS)
         ):
             error = ProviderError("模型返回了未解析的工具标记，无法作为回答")
             error.usage = reply.usage

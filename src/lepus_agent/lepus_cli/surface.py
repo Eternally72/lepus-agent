@@ -1,4 +1,6 @@
-"""Write finished turns to native scrollback. Redraw only the pending line."""
+"""Keep committed replies and tool outcomes in native scrollback."""
+
+import asyncio
 
 from rich.console import Console, RenderableType
 from rich.control import Control
@@ -7,10 +9,15 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
-from lepus_agent.commands.presentation import one_line
+from lepus_agent.commands.presentation import one_line, waiting_label
+from lepus_agent.commands.receipts import tool_activity, tool_receipt
 from lepus_agent.commands.welcome import WelcomeCard
 from lepus_agent.events import RunEvent
-from lepus_agent.terminal import Conversation, describe_event, render_answer
+from lepus_agent.provider.streaming import StreamDelta
+from lepus_agent.terminal import Conversation, render_answer
+from lepus_agent.tools import ToolCall, ToolResult
+
+from .streaming import Preview
 
 
 def terminal_console() -> Console:
@@ -66,10 +73,13 @@ def choose_session(chat: Conversation) -> None:
 
 
 class Transcript:
-    def __init__(self, console: Console, chat: Conversation):
+    def __init__(self, console: Console, chat: Conversation | None = None):
         self.console = console
         self.chat = chat
-        self.pending = False
+        self.pending: asyncio.TimerHandle | None = None
+        self.outcome: RunEvent | None = None
+        self.preview = Preview(console)
+        self.shown_tools = False
 
     def _row(self, marker: str, body: RenderableType, style: str = "") -> None:
         row = Table.grid(expand=True)
@@ -80,6 +90,7 @@ class Transcript:
         self.console.print()
 
     def question(self, prompt: str) -> None:
+        self.shown_tools = False
         # Echo literal input after prompt_toolkit has cleared its transient UI.
         body = Text("".join(c for c in prompt if c.isprintable() or c in "\n\t"))
         style = "bold"
@@ -89,31 +100,79 @@ class Transcript:
 
     def answer(self, text: str) -> None:
         self.clear()
-        preview = self.chat.receipts.get(len(self.chat.history) - 1)
-        if preview:
+        preview = (
+            self.chat.receipts.get(len(self.chat.history) - 1) if self.chat else None
+        )
+        if preview and not self.shown_tools:
             self._row(
                 "●", preview.heading(self.console.width - 3, expanded=False, tui=False)
             )
         self._row("●", render_answer(text))
 
+    def delta(self, delta: StreamDelta) -> None:
+        if self.pending:
+            self.clear()
+        self.preview.update(delta)
+
     def progress(self, event: RunEvent) -> None:
+        activity = tool_activity(event)
         if event.kind in {"model.started", "tool.started"}:
             self.clear()
-            label = (
-                "正在思考…"
-                if event.kind == "model.started"
-                else one_line(describe_event(event))
-            )
-            line = Text(f" ✦ {label}    Ctrl+C 中断", "dim")
-            line.truncate(max(1, self.console.width - 1), overflow="ellipsis")
-            self.console.print(line, end="")
-            self.pending = True
-        elif event.kind in {"tool.approval_requested", "turn.failed", "turn.cancelled"}:
+            label = "正在思考…" if event.kind == "model.started" else activity
+            self._waiting(label, asyncio.get_running_loop().time())
+        elif event.kind in {
+            "tool.approval_requested",
+            "turn.failed",
+            "turn.cancelled",
+            "task.paused",
+        }:
             self.clear()
+        elif activity:
+            self.clear()
+            self.outcome = event
+            if event.kind == "tool.cancelled":
+                self.clear()
+
+    def _waiting(self, label: str, since: float) -> None:
+        loop = asyncio.get_running_loop()
+        elapsed = loop.time() - since
+        if self.pending:
+            self._erase()
+        title = waiting_label(label, elapsed)
+        line = Text(f" {title}    Ctrl+C 中断", "dim")
+        line.truncate(max(1, self.console.width - 1), overflow="ellipsis")
+        self.console.print(line, end="")
+        self.pending = loop.call_later(
+            0.125 if elapsed >= 1 else 1, self._waiting, label, since
+        )
+
+    def tool_result(self, step: int, call: ToolCall, result: ToolResult) -> None:
+        if self.outcome and (self.outcome.step, self.outcome.tool_call_id) == (
+            step,
+            call.id,
+        ):
+            self._finish_tool(tool_receipt(call, result, self.outcome).title)
+
+    def _finish_tool(self, title: str) -> None:
+        if self.outcome is None:
+            return
+        style = "dim" if self.outcome.kind == "tool.succeeded" else "bold"
+        self.outcome = None
+        line = Text(" ● " + title, style)
+        line.truncate(max(1, self.console.width - 1), overflow="ellipsis")
+        self.console.print(line)
+        self.shown_tools = True
 
     def clear(self) -> None:
+        self.preview.clear()
+        if self.outcome:
+            self._finish_tool(tool_activity(self.outcome))
         if self.pending:
-            self.console.control(
-                Control(ControlType.CARRIAGE_RETURN, (ControlType.ERASE_IN_LINE, 2))
-            )
-            self.pending = False
+            self.pending.cancel()
+            self.pending = None
+            self._erase()
+
+    def _erase(self) -> None:
+        self.console.control(
+            Control(ControlType.CARRIAGE_RETURN, (ControlType.ERASE_IN_LINE, 2))
+        )

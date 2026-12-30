@@ -55,6 +55,12 @@ class Evidence:
     def verification(self) -> Verification:
         return verify(tuple(self.checkpoints), tuple(self.receipts.values()))
 
+    def can_preview_answer(self) -> bool:
+        """Hold back claims about writes and unresolved or failed attempts."""
+        return self.verification().status in {"none", "executed"} and all(
+            r.effect in {"read", "network"} for r in self.receipts.values()
+        )
+
     def approved(self, step: int, call_id: str) -> bool:
         receipt = self.receipts.get((step, call_id))
         return receipt is not None and receipt.approved

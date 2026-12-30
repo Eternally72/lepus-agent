@@ -30,9 +30,11 @@ from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.observability.scope import scope_key
 from lepus_agent.provider.base import ModelProvider
 from lepus_agent.provider.observed import LimitedProvider
+from lepus_agent.provider.streaming import StreamSink
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.tasks.snapshots import MAX_BYTES, Journal, task_target
 from lepus_agent.tools import ToolPolicy, build_tools
+from lepus_agent.tools.base import ToolResultSink
 from lepus_agent.tracing import Observer, Trace
 
 from .answers import with_followup_status, with_learning_status, with_search_links
@@ -66,6 +68,8 @@ async def run_agent(
     select_session: bool = False,
     budget: ContextBudget = DEFAULT_BUDGET,
     on_event: Callable[[RunEvent], None] | None = None,
+    on_delta: StreamSink | None = None,
+    on_tool_result: ToolResultSink | None = None,
     on_answer: Callable[[str], None] | None = None,
     policy: ToolPolicy | None = None,
     memory_policy: MemoryPolicy = DEFAULT_POLICY,
@@ -294,6 +298,8 @@ async def run_agent(
                 ),
                 budget=budget,
                 events=events,
+                on_delta=on_delta if binding.lesson_mode != "deferred" else None,
+                on_tool_result=on_tool_result,
                 policy=binding.policy,
                 journal=journal,
                 verification=recorder.verification,

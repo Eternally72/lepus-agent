@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Literal
@@ -20,11 +21,12 @@ from lepus_agent.provider.base import (
     TextMessage,
 )
 from lepus_agent.provider.observed import dispatch, observed
+from lepus_agent.provider.streaming import RequestStream, StreamSink, current_stream
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.tasks.evidence import Evidence
 from lepus_agent.tasks.verification import Verification, checked_answer
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
-from lepus_agent.tools.base import ToolResult
+from lepus_agent.tools.base import ToolResult, ToolResultSink
 from lepus_agent.tools.progress import Progress
 from lepus_agent.tracing import Observer, Trace, trace_for
 
@@ -66,6 +68,8 @@ async def run_turn(
     history: Sequence[Message] = (),
     budget: ContextBudget = DEFAULT_BUDGET,
     events: RunEvents = NO_EVENTS,
+    on_delta: StreamSink | None = None,
+    on_tool_result: ToolResultSink | None = None,
     policy: ToolPolicy | None = None,
     references: Callable[[], Sequence[str | MemoryReference]] | None = None,
     planned_references: Sequence[dict] = (),
@@ -190,7 +194,15 @@ async def run_turn(
                 for m in outbound[1 : -len(messages)]
             ),
         )
-        reply = await dispatch(provider, outbound, tools=context.tools, on_start=start)
+        stream = (
+            RequestStream(step, on_delta)
+            if on_delta and purpose == "main" and evidence.can_preview_answer()
+            else None
+        )
+        with current_stream.set(stream):
+            reply = await dispatch(
+                provider, outbound, tools=context.tools, on_start=start
+            )
         if check_active:
             check_active()
         if (
@@ -249,11 +261,17 @@ async def run_turn(
             if step == max_steps:
                 break
 
-            def record(result: ToolResult, step=step):
+            calls = {c.id: c for c in reply.tool_calls} if on_tool_result else {}
+
+            def record(result: ToolResult, step=step, calls=calls):
                 if execution:
                     execution.message(step, result)
                 if journal:
                     journal.finished(result)
+                if on_tool_result and purpose == "main":
+                    # Keep local results separate from metadata-only run events.
+                    with suppress(Exception):
+                        on_tool_result(step, calls[result.tool_call_id], result)
 
             results = await execute_calls(
                 reply.tool_calls,

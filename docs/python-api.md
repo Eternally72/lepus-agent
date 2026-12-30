@@ -73,6 +73,26 @@ with TemporaryDirectory() as directory:
     asyncio.run(main(Path(directory)))
 ```
 
+## 接收流式预览
+
+`run_agent` 和 `run_turn` 接受可选的同步回调 `on_delta`。每个 `api.StreamDelta` 包含从 1 开始的模型请求步数 `step`、类型 `kind` 和本次新增的 `text`。`text` 类型是回答草稿，`summary` 类型是服务主动提供的公开推理摘要。模型可能不返回摘要，也可能整段返回答案。
+
+建立界面时，按 `step` 区分不同请求。收到工具事件时结束上一步的草稿，提交后用最终文本替换预览。
+
+```python
+answer = await api.run_agent(
+    question, provider, home=home, workspace=workspace,
+    on_delta=view.preview,     # StreamDelta
+    on_event=view.progress,    # RunEvent，含工具名和执行状态
+    on_tool_result=view.tool,  # step、ToolCall、ToolResult
+    on_answer=view.commit,     # str，完整轮次已经写入会话
+)
+```
+
+预览可能被中断、撤回或补充。中断时清除草稿，避免向用户确认尚未提交的结果。回调应快速返回，预览回调异常不影响模型结算。工具参数片段、私有推理、后台学习和子代理输出不进入预览。原有 `ModelProvider.complete()` 实现无需变更。
+
+`on_tool_result` 可独立使用。它在每次工具返回后接收本次调用和结果，包括被拒绝时的提示。用 `(step, call.id)` 对应本轮的状态事件。参数和返回值可能包含本地资料，只交给可信的本地界面。只需跟踪进度时，订阅 `on_event` 即可。
+
 ## 在完整问答中按需启用工具
 
 Python 默认保持原有基础工具集，`run_agent` 不会从终端的 `LEPUS_TOOLS` 读取授权。需要与终端一样自动选择时，显式传入 `api.ToolPolicy(api.tool_grants("auto", workspace=workspace), confirm=confirm)`。用与 `run_agent` 相同的工作目录判断 Git 是否可用，省略时使用当前进程目录。

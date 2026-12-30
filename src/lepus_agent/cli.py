@@ -11,12 +11,14 @@ from lepus_agent.application.scheduling import run_due_schedules
 from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
 from lepus_agent.provider.openai import openai_provider
+from lepus_agent.provider.streaming import StreamSink
 from lepus_agent.skills import assessments
 from lepus_agent.skills.drafting import Material, model_draft
 from lepus_agent.skills.edits import Suggestion, model_edit
 from lepus_agent.skills.models import SkillDocument
 from lepus_agent.skills.policy import SkillPolicy
 from lepus_agent.tools import ToolPolicy
+from lepus_agent.tools.base import ToolResultSink
 
 
 def _turn_options(
@@ -47,6 +49,8 @@ async def ask(
     session_id: str | None = None,
     policy: ToolPolicy | None = None,
     on_event: Callable[[RunEvent], None] | None = None,
+    on_delta: StreamSink | None = None,
+    on_tool_result: ToolResultSink | None = None,
     on_answer: Callable[[str], None] | None = None,
     resumable: bool = False,
     resume_number: int | None = None,
@@ -74,6 +78,8 @@ async def ask(
             session_id=session_id,
             select_session=True,
             on_event=on_event,
+            on_delta=on_delta,
+            on_tool_result=on_tool_result,
             on_answer=on_answer,
             resumable=resumable,
             resume_number=resume_number,
