@@ -13,7 +13,7 @@ from rich.color import Color, ColorSystem
 from textual.widgets import OptionList
 
 from lepus_agent.application.runtime import open_session
-from lepus_agent.branding import terminal_logo
+from lepus_agent.branding import WELCOME_MARK, terminal_logo
 from lepus_agent.cli import main
 from lepus_agent.lepus_cli.main import _command
 from lepus_agent.lepus_cli.memory import main as memory_main
@@ -1384,14 +1384,19 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         app = LepusApp(Conversation("empty", {}))
         async with app.run_test(size=(88, 24)) as pilot:
             welcome = app.query_one("#welcome")
+            # The star may advance while Textual lays out the resized screen.
+            normalize_star = str.maketrans("✧·", "✦✦")
             for width, height in ((88, 24), (50, 19), (34, 16)):
                 await pilot.resize_terminal(width, height)
                 await pilot.pause()
-                self.assertEqual(len(welcome.content.plain.splitlines()), 3)
+                lines = welcome.content.plain.splitlines()
+                self.assertEqual(len(lines), 3)
                 self.assertIn("Lepus Agent", welcome.content.plain)
                 self.assertIn(Path.cwd().name, welcome.content.plain)
-                self.assertEqual("✦" in welcome.content.plain, width >= 40)
-                for line in welcome.content.plain.splitlines():
+                for line, mark in zip(lines, WELCOME_MARK, strict=True):
+                    self.assertEqual(
+                        line.translate(normalize_star).startswith(mark), width >= 40
+                    )
                     self.assertLessEqual(cell_len(line), welcome.size.width)
 
     async def test_stars_keep_the_mark_fixed_and_pause_for_typing_and_dialogs(
