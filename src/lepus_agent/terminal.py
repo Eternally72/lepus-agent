@@ -5,7 +5,7 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
@@ -27,6 +27,7 @@ from lepus_agent.cli import (
 )
 from lepus_agent.commands.links import Answer
 from lepus_agent.commands.maintenance import MemoryMaintenance
+from lepus_agent.commands.receipts import Receipt, receipt
 from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
@@ -45,6 +46,7 @@ from lepus_agent.sessions.history import (
     SessionSummary,
     list_sessions,
     read_history,
+    read_turn,
     select_session,
     selected_session,
 )
@@ -659,16 +661,25 @@ class Conversation:
                 select_session(db, Path.cwd(), selected)
         self.session_id = selected
         self.history: list[tuple[str, str]] = []
+        self.receipts: dict[int, Receipt] = {}
         self.events.clear()
-        for message in messages:
+        start = 0
+        for index, message in enumerate(messages):
             if isinstance(message, TextMessage):
+                start = index
                 self.history.append(("user", message.content))
             elif (
                 isinstance(message, AssistantMessage)
                 and not message.tool_calls
                 and message.content
             ):
+                if preview := receipt(messages[start:index]):
+                    self.receipts[len(self.history)] = preview
                 self.history.append(("assistant", message.content))
+
+    @property
+    def latest_receipt(self) -> Receipt | None:
+        return next(reversed(self.receipts.values()), None)
 
     def tool_details(self, *, show_ids: bool = True) -> str:
         latest = {
@@ -716,6 +727,14 @@ class Conversation:
         def committed(answer: str) -> None:
             if resume_number is None:
                 self.history.extend([("user", prompt), ("assistant", answer)])
+                # A busy or unavailable preview must never mask a committed answer.
+                if any(event.tool_call_id for event in self.events):
+                    with suppress(*TURN_ERRORS), read_timeout.set(0.0):
+                        messages = read_turn(
+                            self.home, Path.cwd(), self.events[-1].turn_id
+                        )
+                        if preview := receipt(messages, self.events):
+                            self.receipts[len(self.history) - 1] = preview
             else:
                 events = list(self.events)
                 self.select(events[-1].session_id)

@@ -25,6 +25,7 @@ class SessionSummary:
     session_id: str
     title: str
     turns: int
+    last_active: float | None = None
 
 
 @contextmanager
@@ -52,26 +53,39 @@ def _scope(db: sqlite3.Connection, workspace: Path | None) -> tuple[str, tuple]:
     return " AND (workspace IS NULL OR workspace=?)", (str(workspace.resolve()),)
 
 
-def list_sessions(home: Path, workspace: Path | None = None) -> list[SessionSummary]:
+def list_sessions(
+    home: Path, workspace: Path | None = None, *, recent: int | None = None
+) -> list[SessionSummary]:
     """List completed conversations, newest first, without creating a profile."""
     with _reader(home) as db:
         if db is None:
             return []
         scope, params = _scope(db, workspace)
+        # Only show titles with a known project on the automatic welcome screen.
+        # Explicit session browsing still supports legacy, unscoped histories.
+        timestamp = "NULL"
+        if recent is not None:
+            if not scope or recent <= 0:
+                return []
+            scope = " AND workspace=?"
+            timestamp = """(SELECT e.timestamp FROM turns AS last
+                JOIN run_events AS e ON e.turn_id=last.turn_id
+                WHERE last.id=s.last_id AND e.kind='turn.completed' LIMIT 1)"""
         rows = db.execute(
             f"""
-            SELECT s.session_id, substr(json_extract(t.messages, '$[0].content'), 1, 80), s.turns
+            SELECT s.session_id, substr(json_extract(t.messages, '$[0].content'), 1, 80),
+                   s.turns, {timestamp}
             FROM (
                 SELECT session_id, MIN(id) AS first_id, MAX(id) AS last_id, COUNT(*) AS turns
                 FROM turns WHERE 1 {scope} GROUP BY session_id
             ) AS s JOIN turns AS t ON t.id = s.first_id
-            ORDER BY s.last_id DESC
+            ORDER BY s.last_id DESC LIMIT ?
         """,
-            params,
+            (*params, -1 if recent is None else recent),
         )
         return [
-            SessionSummary(sid, " ".join((title or "").split()), count)
-            for sid, title, count in rows
+            SessionSummary(sid, " ".join((title or "").split()), count, at)
+            for sid, title, count, at in rows
         ]
 
 
@@ -93,6 +107,18 @@ def read_history(
 ) -> list[Message]:
     with _reader(home) as db:
         return _load(db, session_id, workspace) if db is not None else []
+
+
+def read_turn(home: Path, workspace: Path, turn_id: str) -> list[Message]:
+    """Look up the just-committed turn without replaying unrelated conversations."""
+    with _reader(home) as db:
+        if db is None:
+            return []
+        row = db.execute(
+            "SELECT messages FROM turns WHERE turn_id=? AND workspace=?",
+            (turn_id, str(workspace.resolve())),
+        ).fetchone()
+        return [decode_message(item) for item in json.loads(row[0])] if row else []
 
 
 def read_answer(db: sqlite3.Connection, workspace: Path, turn_id: str) -> str | None:

@@ -9,7 +9,6 @@ from uuid import uuid4
 
 from rich.console import Console
 
-from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import ask
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, render_report, switch_session
@@ -29,6 +28,12 @@ from lepus_agent.events import RunEvent
 from lepus_agent.lepus_cli import skills
 from lepus_agent.lepus_cli.models import configure_model
 from lepus_agent.lepus_cli.setup import configure, interactive
+from lepus_agent.lepus_cli.surface import (
+    Transcript,
+    choose_session,
+    show_welcome,
+    terminal_console,
+)
 from lepus_agent.sessions.history import selected_session
 from lepus_agent.skills import learn_commands
 from lepus_agent.skills.commands import parse_slash
@@ -180,6 +185,9 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
     elif command == "/sandbox":
         print(asyncio.run(sandbox_command(chat.home, line, _confirm_local)))
     elif command == "/sessions" and not name:
+        if surface == "cli" and interactive() and sys.stdout.isatty():
+            choose_session(chat)
+            return
         sessions = chat.sessions()
         for session in sessions:
             current = "*" if chat.session_id == session.session_id else " "
@@ -190,7 +198,13 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
             print("暂无已完成的会话")
     elif command in ("/sessions", "/new"):
         switch_session(chat, request)
-        print(f"会话 ID：{chat.session_id}", file=sys.stderr)
+        if interactive() and sys.stdout.isatty():
+            if command == "/new":
+                print("已新建会话", file=sys.stderr)
+            else:
+                show_welcome(chat, editable=True)
+        else:
+            print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     elif request.route == "skills":
         run = _learn if command == "/learn" else _skills
         run(chat, line, interactive=surface == "cli")
@@ -235,15 +249,13 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
 
 
 class _Answer:
-    def __init__(self, console: Console | None = None):
-        self.console = console
+    def __init__(self, transcript: Transcript | None = None):
+        self.transcript = transcript
         self.delivered = False
 
     def __call__(self, answer: str) -> None:
-        if self.console is not None:
-            self.console.print("Lepus", style="bold #7fd9cd")
-            self.console.print(render_answer(answer))
-            self.console.print()
+        if self.transcript:
+            self.transcript.answer(answer)
         elif sys.stdout.isatty() and "https://" in answer:
             Console().print(render_answer(answer))
         else:
@@ -255,30 +267,37 @@ def _interactive(chat: Conversation, trace: bool) -> int:
     tty = sys.stdin.isatty()
     prompt = None
     menu = None
-    if tty and sys.stdout.isatty():
+    console = terminal_console()
+    terminal = tty and console.is_terminal and sys.stderr.isatty()
+    transcript = None
+    if terminal and not console.is_dumb_terminal and console.encoding == "utf-8":
+        transcript = Transcript(console, chat)
         with suppress(OSError, ValueError):
             sys.stdin.fileno()
             sys.stdout.fileno()
             from .completion import command_prompt
 
             menu = Menu("cli", chat.home, chat.skill_activation)
-            prompt = command_prompt(menu)
-    console = Console(highlight=False)
-    prefix = "Lepus  ·  "
-    if tty and console.is_terminal and sys.stderr.isatty():
-        banner = Console(stderr=True, highlight=False)
-        if banner.width >= 40 and banner.height >= 14:
-            ascii_only = banner.is_dumb_terminal or banner.encoding != "utf-8"
-            banner.print(terminal_logo(banner.width, 8, ascii_only=ascii_only))
-            prefix = ""
-    print(f"{prefix}{chat.model}  ·  /help 查看命令", file=sys.stderr)
+            prompt = command_prompt(menu, chat=chat)
+    if terminal:
+        show_welcome(chat, editable=prompt is not None)
+    else:
+        print(f"Lepus  ·  {chat.model}  ·  /help 查看命令", file=sys.stderr)
+        print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     if chat.settings and chat.settings.chatgpt_client:
         print(USAGE, file=sys.stderr)
-    print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     if chat.configuration_error:
         print(chat.configuration_error, file=sys.stderr)
-    else:
+    elif not terminal:
         print(chat.memory_status, file=sys.stderr)
+
+    def progress(event: RunEvent) -> None:
+        if transcript:
+            transcript.progress(event)
+            if event.tool_call_id:
+                return
+        _progress(event)
+
     last_notice = 0
     while True:
         if tty:
@@ -288,14 +307,14 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 last_notice = notices[0].number
                 print("有新的定时任务结果 · /inbox 查看", file=sys.stderr)
         try:
-            line = (prompt() if prompt else input("你 › " if tty else "")).strip()
+            line = (prompt() if prompt else input(" ❯ " if terminal else "")).strip()
         except EOFError, KeyboardInterrupt:
             return 0
         finally:
             chat.maintenance.cancel()
         if not line:
             continue
-        output = _Answer(console if tty and console.is_terminal else None)
+        output = _Answer(transcript)
         try:
             task = None
             request = parse(line, "cli")
@@ -313,11 +332,13 @@ def _interactive(chat: Conversation, trace: bool) -> int:
             elif request.command:
                 _command(chat, request)
                 continue
+            if transcript:
+                transcript.question(line)
             asyncio.run(
                 chat.send(
                     line,
                     lambda call: _confirm(call, chat.home),
-                    _trace if trace else _progress,
+                    _trace if trace else progress,
                     skills.review_install,
                     on_answer=output,
                     resumable=task is not None,
@@ -325,13 +346,20 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 )
             )
         except KeyboardInterrupt, asyncio.CancelledError:
+            if transcript:
+                transcript.clear()
             message = "本轮已中断 · /tasks 查看进度" if task else "本轮已取消"
             print(
                 "\n回答已保存，学习已中止" if output.delivered else "\n" + message,
                 file=sys.stderr,
             )
         except TURN_ERRORS as exc:
+            if transcript:
+                transcript.clear()
             print(f"Lepus · {exc}", file=sys.stderr)
+        finally:
+            if transcript:
+                transcript.clear()
 
 
 def main() -> int:

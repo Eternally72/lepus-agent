@@ -434,7 +434,14 @@ class ToolDetails(ModalScreen):
 
 
 class Approval(ModalScreen[bool]):
-    BINDINGS: ClassVar = [("escape,n", "reject", "拒绝"), ("y", "allow", "允许一次")]
+    BINDINGS: ClassVar = [
+        ("escape,n", "reject", "拒绝"),
+        ("y", "allow", "允许一次"),
+        ("up", "pick('deny')", "拒绝"),
+        ("down", "pick('allow')", "允许一次"),
+        ("pageup", "details('up')", "上页"),
+        ("pagedown", "details('down')", "下页"),
+    ]
 
     def __init__(self, call: ToolCall, home: Path | None = None):
         super().__init__()
@@ -449,12 +456,22 @@ class Approval(ModalScreen[bool]):
                 yield Static(
                     tool_arguments(self.call, approval_home=self.home), markup=False
                 )
-            with Horizontal(id="decisions"):
-                yield Button("拒绝 (N)", id="deny")
-                yield Button("允许一次 (Y)", id="allow", variant="primary")
+            yield Button("1. 拒绝          N", id="deny", compact=True)
+            yield Button("2. 仅本次允许    Y", id="allow", compact=True)
+            yield Static("↑↓ 选择   Enter 确认   Esc 取消", classes="hint")
 
     def on_mount(self) -> None:
         self.query_one("#deny").focus()
+
+    def action_pick(self, choice: str) -> None:
+        self.query_one("#" + choice).focus()
+
+    def action_details(self, direction: str) -> None:
+        details = self.query_one(VerticalScroll)
+        if direction == "up":
+            details.scroll_page_up(animate=False)
+        else:
+            details.scroll_page_down(animate=False)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "allow")

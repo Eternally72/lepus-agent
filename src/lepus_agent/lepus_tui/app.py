@@ -1,6 +1,7 @@
 import argparse
 import asyncio
-from typing import ClassVar
+from collections.abc import Coroutine
+from typing import Any, ClassVar
 
 from rich.text import Text
 from textual import events
@@ -11,10 +12,11 @@ from textual.containers import (
     Horizontal,
     HorizontalGroup,
     Vertical,
+    VerticalGroup,
     VerticalScroll,
 )
 from textual.theme import Theme
-from textual.widgets import Button, Footer, Static
+from textual.widgets import Button, Static, TextArea
 from textual.worker import Worker, WorkerState
 
 from lepus_agent.application.runtime import open_registry
@@ -26,8 +28,11 @@ from lepus_agent.commands.links import Answer, search_output
 from lepus_agent.commands.maintenance import INTERVAL
 from lepus_agent.commands.models import manage_model
 from lepus_agent.commands.personal import WELCOME, PersonalDocument, prepare_home
+from lepus_agent.commands.presentation import one_line, shortcut_guide
+from lepus_agent.commands.receipts import Receipt
 from lepus_agent.commands.registry import Request, parse
 from lepus_agent.commands.setup import ModelSetup
+from lepus_agent.commands.welcome import WelcomeCard
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import execute, parse_slash
@@ -64,19 +69,16 @@ from .dialogs import (
 from .models import ModelPrompts, usage_link
 from .personal import PersonalEditor
 from .setup import SetupDialog
-from .surface import Composer, Welcome
-from .themes import LABELS, THEMES, ThemePicker, load_theme, markdown_theme, save_theme
-
-
-class Shortcuts(Footer):
-    def compose(self) -> ComposeResult:
-        # Preserve our order even when the editor also binds Ctrl+K and Ctrl+Q.
-        order = {binding.key: i for i, binding in enumerate(self.app.BINDINGS)}
-        yield from sorted(
-            super().compose(), key=lambda key: order.get(key.key, len(order))
-        )
-        # Textual sets one grid column per binding. Narrow terminals use two rows.
-        self.styles.grid_size_columns = 4
+from .surface import Composer, Status, ToolLine, Welcome
+from .themes import (
+    LABELS,
+    THEMES,
+    ThemePicker,
+    code_theme,
+    load_theme,
+    markdown_theme,
+    save_theme,
+)
 
 
 class LepusApp(App[None]):
@@ -90,12 +92,15 @@ class LepusApp(App[None]):
         Binding("ctrl+j", "newline", "换行", priority=True),
         Binding("ctrl+n", "new", "新建", priority=True),
         Binding("ctrl+s", "sessions", "会话", priority=True),
+        Binding("ctrl+o", "excerpt", "工具摘录", priority=True),
         Binding("ctrl+t", "tools", "工具", priority=True),
         Binding("ctrl+k", "skills", "技能", priority=True),
         Binding("ctrl+p", "proposals", "提案", priority=True),
         Binding("ctrl+r", "memory", "记忆", priority=True),
         Binding("escape", "cancel", "中断", key_display="Esc"),
         Binding("ctrl+q", "quit", "退出", priority=True),
+        Binding("ctrl+home", "first", "开头", show=False, priority=True),
+        Binding("ctrl+end", "latest", "最新", show=False, priority=True),
         Binding("pageup", "scroll_up", show=False, priority=True),
         Binding("pagedown", "scroll_down", show=False, priority=True),
     ]
@@ -106,66 +111,73 @@ class LepusApp(App[None]):
         for theme in THEMES.values():
             self.register_theme(theme)
         self.theme = load_theme(chat.home)
-        self.header = Horizontal(id="top")
+        self.hints = Horizontal(id="hints")
+        self.keys_button = Button("? 快捷键", id="keys", compact=True)
         self.inbox_button = Button(
             "未读", id="inbox", tooltip="打开收件箱 · /inbox", compact=True
         )
         self.inbox_button.display = False
         self.theme_button = Button(
-            f"F2 {LABELS[self.theme]} ▾", id="theme", tooltip="切换主题", compact=True
+            "F2 主题", id="theme", tooltip="切换主题", compact=True
         )
         self.turn: Worker | None = None
         self._answered = False
-        self.transcript = VerticalScroll(id="messages")
+        self.thread = VerticalGroup(id="thread")
+        self.transcript = VerticalScroll(self.thread, id="messages")
         self.editor = Composer(
             Menu("tui", chat.home, chat.skill_activation),
-            placeholder=" 输入消息…",
             id="prompt",
             highlight_cursor_line=False,
         )
-        self.status = Static(markup=False, id="status")
+        self.status = Status(markup=False, id="status")
+        self.model_label = Static(markup=False, id="current-model")
+        self.latest_button = Button(
+            "↓ 回到最新", id="latest", compact=True, tooltip="Ctrl+End 回到最新消息"
+        )
+        self.latest_button.display = False
+        self.guide = VerticalScroll(Static(id="key-reference"), id="guide")
+        self.guide.display = False
         self.session_label = Static(markup=False, id="session")
         self.review_label = Static(markup=False, id="review-count")
         self.review_label.tooltip = "Ctrl+P 审核技能提案"
         self.send_button = Button(
-            "发送 ↵", id="send", compact=True, tooltip="Enter 发送，Ctrl+J 换行"
+            "❯", id="send", compact=True, tooltip="Enter 发送，Ctrl+J 换行"
         )
 
     def compose(self) -> ComposeResult:
-        with self.header:
-            yield Static("✦ Lepus", id="brand")
-            yield Static("·", id="separator")
-            yield self.session_label
-            yield self.review_label
-            yield self.inbox_button
-            yield self.theme_button
         with Center(id="reader"), Vertical(id="conversation"):
             yield self.transcript
-            yield self.editor.suggestions
-            with Horizontal(id="compose") as box:
-                box.border_subtitle = "· ˚ ✧"
-                yield Static("›", id="chevron")
-                yield self.editor
-                yield self.send_button
             yield self.status
-        yield Shortcuts()
-
-    def get_key_display(self, binding: Binding) -> str:
-        if binding.key.startswith("ctrl+"):
-            width = self.size.width
-            prefix = "Ctrl+" if width >= 104 or 48 <= width < 72 else "^"
-            return prefix + binding.key[-1].upper()
-        return super().get_key_display(binding)
+            with Horizontal(id="compose") as box:
+                box.border_title = "·─✦ ·"
+                yield self.send_button
+                yield self.editor
+            yield self.editor.suggestions
+            yield self.guide
+            with self.hints:
+                yield self.keys_button
+                yield Button("/ 命令", id="slash", compact=True)
+                yield self.session_label
+                yield self.review_label
+                yield self.inbox_button
+                yield Button("Ctrl+S 会话", id="sessions", compact=True)
+                yield self.theme_button
+                yield self.model_label
+                yield self.latest_button
 
     def on_resize(self, event: events.Resize) -> None:
         self.editor.suggestions.paint_menu(event.size)
-        self.header.set_class(event.size.width < 40, "minimal")
-        self.refresh_bindings()
+        self.hints.set_class(event.size.width < 40, "minimal")
+        self.call_after_refresh(self._position_changed)
+        if self.guide.display:
+            self.call_after_refresh(self._paint_guide)
 
     async def on_mount(self) -> None:
         self.console.push_theme(markdown_theme(self.current_theme))
         self.theme_changed_signal.subscribe(self, self._restyle)
         self.editor.cursor_blink = False
+        self.watch(self.transcript, "scroll_y", self._position_changed)
+        self.watch(self.transcript, "virtual_size", self._position_changed)
         if self.animation_level == "full":
             self.set_interval(0.125, self._advance_frame)
         await self._render_session()
@@ -207,12 +219,19 @@ class LepusApp(App[None]):
         self.push_screen(SetupDialog(form), finish)
 
     def _start_model(self, request: Request) -> None:
-        self.chat.maintenance.cancel()
         self.status.update("正在处理模型设置…")
+        self._start_job(self._manage_model(request), "model")
+
+    def _start_job(self, job: Coroutine[Any, Any, None], name: str) -> None:
+        self.chat.maintenance.cancel()
+        self.guide.display = False
         self.theme_button.disabled = True
-        self.send_button.label = "中断"
+        self.send_button.label = "■"
+        self.hints.add_class("working")
+        self.keys_button.label = "Esc 中断"
+        self.send_button.tooltip = "Esc 中断"
         self._answered = False
-        self.turn = self.run_worker(self._manage_model(request), name="model")
+        self.turn = self.run_worker(job, name=name)
         self.refresh_bindings()
 
     async def _manage_model(self, request: Request) -> None:
@@ -254,12 +273,12 @@ class LepusApp(App[None]):
 
     def _restyle(self, theme: Theme) -> None:
         self.editor.suggestions.paint_menu()
-        self.theme_button.label = f"F2 {LABELS[theme.name]} ▾"
+        self.theme_button.tooltip = f"切换主题 · {LABELS[theme.name]}"
         self.console.pop_theme()
         self.console.push_theme(markdown_theme(theme))
         for reply in self.transcript.query(Static).filter(".assistant"):
             if isinstance(reply.content, Answer):
-                reply.content.code_theme = "monokai" if theme.dark else "friendly"
+                reply.content.code_theme = code_theme(theme)
             reply.refresh()
 
     def action_newline(self) -> None:
@@ -286,7 +305,8 @@ class LepusApp(App[None]):
 
     def _idle(self) -> None:
         self.chat.maintenance.schedule()
-        self._session_title()
+        self._position_changed()
+        self._refresh_model()
         self._review_count()
         self._refresh_inbox()
         if self.chat.settings is None:
@@ -302,7 +322,11 @@ class LepusApp(App[None]):
         else:
             self.status.update("")
         self.theme_button.disabled = False
-        self.send_button.label = "发送 ↵"
+        self.editor.set_prompts(self.chat.history)
+        self.hints.remove_class("working")
+        self.keys_button.label = "? 快捷键"
+        self.send_button.tooltip = "Enter 发送，Ctrl+J 换行"
+        self.send_button.label = "❯"
         self.refresh_bindings()
         self.editor.focus()
 
@@ -336,51 +360,82 @@ class LepusApp(App[None]):
             self.review_label.update("审核暂不可用")
             self.review_label.display = True
 
-    def _session_title(self) -> None:
-        prompt = next((text for role, text in self.chat.history if role == "user"), "")
-        title = Text(" ".join(prompt.split()) or "新会话")
-        title.truncate(42, overflow="ellipsis")
-        self.session_label.update(title.plain)
+    def _refresh_model(self) -> None:
+        model = one_line(self.chat.model)
+        self.model_label.update("·  " + model)
+        for welcome in self.transcript.query(Welcome):
+            if welcome.card.model != model:
+                welcome.card = WelcomeCard.load(self.chat.home, model)
+                welcome.paint(*welcome.size)
+        welcome_visible = bool(self.transcript.query(Welcome))
+        self.editor.placeholder = (
+            "  输入消息，或按 / 查看命令" if welcome_visible else ""
+        )
+        self.query_one("#compose").border_title = "" if welcome_visible else "·─✦ ·"
+        self.hints.set_class(
+            not self.chat.settings
+            or welcome_visible
+            or self.chat.settings.chatgpt_client,
+            "hide-model",
+        )
+
+    def _position_changed(self) -> None:
+        reading = self.transcript.scroll_y < self.transcript.max_scroll_y
+        self.latest_button.display = reading
+        self.hints.set_class(reading, "reading")
+        caption = ""
+        if reading and self.size.width >= 60:
+            for question in self.transcript.query(".user"):
+                if question.region.y >= self.transcript.region.y:
+                    break
+                caption = " ".join(str(question.content).split())
+        self.session_label.update(caption)
 
     async def _render_session(self) -> None:
-        await self.transcript.remove_children()
+        await self.thread.remove_children()
+        self.guide.display = False
         self.transcript.anchor()
         if self.chat.history:
-            for role, content in self.chat.history:
-                await self._append(role, content)
+            for i, (role, content) in enumerate(self.chat.history):
+                await self._append(role, content, self.chat.receipts.get(i))
         else:
-            await self.transcript.mount(Welcome(id="welcome"))
+            await self.thread.mount(
+                Welcome(WelcomeCard.load(self.chat.home, self.chat.model))
+            )
         if self.turn is None:
             self.editor.load_text("")
             self._idle()
 
-    async def _append(self, role: str, text: str) -> None:
-        if role == "assistant":
-            answer = render_answer(text, tui=True)
-            if not self.current_theme.dark:
-                answer.code_theme = "friendly"
-            await self.transcript.mount(
-                Static("✦ Lepus", classes="author"),
-                Static(answer, classes="assistant"),
-            )
-        elif role == "user":
-            await self.transcript.mount(
+    async def _append(
+        self, role: str, text: str, receipt: Receipt | None = None
+    ) -> None:
+        if role in {"user", "assistant"}:
+            if receipt:
+                await self.thread.mount(ToolLine(receipt))
+            if role == "assistant":
+                answer = render_answer(text, tui=True)
+                answer.code_theme = code_theme(self.current_theme)
+                body = Static(answer, classes="assistant")
+                mark = "●"
+            else:
+                body = Static(text, markup=False, classes="user")
+                mark = "❯"
+            await self.thread.mount(
                 HorizontalGroup(
-                    Static(text, markup=False, classes="user"),
-                    Static("你", classes="user-label"),
-                    classes="question",
+                    Static(mark, classes="marker"),
+                    body,
+                    classes="question" if role == "user" else "reply",
                 )
             )
         else:
-            await self.transcript.mount(Static(text, markup=False, classes=role))
+            await self.thread.mount(Static(text, markup=False, classes=role))
 
     def on_click(self, event: events.Click) -> None:
         url = event.style.meta.get("lepus_url")
         if not url or self.turn is not None or len(self.screen_stack) > 1:
             return
         event.stop()
-        self.chat.maintenance.cancel()
-        self.turn = self.run_worker(self._open_link(url), name="open-link")
+        self._start_job(self._open_link(url), "open-link")
 
     async def _open_link(self, url: str) -> None:
         try:
@@ -389,14 +444,57 @@ class LepusApp(App[None]):
             result = str(exc)
         self.notify(result, markup=False)
 
+    def on_composer_guide(self) -> None:
+        self.action_guide()
+
+    def _paint_guide(self) -> None:
+        guide = shortcut_guide(max(1, self.guide.content_size.width - 1), tui=True)
+        self.guide.query_one("#key-reference", Static).update(guide)
+
+    def action_guide(self) -> None:
+        self.guide.display = not self.guide.display
+        if self.guide.display:
+            self.editor.suggestions.display = False
+            self.guide.scroll_home(animate=False)
+            self.call_after_refresh(self._paint_guide)
+        self.editor.focus()
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if event.text_area is self.editor:
+            self.guide.display = False
+
     async def on_composer_submitted(self) -> None:
+        self.guide.display = False
         await self._send()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button is self.inbox_button:
+        if event.button is self.keys_button:
+            if self.turn is not None:
+                self.action_cancel()
+            else:
+                self.action_guide()
+        elif event.button.id == "slash":
+            self.guide.display = False
+            self.editor.focus()
+            if not self.editor.text:
+                self.editor.insert("/", maintain_selection_offset=False)
+            if self.editor.text.startswith("/"):
+                self.call_after_refresh(self.editor.suggestions.sync, self.editor)
+            else:
+                self.push_screen(
+                    SkillDetails(
+                        "本地命令", describe(self.chat, parse("/help", "tui"), "tui")
+                    )
+                )
+        elif event.button.id == "latest":
+            self.action_latest()
+            self.editor.focus()
+        elif event.button.id == "sessions":
             if self.turn is None:
-                self.chat.maintenance.cancel()
-                self.turn = self.run_worker(self._open_inbox(), name="inbox")
+                self.action_sessions()
+        elif event.button is self.inbox_button:
+            if self.turn is None:
+                self._start_job(self._open_inbox(), "inbox")
         elif event.button is self.theme_button:
             if self.turn is None:
                 self.action_appearance()
@@ -520,14 +618,9 @@ class LepusApp(App[None]):
         else:
             self.status.update("当前界面暂不支持此命令")
             return
-        self.chat.maintenance.cancel()
         self.editor.load_text("")
-        self.theme_button.disabled = True
-        self.send_button.label = "中断"
-        self._answered = False
         name = "agent" if request.route in {"task", "prompt"} else request.route
-        self.turn = self.run_worker(task, name=name)
-        self.refresh_bindings()
+        self._start_job(task, name)
 
     async def _everyday(self, line: str) -> None:
         try:
@@ -536,7 +629,7 @@ class LepusApp(App[None]):
             result = str(exc)
         await self.transcript.query("#welcome").remove()
         if line.split(maxsplit=1)[0] == "/search":
-            await self.transcript.mount(
+            await self.thread.mount(
                 Static(search_output(result, tui=True), classes="assistant")
             )
         else:
@@ -709,7 +802,8 @@ class LepusApp(App[None]):
 
     def _show_answer(self, answer: str) -> None:
         self._answered = True
-        self.call_later(self._append, "assistant", answer)
+        receipt = self.chat.receipts.get(len(self.chat.history) - 1)
+        self.call_later(self._append, "assistant", answer, receipt)
 
     async def _respond(self, prompt: str, *, task: TaskRequest | None = None) -> None:
         def resumed(answer: str) -> None:
@@ -719,7 +813,8 @@ class LepusApp(App[None]):
         number = task.resume if task else None
         if number is None:
             await self.transcript.query("#welcome").remove()
-            self.transcript.scroll_end(animate=False)
+            self._refresh_model()
+            self.transcript.anchor()
             await self._append("user", prompt)
         try:
             await self.chat.send(
@@ -766,6 +861,9 @@ class LepusApp(App[None]):
             self._idle()
 
     def action_cancel(self) -> None:
+        if self.guide.display:
+            self.guide.display = False
+            return
         if self.turn is not None:
             self.turn.cancel()
 
@@ -773,7 +871,7 @@ class LepusApp(App[None]):
         if len(self.screen_stack) > 1 and action != "quit":
             return False
         if action == "cancel":
-            return self.turn is not None
+            return self.guide.display or self.turn is not None
         if action in {
             "new",
             "sessions",
@@ -799,6 +897,7 @@ class LepusApp(App[None]):
         self.push_screen(Sessions(sessions, self.chat.session_id), self._resume)
 
     async def _resume(self, session_id: str | None) -> None:
+        self.editor.focus()
         if session_id is None or session_id == self.chat.session_id:
             return
         try:
@@ -807,6 +906,15 @@ class LepusApp(App[None]):
             self.status.update(str(exc))
             return
         await self._render_session()
+
+    def action_excerpt(self) -> None:
+        latest = self.transcript.query(ToolLine)
+        if not latest:
+            self.notify("本会话暂无工具记录")
+            return
+        row = latest.last()
+        row.toggle()
+        self.call_after_refresh(row.scroll_visible, animate=False)
 
     def action_tools(self) -> None:
         try:
@@ -837,11 +945,24 @@ class LepusApp(App[None]):
             self.editor.move_cursor(self.editor.document.end)
         self.editor.focus()
 
+    def action_first(self) -> None:
+        self.transcript.release_anchor()
+        self.transcript.scroll_home(animate=False)
+
+    def action_latest(self) -> None:
+        self.transcript.scroll_end(animate=False)
+
     def action_scroll_up(self) -> None:
-        self.transcript.scroll_page_up(animate=False)
+        if self.guide.display:
+            self.guide.scroll_page_up(animate=False)
+        else:
+            self.transcript.scroll_page_up(animate=False)
 
     def action_scroll_down(self) -> None:
-        self.transcript.scroll_page_down(animate=False)
+        if self.guide.display:
+            self.guide.scroll_page_down(animate=False)
+        else:
+            self.transcript.scroll_page_down(animate=False)
 
     async def action_quit(self) -> None:
         if self.turn is not None:

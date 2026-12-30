@@ -54,16 +54,16 @@ lepus-tui --session atlas
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/chat-graphite.png">
-    <img src="assets/terminal/chat-mint.png" width="780" alt="Atlas 项目对话，Lepus 从 README 第 3 至 5 行找出安装、启动与测试命令">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/chat-ink.png">
+    <img src="assets/terminal/chat-paper.png" width="780" alt="Atlas 项目对话，Lepus 从 README 第 3 至 5 行找出安装、启动与测试命令">
   </picture>
 </p>
 
-<p align="center"><sub>Atlas 示例项目 · <a href="assets/README.md#终端预览">界面与截图说明</a></sub></p>
+<p align="center"><sub>Atlas 示例项目 · <a href="docs/install.md#从-github-安装">GitHub 版</a> · <a href="assets/README.md#终端预览">界面与截图说明</a></sub></p>
 
-按 `Ctrl+T` 查看工具记录。在 Atlas 项目中，Lepus 从 README 第 3 至 5 行找到了三条命令。工具记录中只有读文件的操作，测试还没有运行。你可以继续追问「测试还需要哪些环境变量？」或按 `Ctrl+S` 切换会话。
+按 `Ctrl+O` 展开[工具摘录](assets/terminal/excerpt-ink.png)，按 `Ctrl+T` 查看完整记录。这里 Lepus 读取了 README 第 3 至 5 行，尚未运行测试。可以继续追问「测试还需要哪些环境变量？」或按 `Ctrl+S` 切换会话。
 
-下次在同一目录运行 `lepus`，会自动回到上次选中的会话。用 `lepus --new` 另开对话。
+下次在同一目录运行 `lepus`，会自动回到上次选中的会话。用 `lepus --new` 或 `lepus-tui --new` 另开对话。[欢迎框](assets/terminal/start-ink.png)会在发出第一条问题后收起。空输入框按 `?` 查看快捷键，在 TUI 按 `F2` 切换主题。
 
 ## 常用命令
 

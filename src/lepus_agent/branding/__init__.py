@@ -5,6 +5,15 @@ from importlib.resources import files
 
 from rich.text import Text
 
+# Five rows of the Lepus mark leave room for the model and working folder.
+WELCOME_MARK = (
+    "    ⢀⣴⣿⠟",
+    "  ⢀⣼⡿⣫⣵⣶⣶⠶",
+    "  ⣼⠏⠞⠋⡀  ⣶⠆",
+    " ⢰⠃  ⠈⠻⠁⢀⡠",
+    " ⢾⠷⠿⠿⠿⠿⠟⠋",
+)
+
 _LETTERS = (
     "█    █▀▀  █▀█  █ █  █▀▀",
     "█    █▀▀  █▀▀  █ █  ▀▀█",

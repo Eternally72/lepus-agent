@@ -2,6 +2,7 @@
 
 from rich.segment import Segment
 from rich.style import Style
+from rich.text import Text
 from textual import events, on
 from textual.color import Color
 from textual.geometry import Region
@@ -9,8 +10,10 @@ from textual.message import Message
 from textual.strip import Strip
 from textual.widgets import Static, TextArea
 
-from lepus_agent.branding import terminal_logo
 from lepus_agent.commands.completion import Menu
+from lepus_agent.commands.presentation import input_history
+from lepus_agent.commands.receipts import Receipt
+from lepus_agent.commands.welcome import WelcomeCard
 
 from .completion import Suggestions
 
@@ -35,26 +38,19 @@ class Welcome(Static):
         "   ",
     )
 
+    def __init__(self, card: WelcomeCard) -> None:
+        super().__init__(id="welcome", markup=False)
+        self.card = card
+
     def on_resize(self, event: events.Resize) -> None:
-        width, height = event.size
-        logo = terminal_logo(width, height, caption="今天想做什么？")
-        self.update(logo, layout=False)
-        rows = logo.split("\n", allow_blank=True)
-        margin = (width - max((row.cell_len for row in rows), default=0)) // 2
+        self.paint(event.size.width, event.size.height)
+
+    def paint(self, width: int, height: int) -> None:
+        card = self.card.render(width, height, tui=True)
+        self.update(card, layout=False)
         self._stars = ()
-        if len(rows) < 8 or margin < 9:
-            return
-        top = (height - len(rows)) // 2
-        bottom = top + len(rows) - 1
-        # Each star has three cells of its own and a different phase offset.
-        self._stars = (
-            (0, bottom - 2, 0),
-            (margin // 2 - 1, bottom - 1, 4),
-            (margin - 4, top + 3, 6),
-            (width - margin + 1, top + 2, 9),
-            (width - margin // 2 - 2, top + 1, 5),
-            (width - 3, bottom - 3, 2),
-        )
+        if width >= 70 and height >= 9:
+            self._stars = ((3, 5, 0), (int(width * 0.44) - 5, 1, 5))
 
     def advance(self) -> None:
         if self._stars:
@@ -74,12 +70,80 @@ class Welcome(Static):
         return line
 
 
+class ToolLine(Static):
+    """One compact row in its original turn, with a local, opt-in excerpt."""
+
+    def __init__(self, receipt: Receipt):
+        super().__init__(classes="receipt", markup=False)
+        self.receipt = receipt
+        self.expanded = False
+        self.tooltip = "点击或按 Ctrl+O 展开最近一次工具摘录，Ctrl+T 查看完整记录"
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.paint()
+
+    def paint(self) -> None:
+        heading = self.receipt.heading(
+            self.size.width, expanded=self.expanded, tui=True
+        )
+        text = Text.assemble(("● ", "dim"), heading)
+        if self.expanded:
+            text.append("\n  " + self.receipt.result.replace("\n", "\n  "), style="dim")
+            text.append("\n  Ctrl+T 完整记录", style="dim")
+        self.update(text)
+
+    def toggle(self) -> None:
+        self.expanded = not self.expanded
+        self.paint()
+
+    def on_click(self, event: events.Click) -> None:
+        self.toggle()
+        event.stop()
+
+
+class Status(Static):
+    """Leave the full row to the conversation while idle."""
+
+    def update(self, content: str | Text = "", *, layout: bool = True) -> None:
+        self.display = bool(content)
+        super().update(content, layout=layout)
+
+
 class Composer(TextArea):
     def __init__(self, menu: Menu, **kwargs):
         super().__init__(**kwargs)
         self.suggestions = Suggestions(menu)
+        self._prompts: list[str] = []
+        self._recall_index = 0
+
+    def set_prompts(self, history: list[tuple[str, str]]) -> None:
+        self._prompts = input_history(history)
+        self._recall_index = len(self._prompts)
+
+    def _recall(self, step: int) -> bool:
+        """Only browse from a blank line. Leave ordinary cursor movement intact."""
+        end = len(self._prompts)
+
+        if not self.text:
+            self._recall_index = end
+        elif (
+            self._recall_index == end
+            or self.text != self._prompts[self._recall_index]
+            or self.cursor_location != self.document.end
+        ):
+            return False
+        index = self._recall_index + step
+        if not 0 <= index <= end:
+            return False
+        self._recall_index = index
+        self.load_text(self._prompts[index] if index < end else "")
+        self.move_cursor(self.document.end)
+        return True
 
     class Submitted(Message):
+        pass
+
+    class Guide(Message):
         pass
 
     pulse = 0
@@ -124,6 +188,11 @@ class Composer(TextArea):
         )
 
     def on_key(self, event: events.Key) -> None:
+        if event.character == "?" and not self.text:
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Guide())
+            return
         if event.key in {
             "up",
             "down",
@@ -133,6 +202,14 @@ class Composer(TextArea):
             "space",
             "escape",
         } and self.suggestions.handle(self, event.key):
+            event.stop()
+            event.prevent_default()
+            return
+        if (
+            event.key in ("up", "down")
+            and self.selection.is_empty
+            and self._recall(-1 if event.key == "up" else 1)
+        ):
             event.stop()
             event.prevent_default()
             return

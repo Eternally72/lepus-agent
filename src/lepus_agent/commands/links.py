@@ -3,9 +3,10 @@
 import re
 
 from markdown_it.token import Token
-from rich.markdown import Markdown
+from rich.markdown import CodeBlock, Markdown
 from rich.segment import Segment
 from rich.style import Style
+from rich.syntax import ANSISyntaxTheme, Syntax
 from rich.text import Text
 
 from lepus_agent.shared.links import bare_links
@@ -53,9 +54,39 @@ def _style(destination: str, tui: bool) -> Style:
     return Style(underline=True, link=url)
 
 
+_MONO = ANSISyntaxTheme(
+    {
+        ("Keyword",): Style(bold=True),
+        ("Name", "Builtin"): Style(bold=True),
+        ("Comment",): Style(dim=True),
+    }
+)
+
+
+class _CodeBlock(CodeBlock):
+    """Use a thin rail and the terminal's own background for neutral palettes."""
+
+    def __rich_console__(self, console, options):
+        if self.theme != "mono":
+            yield from super().__rich_console__(console, options)
+            return
+        code = Syntax(
+            str(self.text).rstrip(), self.lexer_name, theme=_MONO, word_wrap=True
+        )
+        rail = Segment("│ ", Style(dim=True))
+        for line in console.render_lines(
+            code, options.update(width=max(1, options.max_width - 2))
+        ):
+            yield rail
+            yield from line
+            yield Segment.line()
+
+
 class Answer(Markdown):
+    elements = Markdown.elements | {"fence": _CodeBlock, "code_block": _CodeBlock}
+
     def __init__(self, text: str, *, tui: bool):
-        super().__init__(_CONTROL.sub("", text))
+        super().__init__(_CONTROL.sub("", text), code_theme="mono")
         self.tui = tui
         for block in self.parsed:
             if block.type == "inline" and block.children:
