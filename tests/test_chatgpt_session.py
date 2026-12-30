@@ -1,7 +1,11 @@
 import asyncio
+import time
 import unittest
+from datetime import datetime
+from unittest.mock import patch
 
 import httpx2
+import jwt
 
 from lepus_agent.provider.base import ProviderError
 from lepus_agent.provider.chatgpt.accounts import load
@@ -13,6 +17,64 @@ TOKEN = "https://auth.openai.com/api/accounts/oauth/token"
 
 
 class SessionTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
+    async def test_new_identity_is_verified_again_locally_without_reusing_the_refresh_token(
+        self,
+    ):
+        self.token_fields["expires_in"] = 1
+        account = await sign_in(self.home, self.browser)
+        self.requests.clear()
+        now = int(time.time())
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.fromtimestamp(now, tz)
+
+        async def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def renewal(**updates):
+            claims = {
+                "iss": "https://auth.openai.com",
+                "aud": self.issued,
+                "sub": account.subject,
+                "iat": int(now) + 1,
+                "exp": int(now) + 3600,
+            } | updates
+            identity = jwt.encode(
+                claims, self.key, algorithm="RS256", headers={"kid": "test"}
+            )
+            return httpx2.Response(
+                200,
+                json={
+                    "expires_in": 3600,
+                    "access_token": "renewed",
+                    "refresh_token": "rotated",
+                    "id_token": identity,
+                },
+            )
+
+        with (
+            patch("jwt.api_jwt.datetime", Clock),
+            patch("asyncio.sleep", side_effect=advance),
+        ):
+            for updates in (
+                {"nbf": int(now) + 120},
+                {"exp": int(now)},
+                {"aud": "other"},
+            ):
+                with self.subTest(updates=updates):
+                    self.extra[TOKEN] = lambda _, values=updates: renewal(**values)
+                    with self.assertRaises(ProviderError):
+                        await access_token(self.home, self.issued)
+                    self.assertEqual(load(self.home).find(self.issued), account)
+            self.requests.clear()
+            self.extra[TOKEN] = lambda _: renewal()
+            self.assertEqual(await access_token(self.home, self.issued), "renewed")
+        self.assertEqual(load(self.home).find(self.issued).refresh_token, "rotated")
+        self.assertEqual([r.method for r in self.requests], ["POST", "GET"])
+
     async def test_refresh_is_serialized_and_rotated_once(self):
         self.token_fields["expires_in"] = 15
         a = await sign_in(self.home, self.browser)
@@ -44,8 +106,6 @@ class SessionTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         async def delayed(transport, request):
             await asyncio.sleep(0.03)
             return await self.serve(request)
-
-        from unittest.mock import patch
 
         with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", delayed):
             tokens = await asyncio.gather(

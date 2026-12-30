@@ -1,5 +1,6 @@
 """Public-client token exchange and verification for ChatGPT plan access."""
 
+import asyncio
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -57,14 +58,28 @@ async def _identity(http, token, client_id, nonce):
         and k.get("alg", "RS256") == "RS256"
         and k.get("use", "sig") == "sig"
     ]
-    claims = jwt.decode(
-        token,
-        jwt.PyJWK.from_dict(key, algorithm="RS256").key,
-        algorithms=["RS256"],
-        audience=client_id,
-        issuer=ISSUER,
-        options={"require": ["iss", "sub", "aud", "exp", "iat"]},
-    )
+    public_key = jwt.PyJWK.from_dict(key, algorithm="RS256").key
+    # A freshly issued ID token can arrive just before its iat/nbf. Wait
+    # locally so expiry stays strict and a rotating grant is exchanged once.
+    for delay in (0, 0.5, 1, 2, 4):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            claims = jwt.decode(
+                token,
+                public_key,
+                algorithms=["RS256"],
+                audience=client_id,
+                issuer=ISSUER,
+                options={"require": ["iss", "sub", "aud", "exp", "iat"]},
+            )
+            break
+        except jwt.ImmatureSignatureError:
+            continue
+    else:
+        raise ProviderError(
+            "ChatGPT 登录凭据尚未生效，请核对系统时间后使用 /login 重新登录"
+        )
     if (nonce and claims.get("nonce") != nonce) or claims.get(
         "azp", client_id
     ) != client_id:
@@ -84,6 +99,7 @@ async def exchange(form: dict, previous: Account | None, nonce: str | None) -> A
         async with transport.client(ISSUER) as http:
             response = await http.post(TOKEN_URL, data=form)
             _check_status(response)
+            received_at = time.time()
             body = response.json()
             refresh = nonce is None and previous is not None
             if refresh and "id_token" not in body:
@@ -108,7 +124,7 @@ async def exchange(form: dict, previous: Account | None, nonce: str | None) -> A
                 claims["sub"],
                 claims.get("email", ""),
                 body.get("scope", previous.scopes if refresh else ""),
-                time.time() + body["expires_in"],
+                received_at + body["expires_in"],
                 body["access_token"],
                 body.get("refresh_token", previous.refresh_token if refresh else ""),
                 identity,
