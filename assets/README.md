@@ -21,21 +21,21 @@ Lepus 是天兔座的拉丁名。从左下的圆点出发，沿两段断线，�
 | 项目头像 | [黑底白标](icons/avatar.png) · 512 × 512，四角留出圆形裁切空间 |
 | 标签页和小图标 | [SVG](icons/icon.svg) · [32 px](icons/icon-32.png) · [16 px](icons/icon-16.png)，省去断线并放大星点 |
 | GitHub 链接分享 | [社交预览图](social-preview.png) · 1280 × 640 |
-| README 终端预览 | [欢迎页](terminal/start-ink.png) · [对话](terminal/chat-ink.png) · [工具摘录](terminal/excerpt-ink.png) |
+| README 终端预览 | [CLI](terminal/cli-ink.png) · [新会话](terminal/start-ink.png) · [TUI 对话](terminal/chat-ink.png) · [工具摘录](terminal/excerpt-ink.png) |
 
 缩放时保持宽高比，在四周至少留出一颗四角星的宽度。修改轮廓时从 `brand/` 下的 SVG 开始，同时更新反白版本。小图标单独调整了笔画和间距。
 
 ## 终端预览
 
-首页按系统配色显示[墨黑](terminal/chat-ink.png)或[素白](terminal/chat-paper.png)主题。打开[新会话](terminal/start-ink.png)时可以看到最近的对话，发送第一条消息后欢迎框收起。在对话中按 `Ctrl+O` 展开[工具摘录](terminal/excerpt-ink.png)。
+首页按系统配色显示[墨黑](terminal/chat-ink.png)或[素白](terminal/chat-paper.png)主题。[CLI](terminal/cli-ink.png) 保留原生滚动记录。TUI 将输入框固定在底部，按 `Ctrl+O` 展开[工具摘录](terminal/excerpt-ink.png)。
 
-截图来自 96 × 24 终端。Atlas 项目、会话标题和模型回复为固定测试数据，工具内容来自 `read_file` 实际读取的 README。更新截图时请同时检查浅色和深色主题，去除个人路径、会话内容和凭据。
+截图按 96 列终端排版，来自 CLI 的终端输出和 Textual 的渲染结果。Atlas 项目和模型回复为固定测试数据，工具内容来自 `read_file` 实际读取的 README。更新截图时请同时检查浅色和深色主题，去除个人路径、会话内容和凭据。
 
 仓库中保留了 v1.0.0 的[薄荷](terminal/chat-mint.png)与[石墨](terminal/chat-graphite.png)界面，便于与已发布版本核对。
 
 ## 终端标识
 
-CLI 和 TUI 共用[五行星轨标识](../src/lepus_agent/branding/__init__.py)和[欢迎框排版](../src/lepus_agent/commands/welcome.py)。宽窗口并排展示标识与最近会话。窄窗口省去点阵，优先保留项目与模型信息。点阵依赖等宽字体的盲文字符支持。
+CLI 和 TUI 共用[三行星轨标识](../src/lepus_agent/branding/__init__.py)和[开场排版](../src/lepus_agent/commands/welcome.py)。[新会话](terminal/start-ink.png)显示模型和工作目录。窄窗口省去点阵，优先保留文字。点阵依赖等宽字体的盲文字符支持。
 
 完整的终端标识仍随 Python 包安装，包括[完整点阵](../src/lepus_agent/branding/mark.txt)、[紧凑点阵](../src/lepus_agent/branding/compact.txt)和 [ASCII 版](../src/lepus_agent/branding/ascii.txt)。
 

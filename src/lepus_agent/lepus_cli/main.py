@@ -31,6 +31,7 @@ from lepus_agent.lepus_cli.setup import configure, interactive
 from lepus_agent.lepus_cli.surface import (
     Transcript,
     choose_session,
+    show_approval,
     show_welcome,
     terminal_console,
 )
@@ -58,12 +59,7 @@ from lepus_agent.tools import ToolCall, ToolPolicy
 async def _confirm_local(question: str, details: str) -> bool:
     if not (sys.stdin.isatty() and sys.stderr.isatty()):
         return False
-    print(
-        f"{question}\n{details}\n仅本次允许 [y/N] ",
-        file=sys.stderr,
-        end="",
-        flush=True,
-    )
+    show_approval(question, details)
     return sys.stdin.readline().strip().casefold() in {"y", "yes", "是"}
 
 
@@ -165,7 +161,9 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
 
         edit(PersonalDocument(chat, target))
     elif request.route == "everyday":
-        result = asyncio.run(everyday(line, chat.overrides, _confirm))
+        result = asyncio.run(
+            everyday(line, chat.overrides, lambda call: _confirm(call, chat.home))
+        )
         if command == "/search" and sys.stdout.isatty():
             Console().print(search_output(result, tui=False))
         else:
@@ -202,7 +200,7 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
             if command == "/new":
                 print("已新建会话", file=sys.stderr)
             else:
-                show_welcome(chat, editable=True)
+                show_welcome(chat)
         else:
             print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     elif request.route == "skills":
@@ -283,11 +281,11 @@ def _interactive(chat: Conversation, trace: bool) -> int:
             menu = Menu("cli", chat.home, chat.skill_activation)
             prompt = command_prompt(menu, chat=chat)
     if terminal:
-        show_welcome(chat, editable=prompt is not None)
+        show_welcome(chat)
     else:
         print(f"Lepus  ·  {chat.model}  ·  /help 查看命令", file=sys.stderr)
         print(f"会话 ID：{chat.session_id}", file=sys.stderr)
-    if chat.settings and chat.settings.chatgpt_client:
+    if not prompt and chat.settings and chat.settings.chatgpt_client:
         print(USAGE, file=sys.stderr)
     if chat.configuration_error:
         print(chat.configuration_error, file=sys.stderr)

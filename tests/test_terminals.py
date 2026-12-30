@@ -1369,9 +1369,8 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(main(), 0)
                 self.assertNotIn("Lepus Agent", out.getvalue())
                 self.assertEqual("Lepus Agent" in err.getvalue(), interactive)
-                self.assertEqual(
-                    "最近会话" in err.getvalue(), interactive and term == "xterm"
-                )
+                self.assertNotIn("最近会话", err.getvalue())
+                self.assertEqual("✦" in err.getvalue(), interactive and term == "xterm")
 
     def test_terminal_logo_fits_long_project_names_and_small_windows(self):
         for width, height in ((80, 24), (40, 8), (32, 8), (7, 1), (0, 0)):
@@ -1385,13 +1384,13 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         app = LepusApp(Conversation("empty", {}))
         async with app.run_test(size=(88, 24)) as pilot:
             welcome = app.query_one("#welcome")
-            for width, height, rows in ((88, 24, 9), (50, 19, 8), (34, 16, 3)):
+            for width, height in ((88, 24), (50, 19), (34, 16)):
                 await pilot.resize_terminal(width, height)
                 await pilot.pause()
-                self.assertEqual(len(welcome.content.plain.splitlines()), rows)
+                self.assertEqual(len(welcome.content.plain.splitlines()), 3)
                 self.assertIn("Lepus Agent", welcome.content.plain)
                 self.assertIn(Path.cwd().name, welcome.content.plain)
-                self.assertEqual("最近会话" in welcome.content.plain, width >= 40)
+                self.assertEqual("✦" in welcome.content.plain, width >= 40)
                 for line in welcome.content.plain.splitlines():
                     self.assertLessEqual(cell_len(line), welcome.size.width)
 
@@ -1474,7 +1473,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         app = LepusApp(Conversation(None, {}))
         app.animation_level = "none"
         async with app.run_test() as pilot:
-            self.assertIn("▎ 输入消息", app.editor.render_line(0).text)
+            self.assertEqual(app.editor.render_line(0).text.strip(), "▎")
             await pilot.pause(0.55)
             self.assertEqual(app.editor.pulse, 0)
             self.assertEqual(app.query_one("#welcome").phase, 0)

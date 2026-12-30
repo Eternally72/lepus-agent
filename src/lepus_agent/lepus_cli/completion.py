@@ -1,7 +1,6 @@
 """The native terminal keeps the conversation. Only the active prompt is redrawn."""
 
 from collections.abc import Callable
-from functools import lru_cache
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
@@ -18,11 +17,10 @@ from rich.text import Text
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.presentation import (
     input_history,
-    one_line,
     shortcut_guide,
     suggestion_rows,
 )
-from lepus_agent.commands.welcome import WelcomeCard
+from lepus_agent.commands.welcome import model_label
 from lepus_agent.terminal import Conversation
 
 
@@ -48,8 +46,7 @@ def command_prompt(
 ) -> Callable[[], str]:
     menu = menu or Menu("cli")
     bindings = KeyBindings()
-    card: WelcomeCard | None = None
-    shown = ""
+    initial_model = model_label(chat) if chat and not chat.history else ""
     current_session = ""
     panel = ""
 
@@ -68,22 +65,21 @@ def command_prompt(
 
     def choices(width: int, height: int) -> FormattedText:
         rows = FormattedText()
-        for item, selected in suggestion_rows(menu, width, max(1, min(6, height - 6))):
+        for item, selected in suggestion_rows(
+            menu, width - 1, max(1, min(6, height - 6))
+        ):
             text = ("❯ " if selected else "  ") + item.plain
+            rows.append(("", " "))
             rows.append(
-                ("bold reverse" if selected else "", set_cell_size(text, width) + "\n")
+                (
+                    "bold reverse" if selected else "",
+                    set_cell_size(text, width - 1) + "\n",
+                )
             )
-        hint = f"  {menu.index + 1}/{len(menu.items)}   ↑↓ 选择    Tab 补全    Esc 关闭"
+        keys = "↑↓  Tab  Esc" if width < 40 else "↑↓ 选择   Tab 补全   Esc 关闭"
+        hint = f"   {menu.index + 1}/{len(menu.items)}   {keys}"
         rows.append(("dim", set_cell_size(hint, width)))
         return rows
-
-    @lru_cache(maxsize=2)
-    def welcome(width: int, height: int) -> FormattedText:
-        return (
-            _fragments(card.render(width, height, tui=False))
-            if card
-            else FormattedText()
-        )
 
     def message() -> FormattedText:
         app = get_app()
@@ -102,36 +98,42 @@ def command_prompt(
             elif panel == "tools":
                 record = chat.latest_receipt if chat else None
                 if record:
+                    rows.append(("dim", " ● "))
                     rows.extend(
-                        _fragments(record.heading(width, expanded=True, tui=False))
+                        _fragments(record.heading(width - 3, hint="Ctrl+O 收起"))
                     )
                     rows.append(("", "\n"))
                     for line in record.result.splitlines()[
                         : max(1, min(size.rows - 6, 6))
                     ]:
-                        rows.append(("dim", set_cell_size("  " + line, width) + "\n"))
+                        rows.append(
+                            ("dim", set_cell_size("     " + line, width) + "\n")
+                        )
                 else:
                     rows.append(("dim", "  本会话暂无工具记录\n"))
-            elif card and size.rows >= 8:
-                rows.extend(welcome(width, size.rows - 6))
-                rows.append(("", "\n\n"))
             if size.rows > 4:
-                tail = " ·─✦ · ──" if width > 32 and not card else ""
-                rows.append(("dim", "─" * (width - len(tail)) + tail + "\n"))
+                rows.append(("dim", " " + "─" * (width - 1) + "\n"))
         rows.append(("bold", " ❯ "))
         return rows
 
     def footer() -> FormattedText:
         size = get_app().output.get_size()
         width = max(1, size.columns - 1)
-        rows = FormattedText([("dim", "─" * width + "\n")])
+        rows = FormattedText([("dim", " " + "─" * (width - 1) + "\n")])
         if active():
             rows.extend(choices(width, size.rows))
         else:
-            keys = " Esc 返回" if panel else " ? 快捷键   / 命令"
-            model = one_line(chat.model) if chat and not card else ""
-            if model and Text(keys + model).cell_len + 4 <= width:
-                keys = set_cell_size(keys, width - Text(model).cell_len - 1) + model
+            keys = "   Esc 返回" if panel else "   ? 快捷键   / 命令"
+            if chat and not panel:
+                if chat.latest_receipt and width >= 72:
+                    keys += "   Ctrl+O 摘录"
+                model = model_label(chat)
+                if not chat.history and model == initial_model:
+                    model = "/model 切换"
+                if chat.settings and chat.settings.chatgpt_client:
+                    model += "   /usage 用量"
+                if Text(keys + model).cell_len + 4 <= width:
+                    keys = set_cell_size(keys, width - Text(model).cell_len - 1) + model
             rows.append(("dim", set_cell_size(keys, width)))
         return rows
 
@@ -173,11 +175,6 @@ def command_prompt(
     bind("s-tab", "shift+tab")
     session: PromptSession[str] = PromptSession(
         message,
-        placeholder=lambda: (
-            FormattedText([("dim", "  输入消息，或按 / 查看命令")])
-            if card and not panel and get_app().output.get_size().columns >= 36
-            else ""
-        ),
         prompt_continuation=lambda width, _line, _wrap: " " * width,
         key_bindings=bindings,
         erase_when_done=True,
@@ -197,7 +194,7 @@ def command_prompt(
     session.default_buffer.on_text_changed += close_on_edit
 
     def read() -> str:
-        nonlocal card, shown, panel, current_session
+        nonlocal panel, current_session
         if chat and current_session != chat.session_id:
             current_session = chat.session_id
             session.default_buffer.history = InMemoryHistory(
@@ -205,17 +202,6 @@ def command_prompt(
             )
         panel = ""
         menu.update("", 0)
-        welcome.cache_clear()
-        card = None
-        if chat and not chat.history and chat.session_id != shown:
-            card = WelcomeCard.load(chat.home, chat.model)
-        line = session.prompt()
-        if (
-            chat
-            and line.strip()
-            and (not line.startswith("/") or line.startswith("//"))
-        ):
-            shown = chat.session_id
-        return line
+        return session.prompt()
 
     return read

@@ -32,7 +32,7 @@ from lepus_agent.commands.presentation import one_line, shortcut_guide
 from lepus_agent.commands.receipts import Receipt
 from lepus_agent.commands.registry import Request, parse
 from lepus_agent.commands.setup import ModelSetup
-from lepus_agent.commands.welcome import WelcomeCard
+from lepus_agent.commands.welcome import WelcomeCard, model_label
 from lepus_agent.events import RunEvent
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import execute, parse_slash
@@ -71,7 +71,7 @@ from .models import ModelPrompts, usage_link
 from .personal import PersonalEditor
 from .setup import SetupDialog
 from .streaming import LiveTurn
-from .surface import Composer, Status, ToolLine, Welcome
+from .surface import Composer, HintBar, Status, ToolLine, Welcome
 from .themes import (
     LABELS,
     THEMES,
@@ -113,12 +113,11 @@ class LepusApp(App[None]):
         for theme in THEMES.values():
             self.register_theme(theme)
         self.theme = load_theme(chat.home)
-        self.hints = Horizontal(id="hints")
+        self.hints = HintBar(id="hints")
         self.keys_button = Button("? 快捷键", id="keys", compact=True)
         self.inbox_button = Button(
             "未读", id="inbox", tooltip="打开收件箱 · /inbox", compact=True
         )
-        self.inbox_button.display = False
         self.theme_button = Button(
             "F2 主题", id="theme", tooltip="切换主题", compact=True
         )
@@ -126,6 +125,7 @@ class LepusApp(App[None]):
         self._answered = False
         self.thread = VerticalGroup(id="thread")
         self.transcript = VerticalScroll(self.thread, id="messages")
+        self.welcome: Welcome | None = None
         self.editor = Composer(
             Menu("tui", chat.home, chat.skill_activation),
             id="prompt",
@@ -133,12 +133,13 @@ class LepusApp(App[None]):
         )
         self.status = Status(markup=False, id="status")
         self.model_label = Button(
-            "/model 模型", id="current-model", tooltip="切换模型 · /model", compact=True
+            "/model 切换", id="current-model", tooltip="切换模型 · /model", compact=True
         )
+        self.plan_usage = Static(usage_link(), id="plan-usage")
+        self.plan_usage.tooltip = "ChatGPT 套餐用量 · /usage"
         self.latest_button = Button(
             "↓ 回到最新", id="latest", compact=True, tooltip="Ctrl+End 回到最新消息"
         )
-        self.latest_button.display = False
         self.guide = VerticalScroll(Static(id="key-reference"), id="guide")
         self.guide.display = False
         self.session_label = Static(markup=False, id="session")
@@ -147,13 +148,14 @@ class LepusApp(App[None]):
         self.send_button = Button(
             "❯", id="send", compact=True, tooltip="Enter 发送，Ctrl+J 换行"
         )
+        # Compact buttons still reserve a cell on each side of their label.
+        self.send_button.styles.line_pad = 0
 
     def compose(self) -> ComposeResult:
         with Center(id="reader"), Vertical(id="conversation"):
             yield self.transcript
             yield self.status
-            with Horizontal(id="compose") as box:
-                box.border_title = "·─✦ ·"
+            with Horizontal(id="compose"):
                 yield self.send_button
                 yield self.editor
             yield self.editor.suggestions
@@ -161,17 +163,17 @@ class LepusApp(App[None]):
             with self.hints:
                 yield self.keys_button
                 yield Button("/ 命令", id="slash", compact=True)
+                yield Button("Ctrl+S 会话", id="sessions", compact=True)
+                yield self.theme_button
                 yield self.session_label
                 yield self.review_label
                 yield self.inbox_button
-                yield Button("Ctrl+S 会话", id="sessions", compact=True)
-                yield self.theme_button
                 yield self.model_label
+                yield self.plan_usage
                 yield self.latest_button
 
     def on_resize(self, event: events.Resize) -> None:
         self.editor.suggestions.paint_menu(event.size)
-        self.hints.set_class(event.size.width < 40, "minimal")
         self.call_after_refresh(self._position_changed)
         if self.guide.display:
             self.call_after_refresh(self._paint_guide)
@@ -233,6 +235,7 @@ class LepusApp(App[None]):
         self.send_button.label = "■"
         self.hints.add_class("working")
         self.keys_button.label = "Esc 中断"
+        self.hints.fit()
         self.send_button.tooltip = "Esc 中断"
         self._answered = False
         self.turn = self.run_worker(job, name=name)
@@ -272,11 +275,11 @@ class LepusApp(App[None]):
         if (
             self.editor.pulse % 4 == 0
             and not self.editor.text
+            and self.welcome is not None
             and not self.chat.history
             and self.turn is None
         ):
-            for welcome in self.transcript.query(Welcome):
-                welcome.advance()
+            self.welcome.advance()
 
     def _restyle(self, theme: Theme) -> None:
         self.editor.suggestions.paint_menu()
@@ -312,26 +315,19 @@ class LepusApp(App[None]):
 
     def _idle(self) -> None:
         self.chat.maintenance.schedule()
-        self._position_changed()
         self._refresh_model()
+        self._position_changed()
         self._review_count()
         self._refresh_inbox()
         if self.chat.settings is None:
             self.status.update(f"{self.chat.configuration_error} · /setup 配置")
-        elif self.chat.settings.chatgpt_client:
-            self.status.update(
-                Text.assemble(
-                    "ChatGPT 套餐 · " + self.chat.model + "    ",
-                    usage_link(),
-                    "  /usage",
-                )
-            )
         else:
             self.status.update("")
         self.theme_button.disabled = False
         self.editor.set_prompts(self.chat.history)
         self.hints.remove_class("working")
         self.keys_button.label = "? 快捷键"
+        self.hints.fit()
         self.send_button.tooltip = "Enter 发送，Ctrl+J 换行"
         self.send_button.label = "❯"
         self.refresh_bindings()
@@ -341,9 +337,10 @@ class LepusApp(App[None]):
         if self.turn is not None:
             return
         count = len(self.chat.unread_notices())
-        self.inbox_button.display = bool(count)
+        self.hints.set_class(bool(count), "unread")
         if count:
             self.inbox_button.label = f"未读 {count}" if count <= 20 else "未读 20+"
+        self.hints.fit()
 
     async def _open_inbox(self) -> None:
         if notices := self.chat.unread_notices():
@@ -355,42 +352,40 @@ class LepusApp(App[None]):
         try:
             if not self.chat.learning_policy().observing:
                 self.review_label.update("")
-                self.review_label.display = False
+                self.hints.remove_class("pending")
                 return
             count = 0
             if (self.chat.home / STATE_FILE).is_file():
                 with open_registry(self.chat.home) as registry:
                     count = len(proposals(registry, pending_only=True))
             self.review_label.update(f"待审 {count}")
-            self.review_label.display = count > 0
+            self.hints.set_class(count > 0, "pending")
         except TURN_ERRORS:
             self.review_label.update("审核暂不可用")
-            self.review_label.display = True
+            self.hints.add_class("pending")
+        finally:
+            self.hints.fit()
 
     def _refresh_model(self) -> None:
-        model = one_line(self.chat.model)
-        for welcome in self.transcript.query(Welcome):
-            if welcome.card.model != model:
-                welcome.card = WelcomeCard.load(self.chat.home, model)
-                welcome.paint(*welcome.size)
-        welcome_visible = bool(self.transcript.query(Welcome))
-        self.editor.placeholder = (
-            "  输入消息，或按 / 查看命令" if welcome_visible else ""
-        )
-        self.query_one("#compose").border_title = "" if welcome_visible else "·─✦ ·"
-        self.model_label.label = (
-            "/model 模型"
-            if welcome_visible
-            or not self.chat.settings
-            or self.chat.settings.chatgpt_client
-            else Text(f"{model} ▾")
+        if self.welcome and self.welcome.card.model != model_label(self.chat):
+            self.welcome.card = WelcomeCard.current(self.chat)
+            self.welcome.paint()
+        self.hints.set_class(
+            bool(self.chat.settings and self.chat.settings.chatgpt_client), "plan"
         )
         self.hints.set_class(not self.chat.settings, "hide-model")
 
     def _position_changed(self) -> None:
         reading = self.transcript.scroll_y < self.transcript.max_scroll_y
-        self.latest_button.display = reading
         self.hints.set_class(reading, "reading")
+        # Avoid leaving a clipped fragment of the mark above the first message.
+        intro = self.welcome
+        if intro:
+            intro.visible = self.transcript.scroll_y <= intro.virtual_region.y
+        label = "/model 切换" if intro and intro.visible else model_label(self.chat)
+        if label != str(self.model_label.label):
+            self.model_label.label = Text(label)
+        self.hints.fit()
         caption = ""
         if reading and self.size.width >= 60:
             for question in self.transcript.query(".user"):
@@ -401,15 +396,15 @@ class LepusApp(App[None]):
 
     async def _render_session(self) -> None:
         await self.thread.remove_children()
+        self.welcome = None
         self.guide.display = False
         self.transcript.anchor()
         if self.chat.history:
             for i, (role, content) in enumerate(self.chat.history):
                 await self._append(role, content, self.chat.receipts.get(i))
         else:
-            await self.thread.mount(
-                Welcome(WelcomeCard.load(self.chat.home, self.chat.model))
-            )
+            self.welcome = Welcome(WelcomeCard.current(self.chat))
+            await self.thread.mount(self.welcome)
         if self.turn is None:
             self.editor.load_text("")
             self._idle()
@@ -640,7 +635,6 @@ class LepusApp(App[None]):
             result = await everyday(line, self.chat.overrides, self._confirm)
         except TURN_ERRORS as exc:
             result = str(exc)
-        await self.transcript.query("#welcome").remove()
         if line.split(maxsplit=1)[0] == "/search":
             await self.thread.mount(
                 Static(search_output(result, tui=True), classes="assistant")
@@ -793,7 +787,6 @@ class LepusApp(App[None]):
             if not self.editor.text:
                 self.editor.load_text(prompt)
             return
-        await self.transcript.query("#welcome").remove()
         await self._append("notice", result)
 
     async def _confirm(self, call: ToolCall) -> bool:
@@ -836,8 +829,9 @@ class LepusApp(App[None]):
 
         number = task.resume if task else None
         if number is None:
-            await self.transcript.query("#welcome").remove()
-            self._refresh_model()
+            if self.welcome and self.size.height < 19:
+                await self.welcome.remove()
+                self.welcome = None
             self.transcript.anchor()
             await self._append("user", prompt)
         try:

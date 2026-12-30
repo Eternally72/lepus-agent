@@ -1,6 +1,7 @@
 """Keep destinations visible in the CLI and handle TUI clicks inside Lepus."""
 
 import re
+from urllib.parse import urlsplit
 
 from markdown_it.token import Token
 from rich.markdown import CodeBlock, Markdown
@@ -10,13 +11,14 @@ from rich.syntax import ANSISyntaxTheme, Syntax
 from rich.text import Text
 
 from lepus_agent.shared.links import bare_links
+from lepus_agent.tools import desktop
 from lepus_agent.tools.search import RESULT_LINK
 from lepus_agent.tools.web import link_url
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
-def _links(tokens: list[Token]):
+def _links(tokens: list[Token], *, compact: bool):
     """Recognize bare URLs outside code and already linked Markdown text."""
     href = ""
     label = ""
@@ -26,7 +28,15 @@ def _links(tokens: list[Token]):
             label = ""
         elif token.type == "link_close":
             if href and href != label:
-                yield Token("text", "", 0, content=f" ({href})")
+                # The desktop confirmation shows the full destination before
+                # opening. Elsewhere leave a copyable URL in the transcript.
+                target = href
+                if compact:
+                    try:
+                        target = urlsplit(link_url(href)).netloc
+                    except ValueError:
+                        pass
+                yield Token("text", "", 0, content=f" ({target})")
             href = ""
         elif token.type == "text" and href:
             label += token.content
@@ -64,22 +74,15 @@ _MONO = ANSISyntaxTheme(
 
 
 class _CodeBlock(CodeBlock):
-    """Use a thin rail and the terminal's own background for neutral palettes."""
+    """Align code with the response and keep the terminal background."""
 
     def __rich_console__(self, console, options):
         if self.theme != "mono":
             yield from super().__rich_console__(console, options)
             return
-        code = Syntax(
+        yield Syntax(
             str(self.text).rstrip(), self.lexer_name, theme=_MONO, word_wrap=True
         )
-        rail = Segment("│ ", Style(dim=True))
-        for line in console.render_lines(
-            code, options.update(width=max(1, options.max_width - 2))
-        ):
-            yield rail
-            yield from line
-            yield Segment.line()
 
 
 class Answer(Markdown):
@@ -88,9 +91,10 @@ class Answer(Markdown):
     def __init__(self, text: str, *, tui: bool):
         super().__init__(_CONTROL.sub("", text), code_theme="mono")
         self.tui = tui
+        compact = tui and desktop.available()
         for block in self.parsed:
             if block.type == "inline" and block.children:
-                block.children = list(_links(block.children))
+                block.children = list(_links(block.children, compact=compact))
 
     def __rich_console__(self, console, options):
         for segment in super().__rich_console__(console, options):
