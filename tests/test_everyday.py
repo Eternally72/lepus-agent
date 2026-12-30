@@ -338,6 +338,9 @@ class EverydayTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(100, 32)) as pilot:
             await pilot.press("a", "enter")
             await pilot.pause()
+            screen = "\n".join(s.text for s in app.screen._compositor.render_strips())
+            self.assertIn("查看文档 (docs.example.org)", screen)
+            self.assertNotIn("start?q=1", screen)
             app.editor.load_text("待发送的草稿")
             with patch("subprocess.Popen") as launch:
                 await pilot.click(".assistant", offset=(3, 0))

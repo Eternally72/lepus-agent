@@ -56,8 +56,10 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_interactive_header_hides_id_and_pipes_remain_plain(self):
         out, err = self.cli("帮我看看\n/exit\n")
-        for field in "Lepus", "demo-model", "星图-demo", "最近会话":
+        for field in "Lepus", "demo-model", "星图-demo", "✦":
             self.assertIn(field, err)
+        self.assertNotIn("最近会话", err)
+        self.assertNotIn("╭", err)
         self.assertNotIn("private-label", out + err)
         self.assertNotIn("fixture-not-for-display", out + err)
         self.assertIn("●", out)
@@ -100,7 +102,7 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(app.query(".receipt")), 2)
             view = "\n".join(s.text for s in app.screen._compositor.render_strips())
             self.assertIn("核对两个文件", view)
-            self.assertEqual(view.count("已读 1 个文件"), 2)
+            self.assertEqual(view.count("读取文件"), 2)
             self.assertIn("第一段", view)
             self.assertIn("草稿", view)
             self.assertNotIn("hidden-id", view)
@@ -109,6 +111,9 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.query(".assistant"))
             self.assertNotIn("\x1b", str(app.query_one(".draft").content))
             first, last = app.query(".receipt")
+            self.assertEqual(first.region.bottom, last.region.y)
+            self.assertEqual(first.region.height, 1)
+            self.assertNotIn("read_file", view)
             self.assertIn("a.txt", str(first.content))
             self.assertIn("b.txt", str(last.content))
             await pilot.press("ctrl+o")
@@ -180,6 +185,10 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertIsInstance(app.screen, Approval)
                 self.assertEqual(app.screen.call.name, name)
+                shown = str(app.screen.query_one("VerticalScroll Static").content)
+                self.assertEqual(
+                    shown, ("北京天气", "https://example.org/bj?q=private")[i]
+                )
                 self.assertEqual(download.await_count, i)
                 self.assertIn(
                     "等待确认", str(app.thread.query(".receipt").last().content)
@@ -197,6 +206,8 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Ctrl+T", str(search.content))
             self.assertIn("1 条结果", str(search.content))
             self.assertIn("example.org", str(page.content))
+            self.assertNotIn("已完成", str(page.content))
+            self.assertNotIn("web_fetch", str(page.content))
             self.assertLess(search.region.y, page.region.y)
             self.assertLess(page.region.y, app.query_one(".assistant").region.y)
             await pilot.press("ctrl+o")
@@ -337,7 +348,7 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
                 if not terminal:
                     self.assertEqual(out.getvalue(), "确认结果\n")
 
-    async def test_welcome_only_in_empty_project_session(self):
+    async def test_intro_scrollback_and_session_picker_keep_titles_private(self):
         chat = Conversation("private-label", {})
         await chat.send("编辑 [标题] 教程", AsyncMock(), lambda event: None)
         other = Path("other")
@@ -351,18 +362,15 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(96, 24)) as pilot:
             await pilot.pause()
             welcome = app.query_one("#welcome")
-            for field in (
-                "Lepus",
-                "demo-model",
-                "星图-demo",
-                "最近会话",
-                "编辑 [标题] 教程",
-            ):
+            for field in ("Lepus", "demo-model", "星图-demo"):
                 self.assertIn(field, welcome.content.plain)
+            self.assertNotIn("最近会话", welcome.content.plain)
+            self.assertNotIn("编辑 [标题] 教程", welcome.content.plain)
             self.assertNotIn("其他项目", welcome.content.plain)
             self.assertNotIn("private-label", welcome.content.plain)
             self.assertNotIn("fixture-not-for-display", welcome.content.plain)
-            self.assertLessEqual(len(welcome.content.plain.splitlines()), 10)
+            self.assertEqual(len(welcome.content.plain.splitlines()), 3)
+            self.assertEqual(welcome.region.height, 3)
             self.assertLess(welcome.region.y, 2)
             self.assertIn("?", app.export_screenshot())
             await pilot.press("ctrl+s", "enter")
@@ -374,13 +382,13 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             app.editor.load_text("检查 [项目] 内容")
             await pilot.press("enter")
             await pilot.pause()
-            self.assertFalse(app.query("#welcome"))
+            self.assertEqual(len(app.query("#welcome")), 1)
             self.assertFalse(app.query("#top"))
             question, answer = app.query_one(".user"), app.query_one(".assistant")
             self.assertEqual(question.region.x, answer.region.x)
             self.assertEqual(question.region.x, app.editor.region.x)
-            self.assertLess(question.region.x, 7)
-            self.assertLess(question.region.y, 3)
+            self.assertEqual(question.region.x, 3)
+            self.assertLessEqual(question.region.y, 6)
             self.assertLess(question.region.y, answer.region.y)
             self.assertNotIn("private-label", app.export_screenshot())
             self.assertTrue(app.editor.has_focus)
@@ -407,6 +415,69 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.transcript.scroll_y, app.transcript.max_scroll_y)
             self.assertFalse(app.query_one("#latest").display)
             self.assertEqual(app.editor.region, original)
+
+    async def test_intro_scrolls_as_one_mark_and_model_moves_to_the_footer(self):
+        self.complete.return_value = AssistantMessage("正文\n\n" * 32)
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test(size=(96, 24)) as pilot:
+
+            def screen():
+                return "\n".join(s.text for s in app.screen._compositor.render_strips())
+
+            editor = app.editor.region
+            self.assertEqual(screen().count("demo-model"), 1)
+            await pilot.press("a", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertNotIn("Lepus Agent", screen())
+            self.assertIn("demo-model", screen().splitlines()[-1])
+            self.assertEqual(app.editor.region, editor)
+            await pilot.press("ctrl+home")
+            await pilot.pause()
+            self.assertIn("Lepus Agent", screen())
+            app.transcript.scroll_to(y=2, animate=False)
+            await pilot.pause()
+            self.assertNotIn("星图-demo", screen())
+            self.assertIn("回到最新", screen())
+            await pilot.press("ctrl+end")
+            await pilot.pause()
+            self.assertEqual(screen().count("demo-model"), 1)
+
+    async def test_footer_fits_long_plan_model_notices_and_full_shortcuts(self):
+        from dataclasses import replace
+
+        chat = Conversation(None, {})
+        await chat.send("继续上次的工作", AsyncMock(), lambda _: None)
+        chat.settings = replace(
+            chat.settings, chatgpt_client="fixture", model="很长的模型名" * 9
+        )
+        app = LepusApp(chat)
+        async with app.run_test(size=(100, 24)) as pilot:
+            app.review_label.update("待审 999")
+            app.inbox_button.label = "未读 20+"
+            app.hints.add_class("pending", "unread")
+            for width in (28, 45, 62, 72, 80, 99, 108, 145):
+                await pilot.resize_terminal(width, 19)
+                await pilot.pause()
+                row = app.screen._compositor.render_strips()[-1].text
+                with self.subTest(width=width):
+                    self.assertIn("? 快捷键", row)
+                    self.assertIn("未读 20+", row)
+                    if width >= 62:
+                        self.assertIn("管理用量", row)
+                    for widget in app.hints.children:
+                        if not widget.display or not widget.region.width:
+                            continue
+                        self.assertTrue(
+                            app.hints.content_region.contains_region(widget.region)
+                        )
+                        if widget is not app.model_label:
+                            value = (
+                                widget.label
+                                if hasattr(widget, "label")
+                                else widget.content
+                            )
+                            self.assertIn(str(value), row)
 
     async def test_tool_receipt_compact_expandable_and_replayed(self):
         Path("README.md").write_text("工具的私有回执\n更多内容", encoding="utf-8")
@@ -462,6 +533,27 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.editor.text, "/")
             self.assertTrue(app.editor.suggestions.display)
         self.assertEqual(self.complete.await_count, 2)
+
+    def test_short_approval_preserves_exact_targets_and_falls_back_for_extra_data(self):
+        import json
+
+        from lepus_agent.terminal import tool_arguments
+
+        for params in (
+            {"query": "今天 [red] 天气"},
+            {"query": "今天", "limit": 2},
+            {"query": "第一行\n第二行"},
+            {"query": "空格 "},
+            {"query": "\x1b[2J"},
+        ):
+            call = ToolCall("test", "web_search", json.dumps(params))
+            self.assertEqual(json.loads(tool_arguments(call)), params)
+            shown = tool_arguments(call, approval_home=Path.cwd())
+            if params["query"] == "今天 [red] 天气":
+                self.assertEqual(shown, params["query"])
+            else:
+                self.assertEqual(json.loads(shown), params)
+                self.assertNotIn("\x1b", shown)
 
     async def test_approval_is_below_the_turn_and_denies_by_default(self):
         from lepus_agent.lepus_tui.dialogs import Approval
@@ -531,30 +623,26 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("结论", out)
         self.assertNotIn("…", out.replace("正在思考…", ""))
 
-    def test_welcome_fits_long_titles_in_cells_without_mutating_storage(self):
+    def test_intro_fits_long_text_in_cells_without_opening_history(self):
         from rich.cells import cell_len
 
         from lepus_agent.commands.welcome import WelcomeCard
-        from lepus_agent.sessions.history import SessionSummary
 
-        recent = tuple(
-            SessionSummary("private-" + str(i), "星图 🐇 [red]\n" * 10, 3, 1e50)
-            for i in range(5)
-        )
         card = WelcomeCard(
-            "an-extra-long-provider-model-name-2026", "~/中文项目" * 12, recent
+            "an-extra-long-provider-model-name-2026", "~/中文项目 🐇 [red]" * 12
         )
         for width in [0, 1, 18, 35, 36, 50, 61, 62, 71, 92, 140]:
             for height in [0, 1, 6, 8, 9, 12]:
-                view = card.render(width, height, tui=True).plain
+                view = card.render(width, height).plain
                 with self.subTest(width=width, height=height):
-                    self.assertNotIn("private-", view)
-                    self.assertLessEqual(len(view.splitlines()), height)
+                    self.assertLessEqual(len(view.splitlines()), min(height, 3))
                     for line in view.splitlines():
                         self.assertLessEqual(cell_len(line), width)
-        home = Path.cwd() / "absent"
-        self.assertFalse(WelcomeCard.load(home, "demo").recent)
-        self.assertFalse(home.exists())
+        chat = Conversation(None, {})
+        with patch(
+            "lepus_agent.sessions.history.list_sessions", side_effect=AssertionError
+        ):
+            self.assertEqual(WelcomeCard.current(chat).model, "demo-model")
 
     async def test_tool_preview_failure_cannot_turn_a_saved_reply_into_an_error(self):
         import sqlite3

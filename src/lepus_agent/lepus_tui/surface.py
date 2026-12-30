@@ -7,10 +7,11 @@ from rich.style import Style
 from rich.text import Text
 from textual import events, on
 from textual.color import Color
+from textual.containers import Horizontal
 from textual.geometry import Region
 from textual.message import Message
 from textual.strip import Strip
-from textual.widgets import Static, TextArea
+from textual.widgets import Button, Static, TextArea
 
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.presentation import input_history, waiting_label
@@ -20,56 +21,70 @@ from lepus_agent.commands.welcome import WelcomeCard
 from .completion import Suggestions
 
 
+class HintBar(Horizontal):
+    """Fit complete shortcuts into a single row. Only the model may be abbreviated."""
+
+    def on_resize(self) -> None:
+        self.set_class(self.size.width < 36, "minimal")
+        self.fit()
+
+    def fit(self) -> None:
+        if not self.is_mounted or not self.size.width:
+            return
+        reading = self.has_class("reading")
+        working = self.has_class("working")
+        # Textual keeps at least one cell for the flexible session caption.
+        room = self.size.width - (3 if reading else 1)
+
+        def place(name: str, show: bool = True, *, reserve: int = 0) -> None:
+            nonlocal room
+            item = self.get_child_by_id(name)
+            width = (
+                item.get_content_width(self.size, self.app.size)
+                + item.styles.margin.width
+            )
+            item.display = show and width + reserve <= room
+            if item.display:
+                room -= width
+
+        place("keys")
+        place("latest", reading)
+        place("inbox", self.has_class("unread") and not working)
+        place("review-count", self.has_class("pending") and not working)
+        idle = not working and not reading
+        place("plan-usage", idle and self.has_class("plan"))
+        place("theme", idle)
+        place("slash", not working)
+        # Save enough space for the model switcher on ordinary terminals.
+        model = self.get_child_by_id("current-model", Button)
+        model.display = idle and not self.has_class("hide-model") and room >= 14
+        place("sessions", idle, reserve=14 if model.display else 0)
+        if model.display:
+            model.styles.max_width = room
+
+
 class Welcome(Static):
-    """Keep the mark fixed and light up a few cells along its diagonal."""
+    """Only the star in the mark changes. Keep workspace text literal."""
 
     phase = 0
-    _stars: tuple[tuple[int, int, int], ...] = ()
-    _trail = (
-        "·  ",
-        "·  ",
-        " · ",
-        " · ",
-        " ✧ ",
-        " ✦ ",
-        " ✧ ",
-        " · ",
-        "  ·",
-        "  ·",
-        "   ",
-        "   ",
-    )
+    _trail = "✦✧·✧"
 
     def __init__(self, card: WelcomeCard) -> None:
         super().__init__(id="welcome", markup=False)
         self.card = card
 
     def on_resize(self, event: events.Resize) -> None:
-        self.paint(event.size.width, event.size.height)
+        self.paint()
 
-    def paint(self, width: int, height: int) -> None:
-        card = self.card.render(width, height, tui=True)
-        self.update(card, layout=False)
-        self._stars = ()
-        if width >= 70 and height >= 9:
-            self._stars = ((3, 5, 0), (int(width * 0.44) - 5, 1, 5))
+    def paint(self) -> None:
+        self.update(
+            self.card.render(*self.size, star=self._trail[self.phase]), layout=False
+        )
 
     def advance(self) -> None:
-        if self._stars:
+        if self.size.width >= 36:
             self.phase = (self.phase + 1) % len(self._trail)
-            self.refresh(*(Region(x, y, 3, 1) for x, y, _ in self._stars))
-
-    def render_line(self, y: int) -> Strip:
-        line = super().render_line(y)
-        for x, row, delay in self._stars:
-            if row == y:
-                theme = self.app.current_theme
-                style = Style(color=theme.accent, bgcolor=theme.background)
-                star = self._trail[(self.phase + delay) % len(self._trail)]
-                line = Strip.join(
-                    (line.crop(0, x), Strip([Segment(star, style)]), line.crop(x + 3))
-                )
-        return line
+            self.paint()
 
 
 class ToolLine(Static):
@@ -87,14 +102,15 @@ class ToolLine(Static):
 
     def paint(self) -> None:
         heading = self.receipt.heading(
-            self.size.width, expanded=self.expanded, tui=True
+            self.size.width - 2, hint="▾" if self.expanded else "▸"
         )
-        marker = ("▾ " if self.expanded else "▸ ") if self.receipt.result else "● "
-        text = Text.assemble((marker, "dim"), heading)
+        text = Text.assemble(("● ", "dim"), heading)
         if self.expanded:
-            text.append("\n  " + self.receipt.result.replace("\n", "\n  "), style="dim")
+            text.append(
+                "\n  ⎿  " + self.receipt.result.replace("\n", "\n     "), style="dim"
+            )
             if self.saved:
-                text.append("\n  Ctrl+T 完整记录", style="dim")
+                text.append("\n     Ctrl+T 完整记录", style="dim")
         self.update(text)
 
     def toggle(self) -> None:

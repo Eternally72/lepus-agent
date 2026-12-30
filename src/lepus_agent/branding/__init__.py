@@ -5,13 +5,11 @@ from importlib.resources import files
 
 from rich.text import Text
 
-# Five rows of the Lepus mark leave room for the model and working folder.
+# A three-row constellation for the start of an interactive transcript.
 WELCOME_MARK = (
-    "    ⢀⣴⣿⠟",
-    "  ⢀⣼⡿⣫⣵⣶⣶⠶",
-    "  ⣼⠏⠞⠋⡀  ⣶⠆",
-    " ⢰⠃  ⠈⠻⠁⢀⡠",
-    " ⢾⠷⠿⠿⠿⠿⠟⠋",
+    "  ⣠⡾⢃⣀⣀⡀",
+    " ⡞⠛⠉✦ ⠿ ",
+    "⠸⠷⠶⠶⠶⠚⠁ ",
 )
 
 _LETTERS = (

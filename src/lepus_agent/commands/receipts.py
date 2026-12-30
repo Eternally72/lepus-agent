@@ -52,29 +52,18 @@ class Receipt:
     # The CLI can fold the batch. The full-screen transcript keeps one row
     # per invocation in the order the executor actually returned the results.
     parts: tuple[Receipt, ...] = ()
-    tool: str = ""
 
-    def heading(self, width: int, *, expanded: bool, tui: bool) -> Text:
-        hint = ""
-        if tui:
-            # Every row is clickable. Only the most recent one responds to
-            # Ctrl+O, so don't put a misleading shortcut on each old row.
-            if self.tool in _ACTIONS and width >= 60:
-                hint = self.tool
-        elif self.result:
-            hint = "Ctrl+O " + ("收起" if expanded else "展开")
-            if width < 40:
-                hint = "Ctrl+O" if width >= 32 else "^O"
-        title = Text(self.title)
-        room = width - 2 - Text(hint).cell_len
-        title.truncate(max(1, room - 1), overflow="ellipsis")
-        first, _, _ = title.plain.partition("  ")
-        title.stylize("bold", 0, len(first))
-        title.stylize("dim", len(first))
-        gap = room - title.cell_len
-        if not hint or gap < 1:
-            return title
-        return Text.assemble(title, " " * (gap if tui else min(gap, 3)), (hint, "dim"))
+    def heading(self, width: int, *, hint: str = "") -> Text:
+        """Keep the action and its outcome together, including on narrow screens."""
+        action, _, detail = self.title.partition("  ")
+        title = Text(action, "bold")
+        if detail:
+            title.append("  " + detail, "not bold dim")
+        tail = Text("  " + hint, "dim") if hint and self.result else Text()
+        if tail.cell_len + 10 > width:
+            tail = Text()
+        title.truncate(max(1, width - tail.cell_len), overflow="ellipsis")
+        return Text.assemble(title, tail)
 
 
 def _file(call: ToolCall) -> str:
@@ -110,15 +99,11 @@ def tool_receipt(call: ToolCall, result: ToolResult, event: RunEvent | None) -> 
         _OUTCOME.get(event.kind, "") if event and event.tool_call_id == call.id else ""
     )
     path = _file(call)
-    if path:
-        label = "已读 1 个文件" if state == "已完成" else state or "读取文件"
-        title = label + "  " + one_line(path)
-    else:
-        title = _title(call.name, state)
+    detail = one_line(path)
     content = result.content
     if call.name == "web_search" and content.startswith(SEARCH_NOTICE):
         content = content.removeprefix(SEARCH_NOTICE)
-        title += f" · {len(RESULT_LINK.findall(content))} 条结果"
+        detail = f"{len(RESULT_LINK.findall(content))} 条结果"
     if call.name == "web_fetch" and content.startswith(PAGE_NOTICE):
         target, _, content = content.removeprefix(PAGE_NOTICE).partition("\n")
         try:
@@ -126,8 +111,13 @@ def tool_receipt(call: ToolCall, result: ToolResult, event: RunEvent | None) -> 
         except ValueError:
             host = None
         if host:
-            title += " · " + one_line(host)
-    return Receipt(title, "\n".join(_excerpt(content, path, 6)), tool=call.name)
+            detail = one_line(host)
+    if not detail:
+        detail = state
+    elif state and state != "已完成":
+        detail = f"{state} · {detail}"
+    title = _title(call.name, detail)
+    return Receipt(title, "\n".join(_excerpt(content, path, 6)))
 
 
 def receipt(

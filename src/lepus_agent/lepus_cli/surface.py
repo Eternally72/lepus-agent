@@ -4,13 +4,14 @@ import asyncio
 
 from rich.console import Console, RenderableType
 from rich.control import Control
+from rich.padding import Padding
 from rich.segment import ControlType
 from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
 from lepus_agent.commands.presentation import one_line, waiting_label
-from lepus_agent.commands.receipts import tool_activity, tool_receipt
+from lepus_agent.commands.receipts import Receipt, tool_activity, tool_receipt
 from lepus_agent.commands.welcome import WelcomeCard
 from lepus_agent.events import RunEvent
 from lepus_agent.provider.streaming import StreamDelta
@@ -27,6 +28,7 @@ def terminal_console() -> Console:
             {
                 "markdown.code": "bold",
                 "markdown.link": "underline",
+                "markdown.link_url": "underline",
                 "markdown.h1": "bold",
                 "markdown.h2": "bold",
                 "markdown.h3": "bold",
@@ -39,17 +41,28 @@ def terminal_console() -> Console:
     )
 
 
-def show_welcome(chat: Conversation, *, editable: bool) -> None:
+def show_welcome(chat: Conversation) -> None:
     banner = Console(stderr=True, highlight=False)
-    if chat.history:
-        title = Text(one_line(chat.history[0][1]))
-        title.truncate(max(1, banner.width - 16), overflow="ellipsis")
-        banner.print(Text.assemble((" ✦ Lepus ", "bold"), ("  续聊  ", "dim"), title))
-    elif banner.is_dumb_terminal or banner.encoding != "utf-8":
+    if banner.is_dumb_terminal or banner.encoding != "utf-8":
         banner.print(Text(f"Lepus Agent  ·  {one_line(chat.model)}  ·  /help"))
-    elif not editable:
-        card = WelcomeCard.load(chat.home, chat.model)
-        banner.print(card.render(banner.width, banner.height - 4, tui=False))
+        return
+    if chat.history:
+        title = Text.assemble((" ✦ Lepus Agent ", "bold"), ("  继续对话", "dim"))
+        title.truncate(banner.width, overflow="ellipsis")
+        banner.print(title)
+        return
+    card = WelcomeCard.current(chat)
+    banner.print(Padding(card.render(banner.width - 2, max(1, banner.height - 6)), 1))
+
+
+def show_approval(question: str, details: str) -> None:
+    """Keep the exact requested target above the default-deny prompt."""
+    console = Console(stderr=True, highlight=False)
+    if not console.is_dumb_terminal and console.encoding == "utf-8":
+        console.print(Text(" " + "─" * max(1, console.width - 2), "dim"))
+    console.print(Padding(Text(question, "bold"), (0, 1)))
+    console.print(Padding(Text(details), (0, 3)))
+    console.print(Text("   仅本次允许 [y/N] "), end="")
 
 
 def choose_session(chat: Conversation) -> None:
@@ -69,7 +82,7 @@ def choose_session(chat: Conversation) -> None:
     if not choice.isdecimal() or not 1 <= int(choice) <= len(sessions):
         raise ValueError("请输入列表中的会话序号")
     chat.select(sessions[int(choice) - 1].session_id)
-    show_welcome(chat, editable=True)
+    show_welcome(chat)
 
 
 class Transcript:
@@ -83,19 +96,21 @@ class Transcript:
 
     def _row(self, marker: str, body: RenderableType, style: str = "") -> None:
         row = Table.grid(expand=True)
-        row.add_column(width=3, no_wrap=True)
+        row.add_column(width=2, no_wrap=True)
         row.add_column(ratio=1, overflow="fold")
-        row.add_row(Text(f" {marker} ", "bold"), body, style=style)
-        self.console.print(row)
+        row.add_row(
+            Text(f"{marker} ", "dim" if marker == "❯" else ""), body, style=style
+        )
+        self.console.print(Padding(row, (0, 1)))
         self.console.print()
 
     def question(self, prompt: str) -> None:
         self.shown_tools = False
         # Echo literal input after prompt_toolkit has cleared its transient UI.
         body = Text("".join(c for c in prompt if c.isprintable() or c in "\n\t"))
-        style = "bold"
+        style = ""
         if self.console.color_system in ("truecolor", "256"):
-            style += " #fafafa on #2a2a2a"
+            style = "#fafafa on #303030"
         self._row("❯", body, style)
 
     def answer(self, text: str) -> None:
@@ -104,9 +119,9 @@ class Transcript:
             self.chat.receipts.get(len(self.chat.history) - 1) if self.chat else None
         )
         if preview and not self.shown_tools:
-            self._row(
-                "●", preview.heading(self.console.width - 3, expanded=False, tui=False)
-            )
+            self._row("●", preview.heading(self.console.width - 4, hint="Ctrl+O 展开"))
+        elif self.shown_tools:
+            self.console.print()
         self._row("●", render_answer(text))
 
     def delta(self, delta: StreamDelta) -> None:
@@ -151,22 +166,21 @@ class Transcript:
             step,
             call.id,
         ):
-            self._finish_tool(tool_receipt(call, result, self.outcome).title)
+            self._finish_tool(tool_receipt(call, result, self.outcome))
 
-    def _finish_tool(self, title: str) -> None:
+    def _finish_tool(self, receipt: Receipt) -> None:
         if self.outcome is None:
             return
         style = "dim" if self.outcome.kind == "tool.succeeded" else "bold"
         self.outcome = None
-        line = Text(" ● " + title, style)
-        line.truncate(max(1, self.console.width - 1), overflow="ellipsis")
+        line = Text.assemble((" ● ", style), receipt.heading(self.console.width - 4))
         self.console.print(line)
         self.shown_tools = True
 
     def clear(self) -> None:
         self.preview.clear()
         if self.outcome:
-            self._finish_tool(tool_activity(self.outcome))
+            self._finish_tool(Receipt(tool_activity(self.outcome), ""))
         if self.pending:
             self.pending.cancel()
             self.pending = None

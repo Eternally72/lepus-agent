@@ -28,11 +28,11 @@ class Suggestions(Static):
         self.display = True
         theme = self.app.current_theme
         size = size or self.app.size
-        width = max(1, min(132, size.width) - (4 if size.width < 72 else 6))
+        width = max(1, size.width - 2)
         count = min(6, max(1, size.height - 13))
         rows = Text(no_wrap=True)
         for item, selected in suggestion_rows(self.menu, width, count):
-            row = Text("› " if selected else "  ")
+            row = Text("❯ " if selected else "  ")
             row.append(item)
             if selected:
                 row.stylize_before(f"{theme.primary} on {theme.variables['tint']}")

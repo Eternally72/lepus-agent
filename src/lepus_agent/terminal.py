@@ -234,6 +234,21 @@ def tool_arguments(call: ToolCall, *, approval_home: Path | None = None) -> str:
     except ValueError:
         # The history may include a failed call with malformed arguments.
         return call.arguments
+    if approval_home is not None and isinstance(arguments, dict):
+        key = {
+            "web_search": "query",
+            "web_fetch": "url",
+            "open_url": "url",
+            "browser_open": "url",
+        }.get(call.name)
+        if key and set(arguments) == {key}:
+            value = arguments[key]
+            if (
+                isinstance(value, str)
+                and value.isprintable()
+                and value.strip() == value
+            ):
+                return value
     if (
         call.name == "open_app"
         and isinstance(arguments, dict)

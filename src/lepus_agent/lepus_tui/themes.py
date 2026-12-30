@@ -25,7 +25,7 @@ THEMES = {
         accent="#888888",
         error="#FFAAAA",
         warning="#F2CA8F",
-        variables={"muted": "#AAAAAA", "tint": "#2A2A2A"},
+        variables={"muted": "#AAAAAA", "tint": "#303030"},
     ),
     "素白": Theme(
         name="paper",
@@ -61,7 +61,7 @@ THEMES = {
         accent="#88C7A9",
         error="#A02E3B",
         warning="#87520F",
-        variables={"muted": "#546D63", "tint": "#DAF1E5"},
+        variables={"muted": "#546D63", "tint": "#E1EFE9"},
     ),
     "暖砂": Theme(
         name="sand",
@@ -108,6 +108,7 @@ def markdown_theme(theme: Theme) -> RichTheme:
             "markdown.h3": f"bold {theme.primary}",
             "markdown.block_quote": theme.variables["muted"],
             "markdown.link": f"underline {theme.primary}",
+            "markdown.link_url": f"underline {theme.primary}",
             "markdown.item.number": f"bold {theme.primary}",
             "markdown.table.border": theme.accent,
             "markdown.table.header": f"bold {theme.primary}",

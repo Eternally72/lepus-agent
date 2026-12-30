@@ -24,10 +24,9 @@ class SummaryLine(Static):
         self.tooltip = "点击展开或收起模型提供的摘要"
 
     def paint(self) -> None:
-        line = Text("▾ 思考摘要  " if self.expanded else "▸ 思考摘要  ", style="bold")
-        line.append(
-            self.text if self.expanded else one_line(self.text), style="not bold"
-        )
+        line = Text("✦ 思考摘要  ")
+        line.append(self.text if self.expanded else one_line(self.text))
+        line.append("  ▾" if self.expanded else "  ▸")
         if not self.expanded:
             line.truncate(max(1, self.size.width), overflow="ellipsis")
         self.update(line)
@@ -99,7 +98,7 @@ class LiveTurn:
         self.discard_draft()
         key = (event.step, event.tool_call_id)
         self.last_tool = event
-        pending = Receipt(title, "", tool=event.tool_name or "")
+        pending = Receipt(title, "")
         if key not in self.calls:
             row = ToolLine(pending, saved=False)
             self.calls[key] = row
