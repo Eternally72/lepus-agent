@@ -245,7 +245,10 @@ async def openai_provider(settings: Settings) -> AsyncIterator[ModelProvider]:
         from .chatgpt.responses import plan_provider
 
         async with plan_provider(
-            settings.home, settings.chatgpt_client, settings.model
+            settings.home,
+            settings.chatgpt_client,
+            settings.model,
+            background=settings.background_request,
         ) as provider:
             yield provider
         return

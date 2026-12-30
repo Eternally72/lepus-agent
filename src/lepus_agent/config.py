@@ -143,6 +143,7 @@ class Settings:
     search_url: str | None = field(default=None, repr=False)
     chatgpt_client: str | None = field(default=None, repr=False)
     background_model: str = "same"
+    background_request: bool = False
 
     def __post_init__(self):
         if type(self.max_steps) is not int or self.max_steps < 1:
@@ -152,9 +153,11 @@ class Settings:
         """Return the selected model on the same account, or keep work local."""
         if self.background_model == "off":
             return None
-        if self.background_model == "same" or self.background_model == self.model:
+        model = self.model if self.background_model == "same" else self.background_model
+        if model == self.model and self.chatgpt_client is None:
             return self
-        return replace(self, model=self.background_model)
+        # Even a shared plan model needs its own authorization check after an opt-out.
+        return replace(self, model=model, background_request=True)
 
     @classmethod
     def load(

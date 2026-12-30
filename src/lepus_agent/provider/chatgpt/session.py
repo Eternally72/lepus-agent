@@ -38,19 +38,23 @@ def _require_access(account: Account) -> None:
         )
 
 
-async def access_token(home: Path, client_id: str, *, model: str | None = None) -> str:
+async def access_token(
+    home: Path, client_id: str, *, model: str | None = None, background: bool = False
+) -> str:
     async with _locked(home) as profile:
         account = profile.find(client_id)
         _require_access(account)
         # Browsing a new account's catalog is allowed before activating it.
         # A long-running inference client, however, must honor later switches.
-        active = profile.active
-        if model is not None and (
-            not active
-            or active.client_id != client_id
-            or model not in (active.model, active.background)
-        ):
-            raise ProviderError("当前账户或模型已切换，请通过 /model 确认后再试")
+        if model is not None:
+            active = profile.active
+            if not active or active.client_id != client_id:
+                raise ProviderError("当前账户已切换，请通过 /model 确认后再试")
+            expected = active.model
+            if background and active.background != "same":
+                expected = None if active.background == "off" else active.background
+            if model != expected:
+                raise ProviderError("模型已切换或停用，请通过 /model 确认后再试")
         if account.expires_at > time.time() + 60:
             return account.access_token
         if not account.refresh_token:

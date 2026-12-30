@@ -216,7 +216,7 @@ class ChatGPTProvider:
 
 
 @asynccontextmanager
-async def plan_provider(home: Path, client_id: str, model: str):
+async def plan_provider(home: Path, client_id: str, model: str, *, background: bool):
     from .session import access_token
 
     if os.environ.get("OPENAI_CUSTOM_HEADERS"):
@@ -226,7 +226,9 @@ async def plan_provider(home: Path, client_id: str, model: str):
 
     async def bearer():
         try:
-            return await access_token(home, client_id, model=model)
+            return await access_token(
+                home, client_id, model=model, background=background
+            )
         except ValueError, OSError:
             raise ProviderError(
                 "无法读取 ChatGPT 账户，请检查本地授权文件或重新 /login"

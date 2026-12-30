@@ -109,3 +109,31 @@ class BackgroundTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
             self.answer = '{"quote":"先按标签分组"}'
             await self.ask("不对，应该先按标签分组。")
         self.assertEqual(self.calls, ["main", "main", "main", "main", "light"])
+
+    async def test_disabling_background_in_another_terminal_stops_only_background(self):
+        await self.select("same")
+        settings = api.Settings.load()
+        messages = [api.TextMessage("user", "检查开关")]
+        async with (
+            api.openai_provider(settings.for_background()) as job,
+            api.openai_provider(settings) as foreground,
+        ):
+            await self.select("off")
+            with self.assertRaisesRegex(api.ProviderError, "/model"):
+                await job.complete(messages)
+            self.assertEqual(self.calls, [])
+            self.assertEqual((await foreground.complete(messages)).content, "收到")
+            self.assertEqual(self.calls, ["main"])
+
+    async def test_old_foreground_cannot_borrow_a_background_only_model(self):
+        select_model(self.home, self.issued, Model("light", "Light"))
+        await self.select()
+        messages = [api.TextMessage("user", "检查切换")]
+        async with api.openai_provider(api.Settings.load()) as old:
+            select_model(self.home, self.issued, Model("main", "Main"))
+            with self.assertRaisesRegex(api.ProviderError, "/model"):
+                await old.complete(messages)
+            self.assertEqual(self.calls, [])
+        async with api.openai_provider(api.Settings.load().for_background()) as job:
+            self.assertEqual((await job.complete(messages)).content, "收到")
+            self.assertEqual(self.calls, ["light"])
