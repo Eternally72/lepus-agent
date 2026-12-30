@@ -8,13 +8,34 @@
 
 ### 配置模型
 
-首次交互时，向导会询问兼容 Chat Completions 的服务地址、模型 ID 和 API Key。地址末尾的 `/chat/completions` 会自动移除。保存时只检查格式。若启动时已经输入问题，配置完成后会继续发送。
+首次交互时可选择 [ChatGPT 套餐或 API Key](install.md#第一次使用)。已经输入问题时，配置完成后会继续发送。
 
-输入 `/setup` 可以换模型。同一服务可以保留原密钥，更换服务地址时请提供对应的密钥。自动化配置和优先级见[配置与数据目录](install.md#配置与数据目录)。
+使用 API Key 时，`/setup` 可以修改兼容 Chat Completions 的服务地址、模型 ID 和密钥。地址末尾的 `/chat/completions` 会自动移除。同一服务可以保留原密钥，更换地址时请提供对应的密钥。自动化配置见[配置与数据目录](install.md#配置与数据目录)。
 
 两个界面均可在未配置模型时浏览本地会话、[预览技能包](skills.md#预览技能包)、[导入文本技能](skills.md#导入文本技能)、[管理技能版本](skills.md#管理技能版本)和[创建技能草稿](skills.md#创建技能草稿)。
 
 CLI 和 TUI 默认续接本工作区上次选中的会话。用 `--new` 新建，`--session 名称` 指定会话。一次性脚本需要独立上下文时，请显式传入 `--new`。新会话仍能读取获准的项目记忆。
+
+### 账户和后台模型
+
+| 想做的事 | 在 CLI 或 TUI 输入 |
+| --- | --- |
+| 登录或选择已注册的账户 | `/login`，也可用 `/login 2` 指定列表中的第 2 个账户 |
+| 添加另一账户或工作区 | `/login new`。即使邮箱相同，也按注册编号区分 |
+| 为当前账户换模型 | `/model chatgpt`，选中后确认。只列出该账户当前可用的模型 |
+| 切回已配置的 API Key | `/model api`。尚未配置时先用 `/setup` |
+| 查看本地统计和 ChatGPT 用量入口 | `/usage`。套餐余额与限制以 [ChatGPT 设置](https://chatgpt.com/settings/usage)为准 |
+| 断开授权 | `/logout` 退出当前账户，或用 `/logout 2` 指定编号。远端撤销未确认时可在 ChatGPT 设置里断开连接 |
+
+也可在交互式终端直接运行 `lepus login`、`lepus model`、`lepus usage` 和 `lepus logout`。切换账户或服务会影响同一资料目录中的其他项目。**本地会话、记忆与技能继续共用**，后续请求会将选入上下文的内容发给新模型。需要隔离时请使用不同的 [`LEPUS_HOME`](install.md#配置与数据目录)。
+
+**后台调用**　ChatGPT 模式默认关闭后台模型。本地会话仍然保存，符合记忆策略的对话可以留在整理队列。用 `/consolidate` 手动整理一批时会调用当前对话模型。
+
+- `/model background` 从同一账户选择一个后台模型，供自动记忆整理、技能观察和定时任务使用。各功能仍受原有权限、学习策略和调度开关约束。
+- `/model background same` 跟随对话模型。换模型时后台也会随之改变。
+- `/model background off` 暂停这些模型请求。已保存的定时任务保留，启用后再用 `/schedule run` 或 `/schedule watch` 执行。
+
+授权失效、用量达到上限或退出后，Lepus 不会自动改用 API Key。切回 API 模式后，后台任务沿用 API 模式的原有策略。
 
 ### 个人偏好和助手风格
 
@@ -238,6 +259,8 @@ lepus "/schedule watch"
 
 ### 可选费用估算
 
+ChatGPT 套餐用量不按 API 单价估算。下面的价格配置仅适用于 API Key。
+
 开启运行记录后，可配置 `LEPUS_PRICES_CNY`，按模型名精确匹配每百万 Token 的人民币单价。请将下面的 `example-model` 和三项价格换成实际模型 ID 与服务商报价。
 
 ```dotenv
@@ -247,6 +270,8 @@ LEPUS_PRICES_CNY='{"example-model":{"input":2,"cached":0.5,"output":6}}'
 `input` 用于未命中输入，`cached` 用于命中输入，省略表示输入统一计价。`output` 用于输出。若两档输入单价不同且模型未报告缓存数，该次费用未知。`/usage` 只合计可估价的记录并显示覆盖次数。记录保存当时的单价与估算结果，修改单价不影响旧记录。实际收费以服务商账单为准。
 
 ### 可选 Token 配额
+
+ChatGPT 模式遵循 [Responses 预览接口限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。`LEPUS_OUTPUT_TOKENS` 用于本地上下文和配额预留，服务端实际输出可能超过预留值。
 
 `LEPUS_RUN_TOKEN_LIMIT`、`LEPUS_SESSION_TOKEN_LIMIT`、`LEPUS_PROJECT_TOKEN_LIMIT` 分别限制一次问答、同一工作区中的一个会话和整个工作区。默认均不限制，设为 `0` 会阻止新请求。各项可独立设置，与 `LEPUS_RECORD_RUNS` 无关。仅对开启限制的问答及其后续学习计量。独立技能管理、测评、其他客户端和 SDK 内部重试不在范围内。
 

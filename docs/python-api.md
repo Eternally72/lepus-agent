@@ -339,7 +339,7 @@ answer = await api.run_agent(
 - 只将提问时可见的记录交给索引和可选的本地编码器。`DialogueIndex(entries, similarity=scorer)` 中的同步回调接收问题，返回以从零开始的条目位置为键、余弦相似度为值的映射。建议提前在数据库事务外完成文档向量计算。省略回调仅使用 BM25 和文本信息，Lepus 无需安装向量依赖。
 - `graph="auto"` 允许利用同会话前后各两条原文、少量重复专名及推荐请求相关的用户自述补充证据。`graph=False` 关闭扩展。每个邻居仍独立计入 `graph_max_sources`、`max_sources` 和上下文预算。用户偏好提示只对当前推荐请求生效，不写入长期画像。
 - 在 `auto` 下，点名发言人或汇总用户经历的问题可先探索候选再选入上下文。只用于寻路的中间记录不占正文名额，注入前仍会核对其版本、范围和待审冲突。姓名、书名等重复专名只在出现 2 至 6 条记录时连接。比较问题优先覆盖不同发言人，历史汇总可以取消新鲜度惩罚，当前状态问题仍保留时效排序。
-- 对点名发言人的问题，本地 `similarity` 回调最多调用两次，依次处理原问题和第一人称改写。改写使用原问题中的词，不附加记忆原文。每路仍受 `candidate_limit` 限制。省略编码器时，仍可用词法、专名和邻近发言补查。`graph="on"` 沿用固定扩展。普通 CLI/TUI 资料库不会自动构造对话索引，结构化事实的多跳查询见[记忆使用指南](memory.md#具体属性与间接问题)。
+- 对点名发言人的问题，本地 `similarity` 回调最多调用两次，依次处理原问题和第一人称改写。改写使用原问题中的词，不附加记忆原文。每路仍受 `candidate_limit` 限制。省略编码器时，仍可用词法、专名和邻近发言补查。`graph="on"` 沿用固定扩展。普通 CLI/TUI 资料库不会自动构造对话索引，结构化事实的多跳查询见[记忆使用指南](memory.md#检索如何使用关联)。
 - `run_agent` 和 `MemoryEngine.prepare` 均支持 `dialogue=`。每次问答核对当前工作区可见的全部 L0 版本，混入其他记录、修订、过期或撤回会使索引失效并回退至常规检索。重建时释放旧索引及外部向量。编号查询和精确别名仍走常规检索。此模式适合有明确边界的只读导入，逐题核对的开销随记录数线性增长。普通资料库、手动搜索和历史查询保持原有路径。
 
 ### 二次检索与证据选择
@@ -577,6 +577,10 @@ def approve_change(db, workspace, policy, candidate, old, action, now):
 ## 更换模型
 
 实现 `ModelProvider.complete(messages, *, tools=())` 并返回 `AssistantMessage` 即可。可选的 `TokenUsage` 仅在有统计数据时填写。接入真实服务时，可显式构造 `Settings(base_url=..., model=..., api_key=..., home=home, budget=budget)`，用 `async with api.openai_provider(settings) as provider` 管理连接。将同一份 `budget` 和期望的策略传给 `run_agent`。`Settings.load()` 和未传 `home` 的 `Settings` 会读取环境配置，隔离实验请始终显式提供这些值。
+
+`Settings.load()` 读取所选账户与模型。已在终端选择 ChatGPT 时，`api.openai_provider(settings)` 使用 Responses，自动从同一资料目录取得有效凭据。`settings.api_key` 为空。请勿把这个空值或授权文件内容传给第三方服务。要明确使用某份独立的 API 配置，可用 `Settings.load(env_file=path)`。
+
+终端按 `settings.for_background()` 路由后台模型。返回 `None` 时，`consolidate_memory(None, ...)` 只进行获准的本地归档和索引，保留待整理的对话。自行调用 `run_agent` 时由宿主决定技能观察策略。可传入同一计费范围的 `observation_provider` 单独处理回答后的技能观察，额度与主请求共用。要禁用额外的观察请求，传入 `SkillPolicy(observation_calls=0)`。
 
 ## 从已选轮次审核技能
 

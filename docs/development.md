@@ -53,7 +53,7 @@ flowchart LR
 | 改动范围 | 入口 |
 | --- | --- |
 | 交互和命令 | [CLI](../src/lepus_agent/lepus_cli/main.py) · [TUI](../src/lepus_agent/lepus_tui/app.py) · [命令补全](../src/lepus_agent/commands/completion.py) |
-| 提示和协议 | [提示组装](../src/lepus_agent/core/prompt.py) · [Chat Completions](../src/lepus_agent/provider/openai.py) |
+| 提示和协议 | [提示组装](../src/lepus_agent/core/prompt.py) · [Chat Completions](../src/lepus_agent/provider/openai.py) · [ChatGPT 套餐和 Responses](../src/lepus_agent/provider/chatgpt/) |
 | 记忆 | [检索和写入](memory-architecture.md) · [候选](../src/lepus_agent/memory/read_plan.py) · [来源复核](../src/lepus_agent/memory/admission.py) · [证据顺序](../src/lepus_agent/memory/assembly.py) |
 | 技能 | [注册与学习](skills-plan.md) · [选择与激活](../src/lepus_agent/skills/engine.py) · [版本](../src/lepus_agent/skills/store.py) |
 | 任务 | [检查点与恢复](../src/lepus_agent/tasks/) · [定时任务](../src/lepus_agent/schedules/) |

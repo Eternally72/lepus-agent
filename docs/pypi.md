@@ -16,7 +16,7 @@ Lepus 需要 Python 3.14.6 或更高版本。若本机默认版本较低，运�
 
 ## 配置模型
 
-运行 `lepus` 进入命令行，或用 `lepus-tui` 打开全屏对话。首次启动时填写兼容 OpenAI Chat Completions 的服务地址、模型 ID 和 API Key。切换模型时运行 `lepus setup`。只查看命令可以运行 `lepus /help`，无需密钥。
+运行 `lepus` 进入命令行，或用 `lepus-tui` 打开全屏对话。首次启动时选择 **Continue with ChatGPT**，在浏览器授权后选择模型。也可填写兼容 Chat Completions 的服务地址、模型 ID 和 API Key。用 `lepus login` 登录，`lepus model` 切换模型，`lepus logout` 退出 ChatGPT。
 
 运行 `lepus info` 查看版本、程序源码和数据位置。在对话里输入 `/home` 查看路径，`/profile edit` 填写个人偏好，`/soul` 调整助手风格。编辑时按 `Ctrl+S` 保存，按 `Esc` 取消。偏好和风格跨项目共用，内容可能发送给模型服务。
 
@@ -33,8 +33,8 @@ lepus-tui --session guide
 
 ## 本地数据和模型请求
 
-默认配置文件 `~/.lepus/.env` 以明文保存密钥。会话和记忆保存在 `~/.lepus/state.db`。模型服务会收到问题和选入上下文的项目说明、历史、记忆、技能与工具结果。
+API 密钥和 ChatGPT 授权分别保存在 `~/.lepus/.env` 和 `~/.lepus/.env.chatgpt.json`。两者均为本地明文，切勿分享。会话和记忆保存在 `~/.lepus/state.db`。模型服务会收到问题和选入上下文的项目说明、历史、记忆、技能与工具结果。
 
-后台整理会发送获准的对话内容，可能额外计费。用 `/memory changes` 查看最近一批自动保存的内容。运行 `lepus --memory-write explicit` 可改为显式写入，聊天历史仍会保留。
+ChatGPT 模式默认关闭后台模型。可用 `/model background` 启用，用 `/consolidate` 手动整理，用 `/usage` 查看用量。开启后，获准的对话可发往所选模型进行整理。详见[模型设置](https://github.com/Eternally72/lepus-agent/blob/main/docs/usage.md#账户和后台模型)。
 
 [管理记忆](https://github.com/Eternally72/lepus-agent/blob/main/docs/session-memory.md) · [使用技能](https://github.com/Eternally72/lepus-agent/blob/main/docs/skills.md) · [报告问题](https://github.com/Eternally72/lepus-agent/issues)

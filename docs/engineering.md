@@ -62,7 +62,7 @@ sha256sum "$out"/*.whl "$out"/*.tar.gz
 
 检查还会搜索当前环境与仓库 `.env` 中长度至少为 8 的 `LEPUS_API_KEY`。发布前仍应检查是否有其他敏感信息。
 
-脚本会在独立环境中安装 wheel，清除继承的模型配置，在空工作区验证 `lepus`、`lepus-tui`、`lepus-memory` 和 `lepus-skill`。单独检查已有 wheel 可以使用以下命令。
+脚本会在独立环境中安装 wheel，清除继承的模型配置，在空工作区验证 `lepus`、`lepus-tui`、`lepus-memory` 和 `lepus-skill`。随后使用本地回调、临时签发的测试身份和模拟服务，验证安装版 CLI 和 TUI 可以登录、选模型、查看用量及退出，无需真实账户。单独检查已有 wheel 可以使用以下命令。
 
 ```sh
 uv build --wheel

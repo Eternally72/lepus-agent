@@ -71,6 +71,7 @@ async def run_agent(
     memory_policy: MemoryPolicy = DEFAULT_POLICY,
     dialogue: DialogueIndex | None = None,
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
+    observation_provider: ModelProvider | None = None,
     max_steps: int = 3,
     detect_loops: bool = True,
     now: Clock = system_time,
@@ -159,6 +160,10 @@ async def run_agent(
                 save_usage=journal.save_usage if journal else None,
             )
             provider = LimitedProvider(provider, meter.reserve)
+            if observation_provider is not None:
+                observation_provider = LimitedProvider(
+                    observation_provider, meter.reserve
+                )
         completed = False
         scope = ObservationScope()
         try:
@@ -351,7 +356,9 @@ async def run_agent(
                         workspace,
                         events,
                         prompt,
-                        provider,
+                        observation_provider
+                        if observation_provider is not None
+                        else provider,
                         completed=completed,
                         memory=memory_policy,
                         skills=skill_policy,

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import sqlite3
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Event, Timer
 
@@ -57,8 +58,11 @@ class MemoryMaintenance:
         stats = {"saved": 0, "pending": 0, "archived": 0, "raw_indexed": 0}
         # Per-run quotas cover one extraction. Only catch up in unmetered,
         # idle background work, rechecking grants before each new lease.
-        batches = 3 if catch_up and settings.limits is None else 1
-        async with cli.openai_provider(settings) as provider:
+        chosen = settings if manual else settings.for_background()
+        batches = 3 if chosen and catch_up and settings.limits is None else 1
+        async with (
+            cli.openai_provider(chosen) if chosen else nullcontext(None) as provider
+        ):
             for i in range(batches):
                 if i and (
                     self._stop.is_set()

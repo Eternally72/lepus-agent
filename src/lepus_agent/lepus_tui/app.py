@@ -24,6 +24,7 @@ from lepus_agent.commands.dispatch import describe, switch_session
 from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.links import Answer, search_output
 from lepus_agent.commands.maintenance import INTERVAL
+from lepus_agent.commands.models import manage_model
 from lepus_agent.commands.personal import WELCOME, PersonalDocument, prepare_home
 from lepus_agent.commands.registry import Request, parse
 from lepus_agent.commands.setup import ModelSetup
@@ -60,6 +61,7 @@ from .dialogs import (
     SkillReview,
     ToolDetails,
 )
+from .models import ModelPrompts, usage_link
 from .personal import PersonalEditor
 from .setup import SetupDialog
 from .surface import Composer, Welcome
@@ -180,7 +182,11 @@ class LepusApp(App[None]):
         self.set_interval(30, self._refresh_inbox)
 
     def _setup(self, *, first_run: bool = False) -> None:
-        form = ModelSetup()
+        try:
+            form = ModelSetup()
+        except (ValueError, OSError) as exc:
+            self.status.update(str(exc))
+            return
         if form.home != self.chat.home:
             raise ValueError("资料目录已变更，请重新打开终端")
         if form.error:
@@ -189,13 +195,37 @@ class LepusApp(App[None]):
         if first_run and not form.needed:
             return
 
-        def finish(saved: bool) -> None:
+        def finish(saved: bool | str) -> None:
+            if saved == "login":
+                self.call_later(self._start_model, parse("/login", "tui"))
+                return
             self.chat.reload_settings()
             self._idle()
             if saved:
                 self.notify(WELCOME, title="模型配置已保存", markup=False)
 
         self.push_screen(SetupDialog(form), finish)
+
+    def _start_model(self, request: Request) -> None:
+        self.chat.maintenance.cancel()
+        self.status.update("正在处理模型设置…")
+        self.theme_button.disabled = True
+        self.send_button.label = "中断"
+        self._answered = False
+        self.turn = self.run_worker(self._manage_model(request), name="model")
+        self.refresh_bindings()
+
+    async def _manage_model(self, request: Request) -> None:
+        try:
+            result = await manage_model(self.chat.home, request, ModelPrompts(self))
+            if result:
+                self.notify(result, title="模型设置", markup=False)
+        except TURN_ERRORS as exc:
+            self.notify(
+                str(exc), title="模型设置", severity="error", markup=False, timeout=8
+            )
+        finally:
+            self.chat.reload_settings()
 
     def _check_memory(self) -> None:
         self.run_worker(
@@ -261,6 +291,14 @@ class LepusApp(App[None]):
         self._refresh_inbox()
         if self.chat.settings is None:
             self.status.update(f"{self.chat.configuration_error} · /setup 配置")
+        elif self.chat.settings.chatgpt_client:
+            self.status.update(
+                Text.assemble(
+                    "ChatGPT 套餐 · " + self.chat.model + "    ",
+                    usage_link(),
+                    "  /usage",
+                )
+            )
         else:
             self.status.update("")
         self.theme_button.disabled = False
@@ -377,6 +415,9 @@ class LepusApp(App[None]):
         if request.name == "/setup":
             self.editor.load_text("")
             self._setup()
+        elif request.route == "model":
+            self.editor.load_text("")
+            self._start_model(request)
         elif target := request.edit_target:
             document = PersonalDocument(self.chat, target)
             self.editor.load_text("")
@@ -426,7 +467,7 @@ class LepusApp(App[None]):
             request = parse(prompt, "tui")
             if request.command:
                 self.editor.suggestions.menu.record(request.name)
-            if request.route in {"local", "report"}:
+            if request.route in {"local", "report", "model"}:
                 await self._local(request)
                 return
         except TURN_ERRORS as exc:

@@ -17,9 +17,22 @@ def switch_session(chat: Conversation, request: Request) -> None:
     chat.select(name or None)
 
 
+def render_report(home, request: Request, session_id: str | None) -> str:
+    content = report.render(home, request.text, session_id)
+    if request.name == "/usage":
+        from lepus_agent.provider.chatgpt.accounts import load
+
+        from .models import USAGE
+
+        profile = load(home)
+        if profile.using_plan:
+            return USAGE + "\n以下为 Lepus 本地统计，不代表套餐余额。\n\n" + content
+    return content
+
+
 def describe(chat: Conversation, request: Request, surface: Surface) -> str:
     if request.route == "report":
-        return report.render(chat.home, request.text, chat.session_id)
+        return render_report(chat.home, request, chat.session_id)
     show_ids = surface != "tui"
     name = request.argument or None
     match request.name:

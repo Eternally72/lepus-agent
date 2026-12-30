@@ -157,6 +157,8 @@ for event in events:
 
 OpenAI 兼容适配器优先使用有效的 `prompt_cache_hit_tokens`，其次读取 `prompt_tokens_details.cached_tokens`。若只提供有效的 `prompt_cache_miss_tokens`，从输入总量扣除未命中数。只对有缓存上报的调用，用命中总数除以对应输入总数。另报覆盖的请求数、未命中输入量与输出量。服务端的[前缀缓存](https://api-docs.deepseek.com/zh-cn/guides/kv_cache/)只降低命中输入的费用，不能用命中率直接推算总费用降幅。
 
+ChatGPT 套餐请求读取 Responses 返回的输入、输出、总量和缓存输入。服务端中断时只记录实际收到的用量。订阅请求不使用 `LEPUS_PRICES_CNY`。本地用量包含所选工作区已记录的历史请求，切换账户或计费方式不会重置统计。套餐剩余额度和应用限制请在 [ChatGPT 用量设置](https://chatgpt.com/settings/usage)核对。
+
 ## 写入与审核
 
 [三层会话记忆](session-memory.md)把回答和后台整理分开计量。`learning.after_turn.data.extraction=queued` 表示本轮已登记，尚未因此请求提取模型。整理任务使用独立的运行记录和原会话的配额。`model.request` 用 `memory_extraction` 标识用途，成功整理的 `memory.extraction` 按优先顺序报告 `outcome=saved`、`pending` 或 `empty`。`count` 是新增总数，`saved` 和 `pending` 分别统计自动写入和待审数量。L0 是当前有效情境或独立记录，L1 表示跨会话线索，L2 表示画像。手写资料仍标为 `fixed`。原始发言、摘要正文和实体名称不应写入观测日志。

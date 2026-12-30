@@ -343,7 +343,7 @@ class Conversation:
             )
             if settings.home != self.home:
                 raise ValueError("资料目录已变更，请重新打开终端")
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             self.settings = None
             self.configuration_error = str(exc)
         else:
@@ -383,7 +383,8 @@ class Conversation:
         if not watch and line.split() != ["/schedule", "run"]:
             return manage(self.home, line)
         if watch:
-            self._configured()
+            if self._configured().for_background() is None:
+                raise ValueError("请通过 /model background 启用后台模型后再启动调度")
             progress("前台调度已启动 · 每 5 秒检查一次")
         project = Path.cwd()
         while True:

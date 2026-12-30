@@ -241,6 +241,14 @@ class OpenAIProvider:
 
 @asynccontextmanager
 async def openai_provider(settings: Settings) -> AsyncIterator[ModelProvider]:
+    if settings.chatgpt_client is not None:
+        from .chatgpt.responses import plan_provider
+
+        async with plan_provider(
+            settings.home, settings.chatgpt_client, settings.model
+        ) as provider:
+            yield provider
+        return
     async with AsyncOpenAI(
         api_key=settings.api_key,
         base_url=settings.base_url,
