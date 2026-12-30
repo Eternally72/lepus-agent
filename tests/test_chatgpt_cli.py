@@ -65,12 +65,13 @@ class CommandTests(ChatGPTCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_login_then_ask_and_check_usage_without_api_config(self):
-        code, out, err = self.cli("login", lines="2\n\n")
+        code, out, err = self.cli("login")
         self.assertEqual(code, 0, err)
         self.assertIn("Plan B", err)
-        self.assertIn("Plan A", err)
+        self.assertNotIn("Plan A", err)
+        self.assertIn("/model", err)
         self.assertIn("https://chatgpt.com/settings/usage", err)
-        self.assertEqual(Settings.load().model, "plan-a")
+        self.assertEqual(Settings.load().model, "plan-b")
         self.assertFalse(self.file.exists())
         self.assertTrue((self.home / "memories/USER.md").exists())
         code, out, err = self.cli("一个测试", tty=False)
@@ -88,17 +89,20 @@ class CommandTests(ChatGPTCase):
         )
 
     def test_first_run_offers_sign_in_and_never_prompts_for_an_api_key(self):
-        code, out, err = self.cli("一个测试", lines="1\n2\n")
+        code, out, err = self.cli("一个测试", lines="1\n")
         self.assertEqual(code, 0, err)
         self.assertIn("Continue with ChatGPT", err)
         self.assertIn("测试成功", out)
-        self.assertEqual(Settings.load().model, "plan-a")
-        code, out, err = self.cli(lines="/model chatgpt\n1\n/exit\n")
+        self.assertEqual(Settings.load().model, "plan-b")
+        code, out, err = self.cli(lines="/model chatgpt\n2\n/exit\n")
         self.assertEqual(code, 0, err)
         self.assertNotIn("Continue with ChatGPT", err)
         self.assertNotIn("已启用 ChatGPT 套餐", err)
-        self.assertEqual(Settings.load().model, "plan-b")
-        self.assertEqual(len(self.authorizations), 1)
+        self.assertEqual(Settings.load().model, "plan-a")
+        self.assertEqual(self.cli("/login")[0], 0)
+        self.assertEqual(Settings.load().model, "plan-a")
+        self.assertEqual(self.authorizations[-1]["client_id"], self.issued)
+        self.assertEqual(len(self.authorizations), 2)
         self.assertFalse(self.file.exists())
 
     def test_logout_persists_and_paid_api_only_returns_by_explicit_choice(self):
@@ -127,7 +131,7 @@ class CommandTests(ChatGPTCase):
             for command in ("login", "logout", "model"):
                 self.assertEqual(self.cli(command, tty=False)[0], 1)
         self.assertFalse(self.home.exists())
-        self.assertEqual(self.cli("login", lines="q\n")[0], 1)
+        self.assertEqual(self.cli("model", lines="q\n")[0], 1)
         self.assertEqual(Settings.load().model, "original")
         self.assertIsNone(load(self.home).active)
         self.assertFalse(self.file.exists())
@@ -145,7 +149,7 @@ class CommandTests(ChatGPTCase):
         self.assertEqual(Settings.load().model, "third-v2")
         self.assertTrue(load(self.home).find(self.issued).authorized)
 
-    def test_cancel_after_reauthorization_does_not_resume_the_old_background_choice(
+    def test_reauthorization_does_not_resume_the_old_background_choice(
         self,
     ):
         os.environ.update(
@@ -156,10 +160,34 @@ class CommandTests(ChatGPTCase):
         self.assertEqual(self.cli("login", lines="\n")[0], 0)
         self.assertEqual(self.cli("/model background same")[0], 0)
         self.assertEqual(self.cli("logout")[0], 0)
-        self.assertEqual(self.cli("/login 1", lines="q\n")[0], 1)
-        with self.assertRaisesRegex(ValueError, "/model"):
-            Settings.load()
+        self.assertEqual(self.cli("/login 1")[0], 0)
+        self.assertEqual(Settings.load().model, "plan-b")
+        self.assertIsNone(Settings.load().for_background())
         self.assertEqual(self.cli("/model chatgpt", lines="\n")[0], 0)
         self.assertEqual(Settings.load().model, "plan-b")
         self.assertIsNone(Settings.load().for_background())
         self.assertEqual(len(self.authorizations), 2)
+
+    def test_model_retry_after_catalog_failure_reuses_login_and_keeps_api_until_ready(
+        self,
+    ):
+        os.environ.update(
+            LEPUS_API_KEY="api-private",
+            LEPUS_BASE_URL="https://api.example/v1",
+            LEPUS_MODEL="original",
+        )
+        available = self.extra[MODELS]
+        self.extra[MODELS] = lambda r: httpx2.Response(503)
+        with self.assertLogs("lepus", "ERROR") as logged:
+            self.assertEqual(self.cli("login")[0], 1)
+        self.assertIn("/model chatgpt", str(logged.output))
+        self.assertEqual(Settings.load().model, "original")
+        self.extra[MODELS] = available
+        self.assertEqual(self.cli("/model chatgpt", lines="2\n")[0], 0)
+        self.assertEqual(Settings.load().model, "plan-a")
+        self.assertEqual(self.cli("/model api")[0], 0)
+        code, _, err = self.cli("/model", lines="1\n1\n")
+        self.assertEqual(code, 0)
+        self.assertIn("original", err)
+        self.assertEqual(Settings.load().model, "plan-b")
+        self.assertEqual(len(self.authorizations), 1)

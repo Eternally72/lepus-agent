@@ -1,6 +1,13 @@
 """Plain display text and keyboard conventions shared by the two editors."""
 
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
+
+from rich.cells import cell_len
 from rich.text import Text
+
+if TYPE_CHECKING:
+    from .completion import Menu
 
 _COMMON = [
     ("/", "命令"),
@@ -31,6 +38,22 @@ _CLI = [
 
 def one_line(value: str) -> str:
     return " ".join("".join(c if c.isprintable() else " " for c in value).split())
+
+
+def command_row(name: str, description: str, key_width: int) -> Text:
+    """A single display row. Truncating a long suggestion never changes its value."""
+    key = Text(name, style="bold")
+    key.truncate(key_width, overflow="ellipsis", pad=True)
+    return Text.assemble(key, "  ", description)
+
+
+def suggestion_rows(menu: Menu, width: int, count: int) -> Iterator[tuple[Text, bool]]:
+    longest = max((cell_len(item.value) for item in menu.items), default=0)
+    column = min(max(12, longest), max(12, width // 2))
+    for item, selected in menu.visible(count):
+        row = command_row(item.value, item.description, column)
+        row.truncate(max(0, width - 2), overflow="ellipsis", pad=True)
+        yield row, selected
 
 
 def input_history(history: list[tuple[str, str]]) -> list[str]:

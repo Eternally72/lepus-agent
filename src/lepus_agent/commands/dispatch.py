@@ -30,7 +30,9 @@ def render_report(home, request: Request, session_id: str | None) -> str:
     return content
 
 
-def describe(chat: Conversation, request: Request, surface: Surface) -> str:
+def describe(
+    chat: Conversation, request: Request, surface: Surface, *, width: int | None = None
+) -> str:
     if request.route == "report":
         return render_report(chat.home, request, chat.session_id)
     show_ids = surface != "tui"
@@ -46,7 +48,10 @@ def describe(chat: Conversation, request: Request, surface: Surface) -> str:
             return chat.automatic_changes(undo=name == "undo")
         case "/help" | "/memory":
             return help_text(
-                surface, memory=request.name == "/memory", topic=request.argument
+                surface,
+                memory=request.name == "/memory",
+                topic=request.argument,
+                width=width,
             )
         case "/tools":
             return chat.tool_details(show_ids=show_ids)

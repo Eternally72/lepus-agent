@@ -6,7 +6,7 @@ from typing import ClassVar
 from rich.style import Style
 from rich.text import Text
 from textual.app import App, ComposeResult
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static
 
@@ -69,7 +69,9 @@ class ChatGPTLogin(ModalScreen[Account | Exception | None]):
             yield Static("正在准备本机登录…", id="login-state", markup=False)
             with VerticalScroll(id="login-page"):
                 yield Static("", id="login-url", markup=False)
-            yield Button("复制登录链接", id="copy-login", compact=True)
+            with Horizontal(id="login-actions"):
+                yield Button("打开浏览器", id="open-login", compact=True)
+                yield Button("复制登录链接", id="copy-login", compact=True)
             yield Static("请勿分享链接    Esc 取消", classes="hint")
 
     def on_mount(self):
@@ -77,22 +79,56 @@ class ChatGPTLogin(ModalScreen[Account | Exception | None]):
 
     async def _show(self, url):
         self.url = url
-        if desktop.open_login_page(url):
-            message = "请在浏览器完成授权。若浏览器没有打开，可复制下方链接。"
-        else:
-            message = "请复制下方链接，在本机浏览器打开并完成授权。"
-        self.query_one("#login-state", Static).update(message)
         self.query_one("#login-url", Static).update(url)
-        self.query_one(Button).focus()
+        self.query_one("#login-page").display = False
+        self.query_one("#login-actions").display = True
+        self.query_one("#copy-login", Button).label = "复制登录链接"
+        await self._open_browser()
+
+    def _received(self):
+        self.url = ""
+        self.query_one("#login-page").display = False
+        self.query_one("#login-actions").display = False
+        self.query_one("#login-url", Static).update("")
+        self.query_one("#login-state", Static).update(
+            "已收到浏览器回调，正在验证 ChatGPT 账户…"
+        )
+
+    async def _open_browser(self):
+        if not self.url:
+            return
+        button = self.query_one("#open-login", Button)
+        button.disabled = True
+        status = self.query_one("#login-state", Static)
+        status.update("正在打开浏览器…")
+        url = self.url
+        opened = await desktop.open_login_page(url)
+        if not self.is_mounted or url != self.url:
+            return
+        self.query_one("#login-page").display = not opened
+        status.update(
+            "请在浏览器完成授权，成功后自动切换到 ChatGPT 套餐。"
+            if opened
+            else "未能打开浏览器。请重试或复制下方链接，在本机浏览器完成授权。"
+        )
+        button.disabled = False
+        button.label = "重新打开" if opened else "打开浏览器"
+        button.focus()
 
     def on_button_pressed(self, event: Button.Pressed):
-        if self.url:
+        if not self.url:
+            return
+        if event.button.id == "open-login":
+            self.run_worker(self._open_browser())
+        elif event.button.id == "copy-login":
             self.app.copy_to_clipboard(self.url)
             event.button.label = "已请求复制"
 
     async def _login(self):
         try:
-            result = await sign_in(self.home, self._show, self.client_id)
+            result = await sign_in(
+                self.home, self._show, self.client_id, on_callback=self._received
+            )
         except (ProviderError, ValueError, OSError) as exc:
             self.dismiss(exc)
         else:

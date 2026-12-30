@@ -16,7 +16,12 @@ from rich.console import Console
 from rich.text import Text
 
 from lepus_agent.commands.completion import Menu
-from lepus_agent.commands.presentation import input_history, one_line, shortcut_guide
+from lepus_agent.commands.presentation import (
+    input_history,
+    one_line,
+    shortcut_guide,
+    suggestion_rows,
+)
 from lepus_agent.commands.welcome import WelcomeCard
 from lepus_agent.terminal import Conversation
 
@@ -63,9 +68,8 @@ def command_prompt(
 
     def choices(width: int, height: int) -> FormattedText:
         rows = FormattedText()
-        for item, selected in menu.visible(max(1, min(6, height - 6))):
-            key_width = 9 if width < 45 else 16
-            text = f"{'❯' if selected else ' '} {item.value:<{key_width}}  {item.description}"
+        for item, selected in suggestion_rows(menu, width, max(1, min(6, height - 6))):
+            text = ("❯ " if selected else "  ") + item.plain
             rows.append(
                 ("bold reverse" if selected else "", set_cell_size(text, width) + "\n")
             )

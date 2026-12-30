@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Literal
 
+from rich.cells import cell_len, chop_cells, set_cell_size
+
 from .actions import actions
 
 type Surface = Literal["cli", "tui", "once"]
@@ -21,6 +23,10 @@ class Command:
     route: str = "local"
     surfaces: tuple[str, ...] = ALL
     aliases: tuple[str, ...] = ()
+
+    @property
+    def syntax(self) -> str:
+        return f"{self.name} {self.usage}".rstrip()
 
 
 COMMANDS = (
@@ -192,24 +198,41 @@ _MEMORY = {
 }
 
 
-def help_text(surface: Surface, *, memory: bool = False, topic: str = "") -> str:
+def help_text(
+    surface: Surface, *, memory: bool = False, topic: str = "", width: int | None = None
+) -> str:
+    """Keep syntax in the detail view and align descriptions by terminal cells."""
+    lines: list[str] = []
+    rows: list[tuple[str, str]] = []
     if topic:
         command = _lookup(surface).get("/" + topic.removeprefix("/"))
         if command is None:
             raise ValueError("用法 /help [命令]")
-        rows = [f"{command.name} {command.usage}  {command.description}"]
-        for key, label in actions(command.name, surface).items():
-            rows.append(f"{command.name} {key}    {label}")
-        return "\n".join(rows)
-    rows = []
-    if memory:
+        lines.extend((command.syntax, command.description))
         rows.extend(
-            f" /memory {key:<10} {label}"
-            for key, label in actions("/memory", surface).items()
+            (f"{command.name} {key}", label)
+            for key, label in actions(command.name, surface).items()
         )
-    for cmd in catalog(surface):
-        if memory and cmd.name not in _MEMORY:
-            continue
-        usage = f"{cmd.name} {cmd.usage}".rstrip()
-        rows.append(f" {usage:<18}  {cmd.description}")
-    return "\n".join(rows)
+        if rows:
+            lines.append("")
+    else:
+        if memory:
+            rows.extend(
+                (f"/memory {key}", label)
+                for key, label in actions("/memory", surface).items()
+            )
+        rows.extend(
+            (cmd.name, cmd.description)
+            for cmd in catalog(surface)
+            if not memory or cmd.name in _MEMORY
+        )
+    column = max((cell_len(name) for name, _ in rows), default=0) + 2
+    for name, label in rows:
+        if width is not None and width - column < 12:
+            lines.append(name)
+            lines.extend("  " + part for part in chop_cells(label, max(2, width - 2)))
+        else:
+            parts = chop_cells(label, width - column) if width else [label]
+            lines.append(set_cell_size(name, column) + parts[0])
+            lines.extend(" " * column + part for part in parts[1:])
+    return "\n".join(lines)

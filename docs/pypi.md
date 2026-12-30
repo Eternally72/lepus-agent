@@ -16,7 +16,7 @@ Lepus 需要 Python 3.14.6 或更高版本。若本机默认版本较低，运�
 
 ## 配置模型
 
-运行 `lepus` 进入命令行，或用 `lepus-tui` 打开全屏对话。首次启动时选择 **Continue with ChatGPT**，在浏览器授权后选择模型。也可填写兼容 Chat Completions 的服务地址、模型 ID 和 API Key。用 `lepus login` 登录，`lepus model` 切换模型，`lepus logout` 退出 ChatGPT。
+运行 `lepus` 进入命令行，或用 `lepus-tui` 打开全屏对话。首次启动时选择 **Continue with ChatGPT**，Lepus 会打开默认浏览器，授权成功后自动切换到可用模型。也可填写兼容 Chat Completions 的服务地址、模型 ID 和 API Key。用 `lepus login` 登录，`lepus model` 切换模型，`lepus logout` 退出 ChatGPT。
 
 运行 `lepus info` 查看版本、程序源码和数据位置。在对话里输入 `/home` 查看路径，`/profile edit` 填写个人偏好，`/soul` 调整助手风格。编辑时按 `Ctrl+S` 保存，按 `Esc` 取消。偏好和风格跨项目共用，内容可能发送给模型服务。
 
