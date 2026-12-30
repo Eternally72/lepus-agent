@@ -363,7 +363,8 @@ CLI 和 TUI 里都可以直接说「帮我查一下 Python 的异步编程教程
 默认使用 [DuckDuckGo Lite](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，无需搜索密钥。先核对搜索词，确认后才发送，默认显示最多五条结果。遇到验证或限流时会提示，搜索词不会自动转交其他服务。只提交可公开的内容。
 
 - 设置 `LEPUS_SEARCH_URL=off` 关闭关键词搜索，保留按网址读取。也可设置为受信任的公网 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，如 `https://search.example.org/search`。请替换示例域名并启用 JSON 输出，查询参数为 `q` 和 `format=json`。
-- 搜索与 `web_fetch` 只使用 HTTPS 443，不带模型密钥或浏览器 Cookie，不跟随重定向。仅内置搜索可使用进程环境中的 `https_proxy` 或 `HTTPS_PROXY`。直连时检查所有解析地址并固定公网 IP。只接收未压缩的 UTF-8 数据，下载上限 512 KiB，总超时 10 秒。网页支持 HTML、纯文本和 Markdown，正文最多 8,000 字符。
+- 搜索与 `web_fetch` 只使用 HTTPS 443，不带模型密钥或浏览器 Cookie，不跟随重定向。仅内置搜索可使用进程环境中的 `https_proxy` 或 `HTTPS_PROXY`。直连时检查所有解析地址并固定公网 IP。只接收未压缩的 UTF-8 数据，总超时 10 秒。
+- `web_fetch` 最多下载 2 MiB 的 HTML，去掉脚本和表单等标记后，正文上限 512 KiB。纯文本、Markdown 和搜索响应的下载上限也是 512 KiB。每次最多提供 8,000 字符给模型。遇到嵌入页面，会列出最多三个同站地址，读取这些页面需要单独调用工具。
 
 **链接**
 

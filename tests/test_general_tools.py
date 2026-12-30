@@ -186,6 +186,60 @@ class GeneralToolsTests(unittest.IsolatedAsyncioTestCase):
         failures = [s.data.get("reason") for s in events if s.kind == "tool.execute"]
         self.assertEqual(failures[-1], "timeout")
 
+    async def test_fetch_bounds_raw_html_and_visible_text_separately(self):
+        hidden = '<input type="hidden" value="' + "x" * 700_000 + '">'
+        _, transport = self.network(
+            self.response(hidden + "<p>学生寒假 1 月 18 日至 2 月 28 日</p>"),
+            self.response(hidden * 3),
+            self.response("字" * 180_000),
+            self.response("x" * 530_000, mime="text/plain"),
+        )
+        provider = await self.run_calls(
+            *(
+                ("web_fetch", {"url": f"https://example.org/calendar/{i}"})
+                for i in range(4)
+            )
+        )
+        self.assertEqual(transport.await_count, 4)
+        self.assertIn("学生寒假 1 月 18 日至 2 月 28 日", provider.results[0])
+        self.assertNotIn("xxx", provider.results[0])
+        self.assertIn("2 MiB", provider.results[1])
+        for result in provider.results[2:]:
+            self.assertIn("512 KiB", result)
+
+    async def test_embedded_pages_are_same_origin_hints_never_implicit_requests(self):
+        dns, transport = self.network(
+            self.response(
+                '<iframe src="../dates#top"></iframe><iframe src="/dates"></iframe>'
+                '<iframe src="//other.org/path"></iframe><frame src="http://example.org/path">'
+                '<iframe src="javascript:fake"></iframe><iframe src="/hidden" srcdoc="x"></iframe>'
+                '<iframe src="https://private@example.org/no"></iframe>'
+                '<template><iframe src="/template"></iframe></template>'
+                '<iframe src="https://[broken"></iframe>'
+            )
+        )
+        provider = await self.run_calls(
+            ("web_fetch", {"url": "https://example.org/info/calendar"})
+        )
+        result = provider.results[0]
+        self.assertIn("未读取", result)
+        self.assertEqual(result.count("https://example.org/dates"), 1)
+        for excluded in ("other.org", "path", "fake", "hidden", "private", "template"):
+            self.assertNotIn(excluded, result)
+        dns.assert_awaited_once()
+        transport.assert_awaited_once()
+
+    async def test_fetch_explains_tls_verification_failure_without_exposing_details(
+        self,
+    ):
+        _, transport = self.network(
+            httpx2.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] private-details")
+        )
+        provider = await self.run_calls(("web_fetch", {"url": "https://example.org/"}))
+        self.assertIn("证书校验失败", provider.results[0])
+        self.assertNotIn("private-details", provider.results[0])
+        transport.assert_awaited_once()
+
     def network(self, *responses):
         dns = self.enterContext(patch.object(asyncio.get_running_loop(), "getaddrinfo"))
         dns.return_value = [(2, 1, 6, "", ("93.184.216.34", 443))]
