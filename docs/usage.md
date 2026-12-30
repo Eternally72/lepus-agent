@@ -272,7 +272,7 @@ lepus "/schedule watch"
 | --- | --- |
 | `/runs` | 按记录时间倒序列出最近 10 次运行。查看总耗时、结束状态和回答是否保存 |
 | `/runs 3` | 查看编号 3 的阶段树、模型请求、工具结果及审批耗时 |
-| `/usage` | 按主回答、记忆提取和技能观察汇总当前项目记录中的实报用量 |
+| `/usage` | 按主回答、联网搜索、子代理、记忆提取和技能观察汇总当前项目记录中的实报用量 |
 | `/usage 3` | 只统计编号 3 的请求 |
 | `/budget` | 查看单轮上限及当前会话、项目已结算和预留的 Token。独立运行可用 `lepus --session design '/budget'` |
 | `/context [编号]` | 查看主模型每一步的输入、输出预留、剩余空间、历史与记忆占用。交互模式默认当前会话的最近记录，单次命令未指定会话时查看当前项目最近记录 |
@@ -360,11 +360,19 @@ CLI 和 TUI 里都可以直接说「帮我查一下 Python 的异步编程教程
 
 **搜索**
 
-默认使用 [DuckDuckGo Lite](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，无需搜索密钥。先核对搜索词，确认后才发送，默认显示最多五条结果。遇到验证或限流时会提示，搜索词不会自动转交其他服务。只提交可公开的内容。
+在对话中说「查一下北京交通大学今年的校历，给我官方链接」。确认框会显示服务和关键词。只批准可以公开的内容。每次默认最多返回五条结果。服务不支持搜索、需要验证或已限流时，Lepus 会报告失败，不会自动把查询转发给另一家服务。
 
-- 设置 `LEPUS_SEARCH_URL=off` 关闭关键词搜索，保留按网址读取。也可设置为受信任的公网 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，如 `https://search.example.org/search`。请替换示例域名并启用 JSON 输出，查询参数为 `q` 和 `format=json`。
-- 搜索与 `web_fetch` 只使用 HTTPS 443，不带模型密钥或浏览器 Cookie，不跟随重定向。仅内置搜索可使用进程环境中的 `https_proxy` 或 `HTTPS_PROXY`。直连时检查所有解析地址并固定公网 IP。只接收未压缩的 UTF-8 数据，总超时 10 秒。
-- `web_fetch` 最多下载 2 MiB 的 HTML，去掉脚本和表单等标记后，正文上限 512 KiB。纯文本、Markdown 和搜索响应的下载上限也是 512 KiB。每次最多提供 8,000 字符给模型。遇到嵌入页面，会列出最多三个同站地址，读取这些页面需要单独调用工具。
+| 入口 | 默认搜索方式 |
+| --- | --- |
+| 对话中使用支持联网的订阅 | 调用订阅的联网搜索，使用套餐额度。当前已接入 [ChatGPT 网页搜索](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)，可用性取决于账户、模型和工作区 |
+| 对话中使用 API 或未提供搜索能力的订阅 | 使用 [DuckDuckGo Lite](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，无需单独的搜索密钥 |
+| 直接输入 `/search 关键词` | 使用 DuckDuckGo Lite，不调用模型，不消耗套餐额度 |
+
+订阅搜索会单独发起一次模型请求，只带固定搜索说明和确认的关键词。不会附上会话记录、个人资料文件或本地工具。主对话仍按平常方式携带上下文。开启运行记录后，`/usage` 会单列联网搜索的实报用量。
+
+- 手动设置 `LEPUS_SEARCH_URL` 会覆盖上表所有入口。设为 `off` 关闭关键词搜索，保留按网址读取。设为 `https://lite.duckduckgo.com/lite/` 可固定使用 DuckDuckGo Lite。也可设置为受信任的公网 [SearXNG 搜索接口](https://docs.searxng.org/dev/search_api.html)，如 `https://search.example.org/search`。请替换示例域名并启用 JSON 输出，查询参数为 `q` 和 `format=json`。
+- DuckDuckGo、SearXNG 与 `web_fetch` 只使用 HTTPS 443，不带模型密钥或浏览器 Cookie，不跟随重定向。这三者中仅 DuckDuckGo 可使用进程环境中的 `https_proxy` 或 `HTTPS_PROXY`。直连时检查所有解析地址并固定公网 IP。只接收未压缩的 UTF-8 数据，总超时 10 秒。
+- `web_fetch` 最多下载 2 MiB 的 HTML，去掉脚本和表单等标记后，正文上限 512 KiB。纯文本、Markdown、DuckDuckGo 和 SearXNG 响应的下载上限也是 512 KiB。每次最多提供 8,000 字符给模型。遇到嵌入页面，会列出最多三个同站地址，读取这些页面需要单独调用工具。
 
 **链接**
 

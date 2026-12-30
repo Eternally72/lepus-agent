@@ -84,7 +84,7 @@ Type `/` to see available commands. Press `Tab` to cycle through matches.
 | [Draft a skill from the last exchange](docs/skills.md#创建技能草稿) | `/learn --turns last` |
 | [Check Linux sandbox support](docs/usage.md#断网沙箱) | `/sandbox` |
 
-Lepus asks you to confirm search terms and app or link targets before it acts. Skills inherit the current task’s tool permissions.
+Lepus shows the search service and keywords before asking for approval. In a conversation, a supported plan can search the web using your subscription allowance. Use `/search` for a model-free search. Opening apps and links requires your approval. Skills inherit the current task’s tool permissions.
 
 ## Memory and privacy
 

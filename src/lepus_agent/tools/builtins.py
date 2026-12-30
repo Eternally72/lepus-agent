@@ -11,15 +11,19 @@ if TYPE_CHECKING:
     from lepus_agent.memory.engine import MemoryEngine
     from lepus_agent.memory.notes import MemoryStore
 
+    from .search import HostedSearch
+
 BUILTIN_TOOLS = (ECHO,)
 
 
-def everyday_tools(search_url: str | None) -> tuple[Tool, ...]:
+def everyday_tools(
+    search_url: str | None, *, hosted: HostedSearch | None = None
+) -> tuple[Tool, ...]:
     """Bind the same services for direct terminal commands and model requests."""
     from .desktop import desktop_tools
     from .web import web_tools
 
-    return (*web_tools(search_url), *desktop_tools())
+    return (*web_tools(search_url, hosted=hosted), *desktop_tools())
 
 
 def build_tools(
@@ -29,6 +33,7 @@ def build_tools(
     home: Path,
     engine: MemoryEngine | None = None,
     policy: ToolPolicy | None = None,
+    hosted_search: HostedSearch | None = None,
     tool_event_id: Callable[[], int] | None = None,
     now: Callable[[], float] = time,
 ) -> tuple[Tool, ...]:
@@ -66,9 +71,13 @@ def build_tools(
                 == Permission.ALLOW,
                 suggest_read=policy.permission_for(reader) == Permission.ALLOW,
             ),
-            clock_tool(now),
+            clock_tool(
+                now,
+                include_date=hosted_search is not None
+                and policy.optional_permission("current_time") == Permission.ALLOW,
+            ),
             *git_tools(root, profile),
-            *everyday_tools(policy.search_url),
+            *everyday_tools(policy.search_url, hosted=hosted_search),
             *browser_tools(),
             sandbox_tool(root, profile, tool_event_id),
         )

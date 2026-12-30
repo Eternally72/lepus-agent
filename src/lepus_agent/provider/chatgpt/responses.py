@@ -30,6 +30,7 @@ from lepus_agent.tools.base import ToolCall, ToolDefinition, ToolResult
 from . import transport
 from .callback import RESOURCE
 from .errors import plan_error
+from .search import search_results
 
 
 def _usage(response) -> TokenUsage | None:
@@ -147,12 +148,16 @@ def _reply(response):
 
 
 class ChatGPTProvider:
-    def __init__(self, client: AsyncOpenAI, model: str):
+    def __init__(self, client: AsyncOpenAI, model: str, *, search_only: bool = False):
         self.client = client
         self.model = model
+        self._search_only = search_only
         # Keep encrypted reasoning and message phases inside this provider.
         # Never serialize them to chat history, other providers, or the task log.
         self._replay = deque(maxlen=16)
+
+    def web_search_provider(self) -> ChatGPTProvider:
+        return ChatGPTProvider(self.client, self.model, search_only=True)
 
     async def complete(
         self, messages: Sequence[Message], *, tools: Sequence[ToolDefinition] = ()
@@ -179,7 +184,20 @@ class ChatGPTProvider:
             "store": False,
             "tools": [_tools(tools)] if tools else [],
         }
-        if (schema := response_schema.get()) is not None:
+        if self._search_only:
+            if (
+                tools
+                or len(messages) != 2
+                or [m.role for m in messages] != ["system", "user"]
+            ):
+                raise ProviderError("联网搜索只接受独立查询")
+            preview = None
+            options.update(
+                tools=[{"type": "web_search"}],
+                tool_choice="required",
+                include=["web_search_call.action.sources"],
+            )
+        elif (schema := response_schema.get()) is not None:
             preview = None
             options["text"] = {
                 "format": (
@@ -208,6 +226,7 @@ class ChatGPTProvider:
             del options["reasoning"]
             response = await self.client.responses.create(**options)
         summary_part = None
+        done = {}
         async with response as stream:
             async for event in stream:
                 if preview:
@@ -227,6 +246,8 @@ class ChatGPTProvider:
                             preview.emit("summary", "\n")
                         summary_part = part
                         preview.emit("summary", event.delta)
+                if event.type == "response.output_item.done":
+                    done[event.output_index] = event.item
                 if event.type == "error":
                     raise plan_error(event.code)
                 if event.type in ("response.failed", "response.incomplete"):
@@ -238,6 +259,14 @@ class ChatGPTProvider:
                     error.usage = _usage(event.response)
                     raise error
                 if event.type == "response.completed":
+                    # Some plan streams deliver all items separately and report
+                    # just status and usage at completion. Never commit a partial stream.
+                    if (
+                        event.response.output == []
+                        and done
+                        and sorted(done) == list(range(len(done)))
+                    ):
+                        event.response.output = [done[i] for i in range(len(done))]
                     reply = self._completed(event.response)
                     if preview and summary_part is None:
                         # Some gateways bundle the public summary into the
@@ -248,6 +277,10 @@ class ChatGPTProvider:
 
     def _completed(self, response):
         try:
+            if self._search_only:
+                return AssistantMessage(
+                    search_results(response), usage=_usage(response)
+                )
             reply = _reply(response)
         except ProviderError as exc:
             exc.usage = _usage(response)
