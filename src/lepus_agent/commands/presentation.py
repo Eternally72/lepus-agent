@@ -45,6 +45,15 @@ def display_fragment(value: str) -> str:
     return "".join(c for c in value if c.isprintable() or c in "\n\t")
 
 
+def summary_text(value: str) -> str:
+    """A provider may send a bold Markdown heading before its plain summary."""
+    first, newline, rest = value.partition("\n")
+    heading = first.strip()
+    if heading.startswith("**") and heading.endswith("**") and heading.count("**") == 2:
+        return heading[2:-2] + newline + rest
+    return value
+
+
 def waiting_label(label: str, elapsed: float) -> str:
     """Animate longer waits without flashing for quick local calls."""
     if elapsed < 1:

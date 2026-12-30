@@ -26,11 +26,17 @@ VerticalScroll, OptionList, TextArea {
     color: $foreground;
     text-wrap: nowrap;
 }
-.question, .reply {
+.reply {
     width: 100%;
     margin-top: 1;
 }
-.question { background: $tint; color: $foreground; margin-bottom: 1; }
+.question {
+    width: 100%;
+    background: $tint;
+    color: $foreground;
+    margin: 2 0 1 0;
+}
+.question:first-child { margin: 0 0 1 0; }
 .marker {
     width: 2;
     color: $primary;

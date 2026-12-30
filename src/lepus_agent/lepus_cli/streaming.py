@@ -7,7 +7,7 @@ from rich.console import Console
 from rich.live import Live
 from rich.text import Text
 
-from lepus_agent.commands.presentation import display_fragment, one_line
+from lepus_agent.commands.presentation import display_fragment, one_line, summary_text
 from lepus_agent.provider.streaming import StreamDelta
 
 
@@ -51,7 +51,8 @@ class Preview:
         width = max(1, self.console.width - 4)
         height = 2 if self.kind == "summary" else 10
         height = min(height, max(1, self.console.height - 4))
-        text = Text(self.tail + "▍", style="dim" if self.kind == "summary" else "")
+        body = summary_text(self.tail) if self.kind == "summary" else self.tail
+        text = Text(body + "▍", style="dim" if self.kind == "summary" else "")
         lines = text.wrap(self.console, width)[-height:]
         marker = " ✦ " if self.kind == "summary" else " ● "
         body = Text.assemble((marker, "bold"), Text("\n   ").join(lines))
@@ -66,7 +67,7 @@ class Preview:
         self.live.stop()
         self.live = None
         if self.kind == "summary":
-            line = Text(" ✦ 思考摘要  " + one_line(self.tail), "dim")
+            line = Text(" ✦ 思考摘要  " + one_line(summary_text(self.tail)), "dim")
             line.truncate(max(1, self.console.width - 1), overflow="ellipsis")
             self.console.print(line)
         self.kind = self.tail = ""

@@ -67,6 +67,41 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
         piped, _ = self.cli("换个问题\n/exit\n", tty=False)
         self.assertEqual(piped, "答复内容\n")
 
+    def test_cli_separates_turns_but_leaves_pipes_unformatted(self):
+        from rich.console import Console
+
+        from lepus_agent.lepus_cli.surface import Transcript
+
+        output = io.StringIO()
+        transcript = Transcript(Console(file=output, width=60))
+        transcript.question("第一问")
+        transcript.answer("答复的第一段\n\n第一轮末尾")
+        transcript.question("第二问")
+        rows = [row.strip() for row in output.getvalue().splitlines()]
+        self.assertEqual(rows[0], "❯ 第一问")
+        self.assertEqual(rows[rows.index("第一轮末尾") + 1 : -1], ["", "", "❯ 第二问"])
+        plain, _ = self.cli("第一问\n第二问\n/exit\n", tty=False)
+        self.assertEqual(plain, "答复内容\n答复内容\n")
+
+    async def test_tui_separates_turns_in_live_and_restored_conversations(self):
+        self.complete.side_effect = [
+            AssistantMessage("第一段\n\n第一轮末尾"),
+            AssistantMessage("第二轮答复"),
+        ]
+        for replay in (False, True):
+            app = LepusApp(Conversation("spacing", {}))
+            async with app.run_test(size=(70, 26)) as pilot:
+                if not replay:
+                    for prompt in ("第一问", "第二问"):
+                        app.editor.load_text(prompt)
+                        await pilot.press("enter")
+                        await app.workers.wait_for_complete()
+                await pilot.pause()
+                rows = [s.text.strip() for s in app.screen._compositor.render_strips()]
+                start = rows.index("第一轮末尾")
+                self.assertEqual(rows[start + 1 : start + 4], ["", "", "❯ 第二问"])
+                self.assertEqual(rows[start + 4 : start + 6], ["", "● 第二轮答复"])
+
     async def test_live_turn_renders_each_tool_before_the_answer_and_replaces_draft(
         self,
     ):
@@ -80,7 +115,7 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
         async def reply(messages, *, tools):
             output = current_stream.get()
             if output.step == 1:
-                output.emit("summary", "核对两个文件" + "摘要" * 70)
+                output.emit("summary", "**核对两个文件**\n" + "摘要" * 70)
                 return AssistantMessage(
                     tool_calls=(
                         ToolCall("hidden-id", "read_file", '{"path":"a.txt"}'),
@@ -102,6 +137,7 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(app.query(".receipt")), 2)
             view = "\n".join(s.text for s in app.screen._compositor.render_strips())
             self.assertIn("核对两个文件", view)
+            self.assertNotIn("**核对两个文件**", view)
             self.assertEqual(view.count("读取文件"), 2)
             self.assertIn("第一段", view)
             self.assertIn("草稿", view)

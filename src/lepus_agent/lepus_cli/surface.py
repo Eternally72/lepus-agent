@@ -93,6 +93,7 @@ class Transcript:
         self.outcome: RunEvent | None = None
         self.preview = Preview(console)
         self.shown_tools = False
+        self.has_question = False
 
     def _row(self, marker: str, body: RenderableType, style: str = "") -> None:
         row = Table.grid(expand=True)
@@ -105,6 +106,9 @@ class Transcript:
         self.console.print()
 
     def question(self, prompt: str) -> None:
+        if self.has_question:
+            self.console.print()
+        self.has_question = True
         self.shown_tools = False
         # Echo literal input after prompt_toolkit has cleared its transient UI.
         body = Text("".join(c for c in prompt if c.isprintable() or c in "\n\t"))
