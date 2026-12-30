@@ -46,7 +46,12 @@ COMMANDS = (
         "skills",
         aliases=("/skill",),
     ),
-    Command("/setup", "配置模型地址、模型 ID 和 API Key"),
+    Command("/setup", "登录 ChatGPT 或配置 API 地址、模型和密钥"),
+    Command("/login", "登录或切换 ChatGPT 账户", "[new|账户编号]", "model"),
+    Command("/logout", "断开 ChatGPT 账户并撤销授权", "[账户编号]", "model"),
+    Command(
+        "/model", "选择 ChatGPT 模型或切换到 API", "[api|chatgpt|background]", "model"
+    ),
     Command("/home", "查看资料目录、版本和源码位置"),
     Command("/soul", "编辑助手的身份和回答风格"),
     Command("/search", "搜索公开资料并列出链接，不调用模型", "关键词", "everyday"),

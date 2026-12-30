@@ -1,6 +1,7 @@
 """Public command entry point and one-shot Agent invocation."""
 
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from pathlib import Path
 
@@ -51,11 +52,25 @@ async def ask(
     resume_number: int | None = None,
     detect_loops: bool = True,
 ) -> str:
-    async with openai_provider(settings) as provider:
+    async with AsyncExitStack() as stack:
+        provider = await stack.enter_async_context(openai_provider(settings))
+        background = settings.for_background()
+        observer = None
+        if background is None:
+            settings = replace(
+                settings, skills=replace(settings.skills, observation_calls=0)
+            )
+        elif (
+            background is not settings
+            and settings.skills.observing
+            and settings.skills.observation_calls
+        ):
+            observer = await stack.enter_async_context(openai_provider(background))
         return await run_agent(
             prompt,
             provider,
             **_turn_options(settings, policy, detect_loops),
+            observation_provider=observer,
             session_id=session_id,
             select_session=True,
             on_event=on_event,
@@ -68,6 +83,9 @@ async def ask(
 async def scheduled_turns(
     settings: Settings, *, policy: ToolPolicy, detect_loops: bool
 ) -> list[ScheduleRun]:
+    settings = settings.for_background()
+    if settings is None:
+        raise ValueError("定时任务尚未执行。请通过 /model background 启用后台模型")
     async with openai_provider(settings) as provider:
         return await run_due_schedules(
             provider,

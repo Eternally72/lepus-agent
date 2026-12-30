@@ -12,10 +12,11 @@ from rich.console import Console
 from lepus_agent.branding import terminal_logo
 from lepus_agent.cli import ask
 from lepus_agent.commands.completion import Menu
-from lepus_agent.commands.dispatch import describe, switch_session
+from lepus_agent.commands.dispatch import describe, render_report, switch_session
 from lepus_agent.commands.everyday import everyday
 from lepus_agent.commands.links import search_output
 from lepus_agent.commands.maintenance import INTERVAL, MemoryMaintenance
+from lepus_agent.commands.models import USAGE
 from lepus_agent.commands.personal import (
     PersonalDocument,
     installation_info,
@@ -26,8 +27,8 @@ from lepus_agent.commands.setup import ModelSetup
 from lepus_agent.config import Settings, profile_home
 from lepus_agent.events import RunEvent
 from lepus_agent.lepus_cli import skills
+from lepus_agent.lepus_cli.models import configure_model
 from lepus_agent.lepus_cli.setup import configure, interactive
-from lepus_agent.observability import report
 from lepus_agent.sessions.history import selected_session
 from lepus_agent.skills import learn_commands
 from lepus_agent.skills.commands import parse_slash
@@ -144,7 +145,12 @@ def _skills(chat: Conversation, line: str, *, interactive: bool = False) -> None
 def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") -> None:
     request = parse(line, surface) if isinstance(line, str) else line
     command, line, name = request.name, request.text, request.argument
-    if command == "/setup":
+    if request.route == "model":
+        try:
+            configure_model(chat.home, request)
+        finally:
+            chat.reload_settings()
+    elif command == "/setup":
         if configure(ModelSetup()):
             chat.reload_settings()
     elif target := request.edit_target:
@@ -266,6 +272,8 @@ def _interactive(chat: Conversation, trace: bool) -> int:
             banner.print(terminal_logo(banner.width, 8, ascii_only=ascii_only))
             prefix = ""
     print(f"{prefix}{chat.model}  ·  /help 查看命令", file=sys.stderr)
+    if chat.settings and chat.settings.chatgpt_client:
+        print(USAGE, file=sys.stderr)
     print(f"会话 ID：{chat.session_id}", file=sys.stderr)
     if chat.configuration_error:
         print(chat.configuration_error, file=sys.stderr)
@@ -329,7 +337,9 @@ def _interactive(chat: Conversation, trace: bool) -> int:
 def main() -> int:
     parser = terminal_parser("lepus", "输入问题获取一次回答，省略问题进入交互模式。")
     parser.add_argument(
-        "prompt", nargs="?", help="问题、setup 配置模型，或 info 查看安装和资料路径"
+        "prompt",
+        nargs="?",
+        help="问题、login 登录 ChatGPT、model 切换模型、logout 退出、setup 配置或 info 查看路径",
     )
     parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
     args = parser.parse_args()
@@ -339,13 +349,18 @@ def main() -> int:
     output = _Answer()
     task = None
     try:
-        shortcuts = {"setup": "/setup", "info": "/home"}
+        shortcuts = {
+            name: "/" + name for name in ("setup", "login", "logout", "model", "usage")
+        }
+        shortcuts["info"] = "/home"
         request = parse(shortcuts.get(args.prompt, args.prompt or ""), "once")
         if request.name == "/home":
             print(installation_info(profile_home()))
             return 0
         if args.prompt is not None:
             args.prompt = request.text
+        if request.route == "model":
+            return 0 if configure_model(profile_home(), request) else 1
         if request.name == "/setup":
             return 0 if configure(ModelSetup()) else 1
         if request.route == "prompt" and interactive():
@@ -360,7 +375,7 @@ def main() -> int:
             )
             return 0
         if request.route == "report":
-            print(report.render(profile_home(), args.prompt, args.session))
+            print(render_report(profile_home(), request, args.session))
             return 0
         if args.prompt is None or request.route not in ("task", "prompt"):
             chat = Conversation(
@@ -394,6 +409,8 @@ def main() -> int:
             skill_activation=args.skills,
         )
         prepare_home(settings.home)
+        if settings.chatgpt_client:
+            print(USAGE, file=sys.stderr)
         if settings.memory.collects_sessions:
             # Repeated one-shot invocations must not turn consolidation into a per-turn call.
             jobs = MemoryMaintenance(

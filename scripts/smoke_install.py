@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -200,6 +201,8 @@ def main() -> None:
             ("lepus", "/home", str(stage / ".lepus" / "SOUL.md")),
             ("lepus", "/help", "/skills"),
             ("lepus", "/help", "/setup"),
+            ("lepus", "/help", "/login"),
+            ("lepus", "/help model", "/model background"),
             ("lepus", "/help profile", "/profile edit"),
             ("lepus", "/sessions", "暂无已完成的会话"),
             ("lepus-tui", "--help", "lepus-tui"),
@@ -250,7 +253,29 @@ def main() -> None:
             check=True,
             timeout=30,
         )
-        print("全新安装通过，四个入口均可启动，用户模型配置独立于工作目录。")
+        # Exercise the installed SDK and crypto wheels without adding src/ to the import path.
+        cases = work / "tests"
+        cases.mkdir()
+        (cases / "__init__.py").touch()
+        for item in (ROOT / "tests").glob("*chatgpt*.py"):
+            shutil.copyfile(item, cases / item.name)
+        subprocess.run(
+            [
+                python,
+                "-m",
+                "unittest",
+                "tests.test_chatgpt_cli",
+                "tests.test_chatgpt_tui",
+                "-q",
+            ],
+            cwd=work,
+            env=clean,
+            check=True,
+            timeout=90,
+        )
+        print(
+            "全新安装通过，四个入口均可启动，模型配置独立于工作目录，ChatGPT 离线登录回归通过。"
+        )
 
 
 if __name__ == "__main__":

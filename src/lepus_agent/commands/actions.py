@@ -33,6 +33,12 @@ _SKILLS = {
 }
 
 _GROUPS = {
+    "/login": {"new": "添加一个 ChatGPT 账户或工作区"},
+    "/model": {
+        "chatgpt": "从当前账户选择模型",
+        "api": "切换到已配置的 API Key",
+        "background": "后台模型 [off|same]，或从当前账户选择",
+    },
     "/profile": {"edit": "编辑 USER.md 中的个人偏好"},
     "/memory": {
         "changes": "查看最近一批自动保存",

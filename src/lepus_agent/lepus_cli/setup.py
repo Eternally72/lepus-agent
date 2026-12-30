@@ -4,7 +4,9 @@ import getpass
 import sys
 import warnings
 
+from lepus_agent.commands.models import CONTINUE
 from lepus_agent.commands.personal import WELCOME
+from lepus_agent.commands.registry import parse
 from lepus_agent.commands.setup import BASE, KEY, MODEL, ModelSetup
 from lepus_agent.config import service_url
 
@@ -31,26 +33,36 @@ def configure(form: ModelSetup) -> bool:
         raise ValueError(form.error)
     print(f"✦ Lepus · 模型配置    {form.path}", file=sys.stderr)
     print(
-        "使用兼容 Chat Completions 的服务。仅保存到本机，Ctrl+C 取消。", file=sys.stderr
+        f"  1  {CONTINUE} · 使用 ChatGPT 套餐或点数\n"
+        "  2  API Key · 使用兼容 Chat Completions 的服务\n"
+        "仅保存到本机，Ctrl+C 取消。",
+        file=sys.stderr,
     )
     if form.locked:
         print(
             "沿用环境变量，不写入文件 · " + "、".join(sorted(form.locked)),
             file=sys.stderr,
         )
-    if len(form.locked) == 3:
-        form.save("", "", "")
-        print(WELCOME, file=sys.stderr)
-        return True
     try:
+        choice = _line(
+            "选择方式或直接填写 Base URL" if BASE not in form.locked else "选择方式",
+            form.base if BASE not in form.locked else "2",
+        )
+        if choice in ("1", "chatgpt"):
+            from .models import configure_model
+
+            return configure_model(form.home, parse("/login", "cli"))
         base = form.base
         model = form.model
         while BASE not in form.locked:
             try:
-                base = service_url(_line("Base URL（含服务要求的 /v1）", base))
+                if choice in ("", "2"):
+                    choice = _line("Base URL（含服务要求的 /v1）", base)
+                base = service_url(choice)
                 break
             except ValueError as exc:
                 print(exc, file=sys.stderr)
+                choice = ""
         if MODEL not in form.locked:
             model = _line("Model · 模型 ID", model)
             while not model:
@@ -66,7 +78,12 @@ def configure(form: ModelSetup) -> bool:
                     if key or keep:
                         break
         print(f"将使用 {base} · {model}", file=sys.stderr)
-        if _line("保存到本机？[Y/n]").casefold() not in {"", "y", "yes", "是"}:
+        prompt = (
+            "保存并切换到 API 计费？[Y/n]"
+            if form.plan_selected
+            else "保存到本机？[Y/n]"
+        )
+        if _line(prompt).casefold() not in {"", "y", "yes", "是"}:
             return False
         form.save(base, model, key)
     except getpass.GetPassWarning:

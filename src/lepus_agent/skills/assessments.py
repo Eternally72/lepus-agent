@@ -65,7 +65,7 @@ class Configuration:
         if (
             sensitive(settings.model)
             or not settings.model.isprintable()
-            or settings.api_key in settings.model
+            or (settings.api_key and settings.api_key in settings.model)
         ):
             raise ValueError("请核对评测模型标识")
         return cls(

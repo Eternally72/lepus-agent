@@ -8,10 +8,11 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
+from lepus_agent.commands.models import CONTINUE
 from lepus_agent.commands.setup import BASE, KEY, MODEL, ModelSetup
 
 
-class SetupDialog(ModalScreen[bool]):
+class SetupDialog(ModalScreen[bool | str]):
     BINDINGS: ClassVar = [("escape", "cancel", "稍后")]
 
     def __init__(self, form: ModelSetup):
@@ -41,8 +42,14 @@ class SetupDialog(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
             yield Static("✦ Lepus   ·   模型配置", classes="title")
+            yield Button(
+                CONTINUE,
+                id="setup-chatgpt",
+                compact=True,
+                tooltip="使用 ChatGPT 套餐或点数",
+            )
             with VerticalScroll():
-                yield Static("使用兼容 Chat Completions 的服务。密钥仅保存在本机。")
+                yield Static("或使用 API Key  ·  由对应服务计费")
                 for name, field in zip(("Base URL", "Model", "API Key"), self.fields):
                     suffix = "    由环境变量提供" if field.disabled else ""
                     yield Static(name + suffix, classes="field-label")
@@ -51,7 +58,11 @@ class SetupDialog(ModalScreen[bool]):
             yield Static("", id="setup-error", markup=False)
             with Horizontal(id="decisions"):
                 yield Button("稍后  Esc", id="deny")
-                yield Button("保存 ↵", id="allow", variant="primary")
+                yield Button(
+                    "切换到 API ↵" if self.form.plan_selected else "保存 ↵",
+                    id="allow",
+                    variant="primary",
+                )
 
     def on_mount(self) -> None:
         editable = [field for field in self.fields if not field.disabled]
@@ -74,7 +85,10 @@ class SetupDialog(ModalScreen[bool]):
         self.dismiss(False)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "allow":
+        if event.button.id == "setup-chatgpt":
+            self.key.value = ""
+            self.dismiss("login")
+        elif event.button.id == "allow":
             self._save()
         else:
             self.action_cancel()

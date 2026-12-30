@@ -37,7 +37,7 @@ from .migrations import open_state
 
 
 async def consolidate_memory(
-    provider: ModelProvider,
+    provider: ModelProvider | None,
     *,
     home: Path,
     workspace: Path,
@@ -91,21 +91,26 @@ async def consolidate_memory(
             count = retention.archive_idle(db, workspace, now())
             if count and stats is not None:
                 stats["archived"] = count
-        turns = inbox.claim(
-            db,
-            str(workspace),
-            now(),
-            lease,
-            cfg.timeout,
-            min(
-                24000,
-                budget.window
-                - budget.output
-                - len(instruction.encode())
-                - (7500 if agent else 128),
-            ),
-            include_prior=can_read,
-            min_age=min_age,
+        # Local lifecycle and index work can proceed without leasing a model job.
+        turns = (
+            []
+            if provider is None
+            else inbox.claim(
+                db,
+                str(workspace),
+                now(),
+                lease,
+                cfg.timeout,
+                min(
+                    24000,
+                    budget.window
+                    - budget.output
+                    - len(instruction.encode())
+                    - (7500 if agent else 128),
+                ),
+                include_prior=can_read,
+                min_age=min_age,
+            )
         )
         if not turns:
             if can_read:

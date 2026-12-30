@@ -94,6 +94,45 @@ def _launch(program: Path, *arguments: str) -> None:
     Thread(target=child.wait, daemon=True).start()
 
 
+def open_login_page(url: str) -> bool:
+    """User-initiated login, separate from tools available to the model."""
+    if not url.startswith("https://auth.openai.com/api/accounts/authorize?"):
+        raise ValueError("登录地址无效")
+    if available():
+        try:
+            _launch(_windows() / "explorer.exe", url)
+            return True
+        except ToolExecutionError, KeyError:
+            return False
+    program = "/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open"
+    keep = {
+        "HOME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "LANG",
+    }
+    try:
+        child = subprocess.Popen(
+            [program, url],
+            cwd="/",
+            env={
+                "PATH": os.defpath,
+                **{k: v for k, v in os.environ.items() if k in keep},
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    Thread(target=child.wait, daemon=True).start()
+    return True
+
+
 def _open_app(app: str) -> str:
     if not isinstance(app, str) or app not in APPS:
         raise ValueError("只能打开列表中的应用：" + "、".join(APPS))

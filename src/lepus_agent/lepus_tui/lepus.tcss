@@ -232,7 +232,18 @@ Screen.narrow FooterKey .footer-key--description { padding: 0; }
 
 SetupDialog { background: $background; }
 SetupDialog .panel { width: 94%; max-width: 68; height: 96%; max-height: 25; }
+SetupDialog #setup-chatgpt {
+    width: 100%; height: 1; margin-bottom: 1;
+    border: none; background: $foreground; color: $background;
+}
+SetupDialog #setup-chatgpt:focus, SetupDialog #setup-chatgpt:hover { text-style: bold underline; }
 SetupDialog .field-label { color: $primary; text-style: bold; }
+ModelChoices .panel, ChatGPTLogin .panel { height: auto; max-height: 92%; max-width: 72; padding: 1 2; }
+ModelChoices .panel OptionList { height: auto; max-height: 12; }
+ModelChoices .panel.many { height: 92%; max-height: 20; }
+ModelChoices .panel.many OptionList { height: 1fr; max-height: 100%; }
+ChatGPTLogin #login-page { height: 4; margin: 1 0; color: $muted; }
+ChatGPTLogin #copy-login { background: $primary; color: $surface; border: none; height: 1; }
 SetupDialog Input {
     background: $background;
     color: $foreground;
