@@ -335,7 +335,15 @@ def main() -> int:
     )
     parser.add_argument("arguments", nargs="*", help="login、logout、model 的可选参数")
     parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    # Keep --tz, --at and --then as schedule syntax for unquoted one-shot commands.
+    if (
+        argv
+        and argv[0].lstrip("/") in {"remind", "schedule"}
+        and argv[0].count("/") <= 1
+    ):
+        argv = ["/" + " ".join(argv).removeprefix("/")]
+    args = parser.parse_args(argv)
     if args.prompt is not None and not args.prompt.strip():
         parser.error("请输入非空问题")
     logging.basicConfig(format="%(name)s: %(message)s")

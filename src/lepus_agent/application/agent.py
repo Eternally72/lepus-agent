@@ -35,7 +35,12 @@ from lepus_agent.tools.base import ToolResultSink
 from lepus_agent.tools.memory import after_note_edit
 from lepus_agent.tracing import Observer, Trace
 
-from .answers import with_followup_status, with_learning_status, with_search_links
+from .answers import (
+    with_file_status,
+    with_followup_status,
+    with_learning_status,
+    with_search_links,
+)
 from .preparation import TurnOptions, prepare_turn
 from .runtime import open_turn_session
 from .turns import TurnRecorder
@@ -232,6 +237,8 @@ async def run_agent(
                 verification=recorder.verification,
                 execution=execution,
             )
+            if policy and policy.file_scope:
+                result = with_file_status(result)
             result = with_learning_status(
                 result, deferred=binding.lesson_mode == "deferred"
             )

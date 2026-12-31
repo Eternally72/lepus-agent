@@ -29,6 +29,15 @@ def _answer(result: TurnResult, text: str) -> TurnResult:
     )
 
 
+def with_file_status(result: TurnResult) -> TurnResult:
+    """This restricted task has exactly one tool. No read means no verified report."""
+    if result.verification != "none":
+        return result
+    return replace(
+        _answer(result, "本次没有读取变更文件，已暂停计划。请检查后恢复。"), unmet=True
+    )
+
+
 def with_learning_status(result: TurnResult, *, deferred: bool) -> TurnResult:
     """These tools can only suggest. Preserve unrelated results in the same reply."""
     names = {

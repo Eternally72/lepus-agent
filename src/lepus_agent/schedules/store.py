@@ -4,14 +4,14 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
 
 from lepus_agent.application.migrations import open_state
 from lepus_agent.schedules.calendar import Daily
-from lepus_agent.schedules.runtime import may_claim
+from lepus_agent.schedules.watch import WatchedFile, inspect_file
 from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
+from lepus_agent.tools import ToolPolicy
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,32 @@ def create_reminder(
     return _create(text, at, home, workspace, interval_seconds, calendar, "reminder")
 
 
+def create_file_watch(
+    path: str,
+    *,
+    at: datetime,
+    home: Path,
+    workspace: Path,
+    interval_seconds: int = 300,
+    question: str | None = None,
+    policy: ToolPolicy | None = None,
+) -> Schedule:
+    """Start with the current contents as baseline. Only a future change can trigger."""
+    if type(interval_seconds) is not int:
+        raise ValueError("请指定监控间隔")
+    watched = inspect_file(path, workspace, home, policy)
+    return _create(
+        question if question is not None else path,
+        at,
+        home,
+        workspace,
+        interval_seconds,
+        None,
+        "file_task" if question is not None else "file_notice",
+        watched,
+    )
+
+
 def _create(
     prompt: str,
     at: datetime,
@@ -83,6 +109,7 @@ def _create(
     interval_seconds: int | None,
     calendar: Daily | None,
     kind: str,
+    watched: WatchedFile | None = None,
 ) -> Schedule:
     if calendar is not None and (
         not isinstance(calendar, Daily) or interval_seconds is not None
@@ -121,6 +148,11 @@ def _create(
                 calendar.pack() if calendar else None,
             ),
         ).fetchone()
+        if watched:
+            db.execute(
+                "INSERT INTO schedule_files(number,path,root,digest) VALUES(?,?,?,?)",
+                (row[0], watched.snapshot.path, watched.root, watched.digest),
+            )
         return _plan(row)
 
 
@@ -173,81 +205,6 @@ def list_schedules(*, home: Path, workspace: Path) -> list[Schedule]:
         ]
 
 
-def due_plans(
-    db: sqlite3.Connection, project: str, cutoff: float, *, local_only: bool = False
-) -> list[int]:
-    """Materialize the queue before dispatch so no query stays open while waiting."""
-    return [
-        n
-        for (n,) in db.execute(
-            """SELECT number FROM schedules WHERE workspace=? AND status='active'
-           AND next_at<=? AND (NOT ? OR kind='reminder') ORDER BY next_at,number""",
-            (project, cutoff, local_only),
-        )
-    ]
-
-
-def claim(
-    db: sqlite3.Connection,
-    project: str,
-    number: int,
-    now: float,
-    *,
-    runtime_id: str | None = None,
-    local_only: bool = False,
-) -> tuple[str | None, str, str | None] | None:
-    """Advance and record the slot together before making any external request."""
-    with new_transaction(db, write=True):
-        if runtime_id is not None and not may_claim(db, project, runtime_id):
-            return None
-        item = db.execute(
-            """SELECT prompt,next_at,interval_seconds,followup_access,kind,calendar FROM schedules
-                WHERE workspace=? AND number=?
-                AND status='active' AND next_at<=?""",
-            (project, number, now),
-        ).fetchone()
-        if not item:
-            return None
-        prompt, due, interval, access, kind, packed = item
-        if local_only and kind != "reminder":
-            return None
-        if calendar := Daily.load(packed):
-            due = max(due, calendar.occurrence(now, previous=True))
-            db.execute(
-                "UPDATE schedules SET next_at=? WHERE number=?",
-                (calendar.occurrence(now, inclusive=False), number),
-            )
-        elif interval:
-            # Another task may have taken several periods since the initial scan.
-            due += ((now - due) // interval) * interval
-            db.execute(
-                "UPDATE schedules SET next_at=? WHERE number=?",
-                (due + interval, number),
-            )
-        else:
-            db.execute(
-                "UPDATE schedules SET status='finished',prompt=NULL,next_at=NULL WHERE number=?",
-                (number,),
-            )
-        session = uuid4().hex
-        db.execute(
-            """INSERT INTO schedule_runs(schedule_number,due_at,session_id,status)
-                      VALUES (?,?,?,?)""",
-            (number, due, session, "reminded" if kind == "reminder" else "running"),
-        )
-        db.execute(
-            "INSERT INTO schedule_notices(workspace,session_id) VALUES(?,?)",
-            (project, session),
-        )
-        if kind == "reminder":
-            db.execute(
-                "INSERT INTO schedule_deliveries(session_id,body) VALUES(?,?)",
-                (session, prompt),
-            )
-            return None, session, None
-        return prompt, session, access
-
-
 def validate_number(number: int) -> None:
     if type(number) is not int or not 0 < number < 1 << 63:
         raise ValueError("请输入有效计划编号")
@@ -267,6 +224,8 @@ def _change(number: int, status: str, home: Path, workspace: Path) -> Schedule:
         ).fetchone()
         if not row:
             raise ValueError("当前项目没有该计划或状态已变化，请查看 /schedule list")
+        if status == "cancelled":
+            db.execute("DELETE FROM schedule_files WHERE number=?", (number,))
         return _plan(row)
 
 
@@ -293,5 +252,11 @@ def schedule_detail(
                 (number, str(workspace.resolve())),
             ).fetchone()
             if row:
-                return _plan(row[:-1]), row[-1]
+                plan, prompt = _plan(row[:-1]), row[-1]
+                if plan.kind == "file_task" and prompt:
+                    (path,) = db.execute(
+                        "SELECT path FROM schedule_files WHERE number=?", (number,)
+                    ).fetchone()
+                    prompt = f"{path} · {prompt}"
+                return plan, prompt
     raise ValueError("当前项目没有该计划")

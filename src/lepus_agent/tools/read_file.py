@@ -1,4 +1,5 @@
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from lepus_agent.workspace import open_workspace_file
@@ -8,6 +9,20 @@ from .base import Permission, Preview, Tool, ToolDefinition
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_LINES = 200
 MAX_OUTPUT_CHARS = 12_000
+
+
+@dataclass(frozen=True)
+class FileSnapshot:
+    path: str
+    data: bytes = field(repr=False)
+
+    def reader(self) -> Tool:
+        def load(path: str) -> tuple[Path, bytes]:
+            if path != self.path:
+                raise ValueError("本次只能读取触发通知的文件")
+            return Path(path), self.data
+
+        return _reader(load)
 
 
 def read_file_tool(workspace: Path, home: Path) -> Tool:

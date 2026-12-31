@@ -120,6 +120,7 @@ MIGRATIONS = (
     lineage.SUMMARY_INPUTS,
     schedules.RUNTIME,
     schedules.LOCAL_DELIVERY,
+    schedules.WATCHES,
 )
 
 

@@ -66,3 +66,11 @@ LOCAL_DELIVERY = (
         body TEXT NOT NULL
     )""",
 )
+
+WATCHES = (
+    """CREATE TABLE schedule_files (
+        number INTEGER PRIMARY KEY REFERENCES schedules(number) ON DELETE CASCADE,
+        path TEXT NOT NULL, root TEXT NOT NULL, digest TEXT NOT NULL,
+        pending TEXT, pending_session TEXT
+    )""",
+)

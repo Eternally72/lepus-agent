@@ -68,6 +68,7 @@ _GROUPS = {
         "weekdays": "周一至周五提醒 HH:MM [--tz 时区] 内容",
     },
     "/schedule": {
+        "on-change": "文件变化时通知或分析 间隔 路径 [--then 问题]",
         "daily": "每天 HH:MM [--tz 时区] 问题",
         "weekdays": "周一到周五 HH:MM [--tz 时区] 问题",
         "list": "查看项目计划",

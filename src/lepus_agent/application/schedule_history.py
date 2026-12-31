@@ -7,6 +7,7 @@ from pathlib import Path
 
 from lepus_agent.observability.scope import scope_key
 from lepus_agent.schedules.store import validate_number
+from lepus_agent.schedules.watch import acknowledge
 from lepus_agent.sessions.history import read_answer
 from lepus_agent.storage.database import STATE_FILE, open_readonly
 from lepus_agent.storage.locks import lock_held
@@ -41,18 +42,18 @@ _JOIN = "FROM schedule_runs r " + _OCCURRENCE
 
 def finish(db: sqlite3.Connection, number: int, session: str, status: str) -> None:
     with new_transaction(db, write=True):
-        if (
-            status != "completed"
-            and db.execute(
-                f"SELECT 1 {_JOIN} WHERE r.session_id=? AND t.status='completed'",
-                (session,),
-            ).fetchone()
-        ):
+        terminal = db.execute(
+            f"SELECT last.detail {_JOIN} WHERE r.session_id=? AND t.status='completed'",
+            (session,),
+        ).fetchone()
+        if terminal:
             status = "completed"
+        accepted = bool(terminal and terminal[0] is None)
+        watched = acknowledge(db, session, accepted)
         db.execute(
             "UPDATE schedule_runs SET status=? WHERE session_id=?", (status, session)
         )
-        if status != "completed":
+        if status != "completed" or (watched and not accepted):
             db.execute(
                 "UPDATE schedules SET status='paused' WHERE number=? AND status='active'",
                 (number,),
@@ -186,7 +187,7 @@ def read_schedule_notice(
 def _answer(
     db, workspace: Path, turn: str | None, session: str, status: str
 ) -> str | None:
-    if status == "reminded":
+    if status in {"reminded", "changed", "inaccessible"}:
         row = db.execute(
             "SELECT body FROM schedule_deliveries WHERE session_id=?", (session,)
         ).fetchone()

@@ -393,7 +393,7 @@ class Conversation:
             ["/schedule", "watch"],
             ["/schedule", "run"],
         ):
-            return manage(self.home, line)
+            return manage(self.home, line, policy=ToolPolicy(self._scheduled_grants()))
 
         async def run(instance: str | None = None) -> list[ScheduleRun]:
             if Path.cwd() != project:

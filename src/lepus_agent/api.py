@@ -68,6 +68,7 @@ from .schedules.runtime import (
 from .schedules.store import (
     Schedule,
     cancel_schedule,
+    create_file_watch,
     create_reminder,
     create_schedule,
     list_schedules,
@@ -203,6 +204,7 @@ __all__ = [
     "assess",
     "cancel_schedule",
     "consolidate_memory",
+    "create_file_watch",
     "create_reminder",
     "create_schedule",
     "create_skill_draft",

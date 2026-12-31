@@ -58,6 +58,27 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.cli("/runtime unknown")[0], 0)
         self.complete.assert_not_awaited()
 
+    def test_file_watch_is_local_and_honors_tool_configuration(self):
+        Path("进度 表.md").write_text("v1")
+        self.assertIn("文件变动提醒", self.cli("/schedule on-change 30m 进度 表.md")[1])
+        self.assertIn(
+            "允许模型",
+            self.cli(
+                "schedule", "on-change", "30m", "进度 表.md", "--then", "核对负责人"
+            )[1],
+        )
+        self.assertNotIn("进度 表", self.cli("/schedule list")[1])
+        self.assertIn("进度 表.md", self.cli("/schedule show 2")[1])
+        self.assertNotEqual(
+            self.cli(
+                "--tool-permission",
+                "read_file=deny",
+                "/schedule on-change 5m 进度 表.md",
+            )[0],
+            0,
+        )
+        self.complete.assert_not_awaited()
+
     def test_reminders_work_without_credentials_and_never_select_a_chat(self):
         os.environ.clear()
         os.environ["LEPUS_HOME"] = str(self.home)
