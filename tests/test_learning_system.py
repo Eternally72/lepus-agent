@@ -305,6 +305,124 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decision.verdict, "review")
         return policy, f"decision/{decision.id}", new
 
+    async def published_skill(self):
+        policy, request, _ = await self.new_skill_decision()
+        plan = api.preview_skill_release(self.registry, request, policy=policy)
+        api.publish_skill(self.registry, request, plan.confirmation, policy=policy)
+        item = self.registry.set_enabled(plan.target, True, version=1)
+        return item, self.registry.resolve(plan.target)
+
+    async def test_task_feedback_holds_released_procedure_until_cleared(self):
+        item, approved = await self.published_skill()
+        fact = await self.fact()
+        api.record_task_feedback(2, "unhelpful", **self.scope)
+        self.assertFalse(self.registry.list())
+        held = self.registry.get(item.id)
+        self.assertTrue(held.held)
+        self.assertTrue(held.enabled)
+        self.assertEqual(self.registry.feedback_sources(held.ref), (2,))
+        from lepus_agent.skills.retrieval import search_skills, unique_label
+
+        self.assertFalse(search_skills(self.registry, item.name))
+        self.assertIsNone(unique_label(self.registry, item.name))
+        self.assertFalse(list(self.registry.lessons()))
+        model = Mock(complete=AsyncMock(return_value=api.AssistantMessage("不应请求")))
+        with self.assertRaisesRegex(ValueError, "示范"):
+            await api.run_agent(
+                f"${item.ref} 整理任务",
+                model,
+                **self.scope,
+                policy=self.policy,
+                skill_policy=AUTO,
+            )
+        model.complete.assert_not_awaited()
+        self.assertFalse(self.registry.still_authorized(approved, item.revocations))
+        with self.assertRaisesRegex(ValueError, "示范"):
+            self.registry.resolve(item.ref)
+        with self.assertRaisesRegex(ValueError, "示范"):
+            self.registry.set_enabled(item.ref, True, version=1)
+        self.assertEqual(self.registry.snapshot(item.id), approved)
+        self.assertEqual((await api.session_memory(**self.scope)).summaries[0], fact)
+        self.registry.rebuild_index()
+        api.record_task_feedback(2, None, **self.scope)
+        self.assertEqual(self.registry.resolve(item.ref), approved)
+        self.assertEqual(self.registry.list(), [item])
+        self.assertFalse(self.registry.feedback_sources(held.ref))
+        self.assertTrue(search_skills(self.registry, item.name))
+
+    async def test_task_impact_exposes_links_without_copying_the_source(self):
+        item, _ = await self.published_skill()
+        [flow] = api.suggest_workflows(**self.scope)
+        plan = api.propose_workflow(
+            "handover", flow.tasks, authorized=True, **self.scope
+        )
+        impact = api.task_learning_impact(2, **self.scope)
+        self.assertTrue(impact.summary_pending)
+        self.assertIsNone(impact.summary_id)
+        self.assertFalse(impact.held)
+        self.assertEqual(impact.skills, ((item.ref, 1),))
+        self.assertEqual(impact.workflows, (plan.number,))
+        self.assertEqual(impact.related_tasks, (2,))
+        self.assertFalse(api.task_learning_impact(1, **self.scope).summary_pending)
+        fact = await self.fact()
+        api.record_task_feedback(2, "unhelpful", **self.scope)
+        after = api.task_learning_impact(2, **self.scope)
+        self.assertFalse(after.summary_pending)
+        self.assertEqual(after.summary_id, fact.id)
+        self.assertEqual(after.feedback, "unhelpful")
+        self.assertTrue(after.held)
+        self.assertEqual(after.skills, impact.skills)
+        self.assertEqual(after.workflows, impact.workflows)
+        for label in (FACT, PRIVATE, TOPIC, "morning", "evening", STEPS[1]):
+            self.assertNotIn(label, repr(after))
+        with self.assertRaises(ValueError):
+            api.task_learning_impact(2, home=self.home, workspace=self.work / "other")
+        for invalid in (None, True, 0, 500, 1 << 65):
+            with self.assertRaises(ValueError):
+                api.task_learning_impact(invalid, **self.scope)
+
+    async def test_task_impact_includes_flows_derived_via_loaded_skill(self):
+        item, _ = await self.published_skill()
+        await self.turn("before", f"${item.ref} 准备交接清单")
+        await self.turn("after", f"${item.ref} 整理交接清单")
+        candidate = api.propose_workflow(
+            "by-skill", (3, 4), authorized=True, **self.scope
+        )
+        impact = api.task_learning_impact(2, **self.scope)
+        self.assertEqual(impact.workflows, (candidate.number,))
+        api.record_task_feedback(2, "unhelpful", **self.scope)
+        self.assertTrue(api.task_learning_impact(3, **self.scope).held)
+        self.assertEqual(api.list_workflows(**self.scope)[0].state, "invalid")
+        api.record_task_feedback(2, None, **self.scope)
+        self.assertEqual(api.list_workflows(**self.scope)[0].state, "pending")
+        self.assertIsNone(api.task_learning_impact(4, **self.scope).feedback)
+
+    async def test_hold_neither_rates_consumers_nor_overrides_explicit_disable(self):
+        item, approved = await self.published_skill()
+        await self.turn("consumer", f"${item.ref} 今日任务", ())
+        api.record_task_feedback(3, "unhelpful", **self.scope)
+        self.assertEqual(self.registry.resolve(item.ref), approved)
+        for number in (1, 2):
+            api.record_task_feedback(number, "unhelpful", **self.scope)
+        api.record_task_feedback(2, "helpful", **self.scope)
+        with self.assertRaises(ValueError):
+            self.registry.resolve(item.ref)
+        self.registry.set_enabled(item.ref, False, version=1)
+        api.record_task_feedback(1, None, **self.scope)
+        self.assertFalse(self.registry.get(item.id).enabled)
+        self.assertFalse(self.registry.list())
+        self.assertFalse(self.registry.get(item.id).held)
+
+    async def test_task_feedback_cannot_revive_forgotten_source(self):
+        item, _ = await self.published_skill()
+        fact = await self.fact()
+        api.record_task_feedback(2, "unhelpful", **self.scope)
+        api.forget_summary(fact.id, **self.scope)
+        api.record_task_feedback(2, None, **self.scope)
+        self.assertFalse(self.registry.list())
+        with self.assertRaises(ValueError):
+            self.registry.set_enabled(item.ref, True, version=1)
+
     async def test_user_can_publish_and_reuse_the_exact_reviewed_procedure(self):
         policy, request, new = await self.new_skill_decision()
         plan = api.preview_skill_release(self.registry, request, policy=policy)

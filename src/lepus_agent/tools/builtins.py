@@ -41,6 +41,8 @@ def build_tools(
     from .memory import memory_tool, summary_tools
     from .read_file import read_file_tool
 
+    if policy and policy.data_only:
+        return ()
     if policy and policy.file_scope:
         return (policy.file_scope.reader(),)
     reader = read_file_tool(workspace, home)

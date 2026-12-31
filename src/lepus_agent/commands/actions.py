@@ -46,6 +46,7 @@ _GROUPS = {
     },
     "/task": {
         "start": "开始可恢复任务 问题",
+        "impact": "查看关联的摘要、技能和工作流 编号",
         "feedback": "评价任务结果 编号 helpful|unhelpful|clear",
         "pause": "暂停任务 编号",
         "resume": "恢复任务 编号",
@@ -61,6 +62,17 @@ _GROUPS = {
         "stop": "本项结束后停止后台运行",
         "serve": "在当前终端持续运行",
     },
+    "/notify": {
+        "status": "查看本项目的桌面通知设置",
+        "test": "发送一条系统测试提示，不改变开关",
+        "on": "开启数量提醒，需要调度器运行",
+        "off": "关闭桌面通知，保留收件箱",
+        "quiet": "设置免打扰 HH:MM HH:MM [时区] 或 off",
+    },
+    "/event": {
+        "send": "提交本机事件 来源 唯一标识 正文",
+        "status": "查看处理结果 事件编号",
+    },
     "/remind": {
         "in": "延迟提醒 时长 内容",
         "at": "定时提醒 带时区的时间 内容",
@@ -69,6 +81,7 @@ _GROUPS = {
         "weekdays": "周一至周五提醒 HH:MM [--tz 时区] 内容",
     },
     "/schedule": {
+        "on-event": "登记本机事件 来源 [--runs 次数] [--then 分析要求]",
         "on-change": "文件变化时通知或分析 间隔 路径 [--then 问题]",
         "daily": "每天 HH:MM [--tz 时区] 问题",
         "weekdays": "周一到周五 HH:MM [--tz 时区] 问题",

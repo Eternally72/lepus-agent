@@ -50,6 +50,8 @@ def describe(status: RuntimeStatus) -> str:
         parts.extend([f"已启用 {status.active_plans}", f"暂停 {status.paused_plans}"])
     if status.next_at:
         parts.append("下次 " + local_stamp(status.next_at))
+    if status.queued_events:
+        parts.append(f"事件排队 {status.queued_events} · /schedule list")
     if status.unread:
         parts.append(f"未读 {status.unread} · /inbox")
     return " · ".join(parts)

@@ -79,6 +79,8 @@ lepus runtime status
 
 调度器会处理该项目的所有到期计划。提醒和文件变动通知不使用模型，自动分析需使用[后台模型](docs/usage.md#账户和后台模型)。[日历、文件监控和审批](docs/usage.md#定时执行) · [运行与验收](docs/personal-runtime.md)
 
+想在别的窗口工作时收到提示，可以运行 `lepus notify on`。桌面只显示新增未读数和待确认数。还可以让构建脚本把结果送到同一个收件箱。[免打扰设置](docs/usage.md#桌面通知) · [接入本机事件](docs/usage.md#本机事件)
+
 ## 常用命令
 
 在对话中输入 `/` 查找命令，按 `Tab` 补全。输入 `/记忆` 等中文关键词也能查找。
@@ -90,7 +92,7 @@ lepus runtime status
 | [搜索并查看网页链接](docs/usage.md#搜索与桌面启动) | `/search Python asyncio 中文文档` |
 | [在 Windows 或 WSL 中打开应用](docs/usage.md#搜索与桌面启动) | `/open vscode` |
 | [查看任务进度和检查点](docs/usage.md#任务状态与检查点) | `/tasks` |
-| [给任务结果打分](docs/usage.md#任务状态与检查点) | `/task feedback 3 unhelpful` |
+| [查看学习来源，排除错误示范](docs/usage.md#评价结果) | `/task impact 3`、`/task feedback 3 unhelpful` |
 | [提醒与跟进](docs/usage.md#让-lepus-稍后跟进) | “每个工作日早上八点半提醒我看日历” 或 “15 分钟后检查 TODO.md” |
 | [文件发生变化时收到通知](docs/usage.md#文件变动) | `/schedule on-change 10m TODO.md` |
 | [查看执行结果和待确认操作](docs/usage.md#结果收件箱) | `/inbox`、`/inbox pending` |

@@ -97,3 +97,56 @@ RUN_LIMITS = (
     """ALTER TABLE schedules ADD COLUMN remaining INTEGER
        CHECK((remaining IS NULL)=(max_runs IS NULL) AND remaining BETWEEN 0 AND max_runs)""",
 )
+
+
+# Desktop delivery is optional. Opening a notice and announcing it are independent.
+ALERTS = (
+    "ALTER TABLE schedule_notices ADD COLUMN announced INTEGER NOT NULL DEFAULT 0",
+    """CREATE INDEX unseen_alerts ON schedule_notices(workspace,number)
+       WHERE unread=1 AND announced=0""",
+    """CREATE TABLE notification_settings(
+        workspace TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        since INTEGER NOT NULL DEFAULT 0,
+        quiet_from TEXT, quiet_until TEXT, zone TEXT,
+        failures INTEGER NOT NULL DEFAULT 0,
+        retry_at REAL, last_result TEXT
+    )""",
+)
+
+
+# External programs can submit data for an existing local trigger. They never
+# select a model, create a new schedule or modify an existing instruction.
+EVENTS = (
+    "ALTER TABLE schedules ADD COLUMN topic TEXT",
+    """CREATE UNIQUE INDEX event_topic ON schedules(workspace,topic)
+       WHERE topic IS NOT NULL AND status IN ('active','paused')""",
+    """CREATE TABLE incoming_events(
+         number INTEGER PRIMARY KEY AUTOINCREMENT,
+         schedule_number INTEGER NOT NULL REFERENCES schedules(number),
+         event_key TEXT UNIQUE NOT NULL,
+         digest TEXT NOT NULL,
+         received_at REAL NOT NULL,
+         body TEXT,
+         session_id TEXT UNIQUE REFERENCES schedule_runs(session_id)
+    )""",
+    """CREATE INDEX event_backlog ON incoming_events(schedule_number,number)
+       WHERE body IS NOT NULL""",
+)
+
+
+# A watch used to be an ordinary selectable session. Leave any subsequent
+# user conversation intact, including its original turn numbering.
+ISOLATE_FILE_REPORTS = (
+    """UPDATE turns AS t SET data_only=1 WHERE (t.workspace,t.session_id,t.turn_id) IN (
+          SELECT s.workspace,r.session_id,(SELECT e.turn_id FROM run_events e
+             WHERE e.session_id=r.session_id
+               AND e.kind='turn.started' ORDER BY e.id LIMIT 1)
+          FROM schedule_runs r JOIN schedules s ON s.number=r.schedule_number
+          WHERE s.kind='file_task')
+        AND NOT EXISTS (SELECT 1 FROM turns p WHERE p.session_id=t.session_id
+             AND (p.workspace=t.workspace OR p.workspace IS NULL) AND p.id!=t.id)""",
+    """DELETE FROM active_sessions WHERE EXISTS (
+          SELECT 1 FROM turns t WHERE t.session_id=active_sessions.session_id
+          AND t.workspace=active_sessions.workspace AND t.data_only=1)""",
+)

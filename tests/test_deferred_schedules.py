@@ -68,6 +68,57 @@ class DeferredTests(unittest.IsolatedAsyncioTestCase):
         )
         return run.task_number
 
+    async def test_notification_does_not_request_already_resolved_approval(self):
+        api.set_notifications(True, **self.scope)
+        number = await self.pending()
+        await api.resume_task(number, Scenario(), policy=self.policy, **self.scope)
+        api.create_schedule("第二个审批", at=self.at, review=True, **self.scope)
+        (review,) = await api.run_due_schedules(
+            Scenario(self.request),
+            policy=self.policy,
+            now=self.at.timestamp,
+            **self.scope,
+        )
+        self.assertEqual(review.status, "review")
+        self.assertEqual(
+            [
+                n.number
+                for n in api.list_schedule_notices(review_only=True, **self.scope)
+            ],
+            [2],
+        )
+        sink = AsyncMock(return_value=True)
+
+        async def stop(_):
+            api.stop_runtime(**self.scope)
+
+        await api.serve_runtime(
+            notify=sink, now=self.at.timestamp, wait=stop, **self.scope
+        )
+        sink.assert_awaited_once_with(api.DesktopNotice(count=2, reviews=1))
+
+    async def test_idle_runtime_expires_stale_review_before_desktop_delivery(self):
+        api.set_notifications(True, **self.scope)
+        await self.pending()
+        with api.open_state(self.scope["home"]) as db:
+            db.execute("UPDATE task_snapshots SET expires=0")
+            db.commit()
+        sink = AsyncMock(return_value=True)
+
+        async def stop(_):
+            api.stop_runtime(**self.scope)
+
+        await api.serve_runtime(
+            notify=sink, now=self.at.timestamp, wait=stop, **self.scope
+        )
+        sink.assert_awaited_once_with(api.DesktopNotice(count=1, reviews=0))
+        self.assertFalse(api.list_schedule_notices(review_only=True, **self.scope))
+        with api.open_state(self.scope["home"]) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM task_snapshots").fetchone()[0], 0
+            )
+        self.fetch.assert_not_awaited()
+
     async def test_resume_uses_the_checkpoint_and_current_confirmation_exactly_once(
         self,
     ):

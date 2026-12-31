@@ -7,6 +7,7 @@ import httpx2
 from textual.widgets import OptionList
 
 from lepus_agent.lepus_tui.app import LepusApp
+from lepus_agent.lepus_tui.models import ModelChoices
 from lepus_agent.terminal import Conversation
 from tests.chatgpt_case import ChatGPTCase
 from tests.test_chatgpt_selection import MODELS
@@ -29,6 +30,13 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
             httpx2.Response(200)
         )
 
+    async def wait_for_login_result(self, app, pilot):
+        # An idle UI may still be waiting for the loopback callback or model list.
+        async with asyncio.timeout(8):
+            while not isinstance(app.screen, ModelChoices):
+                await pilot.pause()
+            await pilot.pause()
+
     async def test_first_run_can_log_in_select_and_sign_out_without_a_turn(self):
         async def open_page(url):
             self.task = asyncio.create_task(self.browser(url))
@@ -40,7 +48,7 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
                 await pilot.click("#setup-subscription")
                 await pilot.pause()
                 await self.task
-                await pilot.pause()
+                await self.wait_for_login_result(app, pilot)
                 self.assertIn("已启用 ChatGPT 套餐", app.screen.title_text)
                 await pilot.press("enter")
                 await pilot.pause()
@@ -98,7 +106,8 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(82, 24)) as pilot:
                 app.editor.load_text("/login")
                 await pilot.press("enter")
-                await pilot.pause()
+                await self.wait_for_login_result(app, pilot)
+                self.assertIn("已启用 ChatGPT 套餐", app.screen.title_text)
                 self.assertEqual(Settings.load().model, "plan-b")
                 await pilot.press("enter")
                 await pilot.pause()
@@ -184,7 +193,7 @@ class AppTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(85, 20)) as pilot:
                 app.editor.load_text("/login")
                 await pilot.press("enter")
-                await pilot.pause()
+                await self.wait_for_login_result(app, pilot)
                 self.assertIn("尚未切换", app.screen.title_text)
                 self.assertIn("/model chatgpt", app.screen.title_text)
                 self.assertIn("当前模型 · old", app.screen.title_text)

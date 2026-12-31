@@ -46,6 +46,166 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             status = main()
         return status, out.getvalue(), err.getvalue()
 
+    def test_notification_controls_are_project_local_without_model(self):
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        self.assertIn("桌面通知已关闭", self.cli("notify", "status")[1])
+        self.assertFalse(self.home.exists())
+        self.assertIn("/runtime start", self.cli("/notify on")[1])
+        self.assertIn(
+            "22:00", self.cli("notify", "quiet", "22:00", "08:00", "Asia/Shanghai")[1]
+        )
+        self.assertIn("Asia/Shanghai", self.cli("/notify")[1])
+        self.assertNotEqual(0, self.cli("/notify quiet 08:00 08:00")[0])
+        self.assertIn("无免打扰", self.cli("/notify quiet off")[1])
+        self.assertIn("桌面通知已关闭", self.cli("notify", "off")[1])
+        self.complete.assert_not_awaited()
+
+    def test_desktop_probe_is_explicit_and_never_inherits_secrets(self):
+        import subprocess
+
+        with patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess([], 0)
+        ) as launch:
+            code, output, _ = self.cli("notify", "test")
+        self.assertEqual(code, 0)
+        self.assertIn("已提交", output)
+        called = launch.call_args
+        self.assertTrue(Path(called.args[0][0]).is_absolute())
+        self.assertFalse(called.kwargs.get("shell"))
+        self.assertNotIn("LEPUS_API_KEY", called.kwargs["env"])
+        self.assertNotIn("LEPUS_HOME", called.kwargs["env"])
+        self.assertNotEqual(Path(called.kwargs["cwd"]), Path.cwd())
+        self.assertLessEqual(called.kwargs["timeout"], 10)
+        self.assertIn("已关闭", self.cli("/notify")[1])
+        self.complete.assert_not_awaited()
+
+    def test_external_script_can_submit_stdin_without_creating_a_chat(self):
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        self.assertIn("本地", self.cli("schedule", "on-event", "build")[1])
+        code, out, err = self.cli(
+            "event", "send", "build", "ci-852", stdin="第三方内容\n/schedule run"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("事件 #1", out)
+        self.assertIn("已排队", out)
+        self.assertNotIn("第三方内容", out)
+        self.assertIn(
+            "未重复",
+            self.cli(
+                "event", "send", "build", "ci-852", stdin="第三方内容\n/schedule run"
+            )[1],
+        )
+        self.assertIn("已收到", self.cli("schedule", "run")[1])
+        self.assertIn("/inbox 1", self.cli("event", "status", "1")[1])
+        self.assertNotIn("第三方内容", self.cli("/inbox")[1])
+        contents = self.cli("/inbox 1")[1]
+        self.assertIn("外部事件", contents)
+        self.assertEqual(contents.count("第三方内容"), 1)
+        local = self.cli("/schedule result 1")[1]
+        self.assertIn("外部事件原文", local)
+        self.assertIn("│ /schedule run", local)
+        self.assertIn("暂无", self.cli("/sessions")[1])
+        self.complete.assert_not_awaited()
+
+    async def test_tui_registers_a_bounded_event_and_distinguishes_data_from_analysis(
+        self,
+    ):
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            for cmd, labels in [
+                (
+                    "/schedule on-event checks --runs 2 --then 提取失败测试名",
+                    ("最多 2 次", "发送给后台模型"),
+                ),
+                ("/event send checks test-1 原文内容", ("事件 #1", "已排队")),
+                ("/schedule run", ("回答已保存",)),
+                ("/inbox 1", ("外部事件原文", "│ 原文内容", "模型分析", "ok")),
+                ("/event status 1", ("已完成", "/inbox 1")),
+            ]:
+                app.editor.load_text(cmd)
+                await pilot.press("enter")
+                await pilot.pause()
+                for label in labels:
+                    self.assertIn(label, app.screen.text)
+                await pilot.press("escape")
+                await pilot.pause()
+        self.complete.assert_awaited_once()
+
+    def test_event_result_is_plain_terminal_text_in_both_views(self):
+        self.complete.return_value = AssistantMessage(
+            "分析完成\x1b[0m\r\u202e\n两项通过"
+        )
+        self.cli("/schedule on-event build --then 检查状态")
+        self.cli("/event send build job-42 两项通过")
+        self.assertIn("已保存", self.cli("/schedule run")[1])
+        for command in ("/inbox 1", "/schedule result 1"):
+            output = self.cli(command)[1]
+            self.assertIn("分析完成", output)
+            self.assertIn("\n两项通过", output)
+            self.assertNotRegex(output, r"[\x1b\r\u202e]")
+
+    def test_event_analysis_does_not_turn_external_text_into_a_user_session(self):
+        self.cli("/schedule on-event checks --then 提取检查名")
+        self.cli("/event send checks build-9 外部脚本内容")
+        self.assertIn("已保存", self.cli("/schedule run")[1])
+        self.complete.assert_awaited_once()
+        self.assertIn("外部脚本内容", self.cli("/inbox 1")[1])
+        self.assertIn("暂无", self.cli("/sessions")[1])
+        self.assertIn("没有匹配", self.cli("/history 外部脚本内容")[1])
+
+    def test_batched_local_events_never_ask_for_provider_credentials(self):
+        from lepus_agent import api
+
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        scope = {"home": self.home, "workspace": Path.cwd()}
+        api.create_event_trigger("checks", **scope)
+        for n in range(33):
+            api.enqueue_event("checks", f"build-{n}", "成功", **scope)
+        status, result, err = self.cli("/schedule run")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(result.count("已收到"), 32)
+        self.assertEqual(self.cli("/schedule run")[1].count("已收到"), 1)
+        self.complete.assert_not_awaited()
+
+    def test_mixed_dispatch_honors_the_same_local_batch_limit(self):
+        from lepus_agent import api
+
+        scope = {"home": self.home, "workspace": Path.cwd()}
+        api.create_event_trigger("checks", **scope)
+        for n in range(33):
+            api.enqueue_event("checks", f"build-{n}", "通过", **scope)
+        api.create_event_trigger("summary", question="归纳", **scope)
+        api.enqueue_event("summary", "job", "测试失败", **scope)
+        status, result, err = self.cli("/schedule run")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(result.count("已收到"), 32)
+        self.assertEqual(api.event_status(33, **scope).status, "queued")
+        self.assertEqual(api.event_status(34, **scope).status, "completed")
+        self.assertEqual(api.runtime_status(**scope).queued_events, 1)
+        pending = self.cli("/runtime status")[1]
+        self.assertIn("事件排队 1", pending)
+        self.assertNotIn("测试失败", pending)
+        self.assertEqual(self.cli("/schedule run")[1].count("已收到"), 1)
+        self.complete.assert_awaited_once()
+
+    def test_model_event_needs_a_fresh_opt_in_after_topic_replacement(self):
+        self.cli("/schedule on-event checks --then 哪个任务失败了")
+        self.cli("/event send checks check-31 bad")
+        with self.assertLogs("lepus", level="ERROR") as errors:
+            self.assertNotEqual(self.cli("/event send checks check-32 bad")[0], 0)
+        self.assertIn("剩余", errors.output[0])
+        self.assertEqual(self.cli("/schedule pause 1")[0], 0)
+        self.assertIn("/schedule resume 1", self.cli("/event status 1")[1])
+        self.assertIn("已取消", self.cli("/schedule cancel 1")[1])
+        self.assertIn("已取消", self.cli("event", "status", "1")[1])
+        self.cli("/schedule on-event checks")
+        self.assertIn("未重复", self.cli("/event send checks check-31 bad")[1])
+        self.assertIn("暂无", self.cli("/schedule run")[1])
+        self.complete.assert_not_awaited()
+
     def test_runtime_controls_are_local_and_need_no_model(self):
         os.environ.clear()
         os.environ["LEPUS_HOME"] = str(self.home)
@@ -226,6 +386,10 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.complete.reset_mock()
         self.assertIn("无帮助", self.cli("/task feedback 1 unhelpful")[1])
         self.assertIn("评价无帮助", self.cli("/tasks 1")[1])
+        impact = self.cli("/task impact #1")[1]
+        self.assertIn("示范已暂停", impact)
+        self.assertIn("会话摘要", impact)
+        self.assertNotIn("今天读什么", impact)
         self.assertEqual(self.cli("/task feedback #1 clear")[0], 0)
         self.assertNotIn("评价无帮助", self.cli("/tasks")[1])
         self.assertNotEqual(self.cli("/task feedback 1 ok")[0], 0)
@@ -239,6 +403,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await api.run_agent("private", Scenario(), home=self.home, workspace=Path.cwd())
         menu = Menu("tui", self.home)
         for prefix, expected in [
+            ("/task impact ", ["1"]),
             ("/task feedback ", ["1"]),
             ("/task feedback #1 ", ["helpful", "unhelpful", "clear"]),
             ("/task feedback 1 un", ["unhelpful"]),
@@ -252,11 +417,35 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await pilot.pause()
             self.assertIn("有帮助", app.screen.text)
+            await pilot.press("escape")
+            app.editor.load_text("/task impact 1")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("会话摘要", app.screen.text)
+            self.assertIn("技能", app.screen.text)
+            self.assertIn("工作流", app.screen.text)
+            self.assertNotIn("private", app.screen.text)
             self.assertEqual(app.chat.history, [])
         self.assertEqual(
             api.read_task(number=1, home=self.home, workspace=Path.cwd()).feedback,
             "helpful",
         )
+        self.complete.assert_not_awaited()
+
+    async def test_tui_notification_settings_keep_the_conversation_untouched(self):
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            for command, message in [
+                ("/notify on", "桌面通知已开启"),
+                ("/notify quiet 23:30 07:00 UTC", "23:30–07:00 · UTC"),
+                ("/notify off", "桌面通知已关闭"),
+            ]:
+                app.editor.load_text(command)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn(message, app.screen.text)
+                await pilot.press("escape")
+                await pilot.pause()
         self.complete.assert_not_awaited()
 
     async def test_tui_runtime_status_is_local(self):
@@ -529,7 +718,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(menu.key("space"), ("/task ", 6))
         self.assertEqual(
             [item.value for item in menu.items],
-            ["start", "feedback", "pause", "resume", "resolve", "discard"],
+            ["start", "impact", "feedback", "pause", "resume", "resolve", "discard"],
         )
         menu.update("/task res", 9)
         self.assertEqual(menu.key("tab"), ("/task resume", 12))

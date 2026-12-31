@@ -23,6 +23,7 @@ class RuntimeStatus:
     paused_plans: int = 0
     unread: int = 0
     next_at: datetime | None = None
+    queued_events: int = 0
 
 
 def worker_lock(workspace: Path) -> str:
@@ -49,6 +50,13 @@ def runtime_status(*, home: Path, workspace: Path) -> RuntimeStatus:
                 unread = db.execute(
                     """SELECT count(*) FROM schedule_notices n JOIN schedule_runs r USING(session_id)
                        WHERE n.workspace=? AND n.unread=1 AND r.status!='running'""",
+                    (project,),
+                ).fetchone()[0]
+            queued = 0
+            if schema_version(db) >= 76:
+                queued = db.execute(
+                    """SELECT count(*) FROM incoming_events i JOIN schedules s
+                    ON i.schedule_number=s.number WHERE s.workspace=? AND i.body IS NOT NULL""",
                     (project,),
                 ).fetchone()[0]
             row = None
@@ -79,6 +87,7 @@ def runtime_status(*, home: Path, workspace: Path) -> RuntimeStatus:
         paused,
         unread,
         datetime.fromtimestamp(due, UTC) if due is not None else None,
+        queued,
     )
 
 

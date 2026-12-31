@@ -236,7 +236,9 @@ def publication(
             else:
                 if current.origin == "bundled" or registry.get(ref) != current:
                     raise ValueError("技能状态已变化或随附技能只读")
-                registry._check_file(current)
+                # A held revision may be replaced with an independent parent.
+                # _save checks that exact parent and we recheck the resulting file.
+                registry._check_file(current, replacing=True)
             db.execute(
                 """INSERT INTO skill_publications(workspace,name,token,skill_id,version,new_hash,installation)
                    VALUES(?,?,?,?,?,?,?)""",

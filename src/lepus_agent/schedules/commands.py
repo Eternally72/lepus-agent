@@ -18,6 +18,7 @@ from .requests import parse_request
 from .store import (
     Schedule,
     cancel_schedule,
+    create_event_trigger,
     create_file_watch,
     create_reminder,
     create_schedule,
@@ -35,6 +36,7 @@ HELP = """/schedule at 2030-03-01T08:30+08:00 问题    指定带时区的时间
 /schedule daily 08:30 [--tz Asia/Shanghai] 问题    每日按当地时间执行
 /schedule weekdays 09:00 问题    周一至周五执行
 /remind 30m 提醒内容    只送到本地收件箱，不调用模型
+/schedule on-event build [--runs 3] [--then 分析要求]    接收本机事件，默认本地投递
 /schedule on-change 10m 进度.md [--then 问题]    内容变化时提醒，指定问题后调用模型分析
 /schedule list    查看当前项目的计划
 /schedule show 编号    查看问题与最近执行记录
@@ -65,6 +67,7 @@ _RUNS = {
     "review": "等待本人确认",
     "expired": "确认已过期",
     "discarded": "已放弃",
+    "received": "已收到外部事件",
     "changed": "文件有更新",
     "inaccessible": "文件无法读取，已暂停",
     "running": "运行中",
@@ -89,11 +92,15 @@ def _summary(plan: Schedule) -> str:
             if seconds % scale == 0:
                 interval = f"每 {seconds // scale} {label}"
                 break
+    if plan.topic:
+        interval = plan.topic
     if day := plan.calendar:
         interval = day.label()
     if plan.max_runs is not None:
         interval += f" · 已触发 {plan.max_runs - plan.remaining}/{plan.max_runs} 次"
     label = {
+        "event_notice": "本地事件 · ",
+        "event_task": "事件分析 · ",
         "reminder": "本地提醒 · ",
         "review": "需确认时暂停 · ",
         "file_notice": "文件变动提醒 · ",
@@ -119,18 +126,32 @@ def run_summary(run: ScheduleRun) -> str:
     return f"计划 #{run.schedule_number} · {local_stamp(run.due_at)} · {status}{task}"
 
 
+def _terminal_text(text: str) -> str:
+    return "".join(c for c in text if c.isprintable() or c in "\n\t")
+
+
+def _event_quote(body: str) -> str:
+    lines = "\n".join("│ " + line for line in body.splitlines())
+    return f"外部事件原文 · 仅供参考\n{lines}"
+
+
 def open_notice(home: Path, workspace: Path, token: str) -> tuple[ScheduleNotice, str]:
     notice = read_schedule_notice(
         _number(token), home=home, workspace=workspace, mark_read=True
     )
     title = run_summary(notice.run)
+    if notice.event_text is not None:
+        title += "\n\n" + _event_quote(notice.event_text)
+        if notice.run.status == "received":
+            return notice, title
+        if notice.answer is not None:
+            title += "\n\n模型分析"
     if notice.answer is None:
         return (
             notice,
             f"{title}\n/schedule show {notice.run.schedule_number} 查看执行记录",
         )
-    answer = "".join(c for c in notice.answer if c.isprintable() or c in "\n\t")
-    return notice, f"{title}\n\n{answer}"
+    return notice, f"{title}\n\n{_terminal_text(notice.answer)}"
 
 
 def _inbox(home: Path, workspace: Path, args: list[str]) -> str:
@@ -190,6 +211,29 @@ def manage(home: Path, line: str, *, policy: ToolPolicy | None = None) -> str:
     if len(parts) != 3:
         raise ValueError(HELP)
     args = parts[2]
+    if action == "on-event":
+        fields = args.split(maxsplit=1)
+        topic = fields[0]
+        rest = fields[1] if len(fields) > 1 else ""
+        limit = None
+        if rest.startswith("--runs "):
+            fields = rest.split(maxsplit=2)
+            if not re.fullmatch("[1-9][0-9]{0,4}", fields[1]):
+                raise ValueError("请指定有效次数")
+            limit = int(fields[1])
+            rest = fields[2] if len(fields) > 2 else ""
+        if rest and not rest.startswith("--then "):
+            raise ValueError(
+                "用法 /schedule on-event 来源 [--runs 次数] [--then 分析要求]"
+            )
+        question = rest.removeprefix("--then ").strip() if rest else None
+        plan = create_event_trigger(topic, max_runs=limit, question=question, **scope)
+        mode = (
+            f"允许将事件正文发送给后台模型分析，最多 {plan.max_runs} 次。不加载个人上下文或工具。"
+            if question
+            else "事件只投递到本地收件箱，不请求模型。"
+        )
+        return f"{_summary(plan)}\n{mode}\n提交用 /event send {topic} 唯一标识 正文。用 /runtime start 或 /schedule run 处理队列。"
     if action in {"at", "every", "in", "daily", "weekdays", "on-change"}:
         request = parse_request(action, args, reminder=reminder)
         timing = {
@@ -254,7 +298,12 @@ def manage(home: Path, line: str, *, policy: ToolPolicy | None = None) -> str:
         return "\n".join(lines)
     if action == "result":
         fields = args.split()
-        if len(fields) <= 2:
+        if 1 <= len(fields) <= 2:
             task = _number(fields[1]) if len(fields) == 2 else None
-            return schedule_result(_number(fields[0]), task_number=task, **scope)
+            number = _number(fields[0])
+            plan, _ = schedule_detail(number, **scope)
+            answer = schedule_result(number, task_number=task, **scope)
+            if plan.kind == "event_notice":
+                return _event_quote(answer)
+            return _terminal_text(answer)
     raise ValueError(HELP)

@@ -65,7 +65,10 @@ def example(db: sqlite3.Connection, project: str, number: int) -> Example:
 def demonstrated_calls(
     db: sqlite3.Connection, project: str, number: int
 ) -> tuple[ToolCall, ...]:
-    approved = "AND t.feedback IS NOT 'unhelpful'" if schema_version(db) >= 73 else ""
+    version = schema_version(db)
+    approved = "AND t.feedback IS NOT 'unhelpful'" if version >= 73 else ""
+    if version >= 77:
+        approved = "AND NOT EXISTS (SELECT 1 FROM learning_held_turns h WHERE h.turn_id=t.turn_id)"
     row = db.execute(
         f"""SELECT t.turn_id FROM task_checkpoints t
         JOIN turns a ON a.turn_id=t.turn_id AND a.workspace=t.workspace

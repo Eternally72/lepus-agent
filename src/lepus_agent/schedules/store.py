@@ -7,7 +7,9 @@ from pathlib import Path
 from time import time
 
 from lepus_agent.application.migrations import open_state
+from lepus_agent.learning.sources import sensitive
 from lepus_agent.schedules.calendar import Daily, validate_limit
+from lepus_agent.schedules.incoming import validate_topic
 from lepus_agent.schedules.watch import WatchedFile, inspect_file
 from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.migration import schema_version
@@ -26,25 +28,42 @@ class Schedule:
     calendar: Daily | None = None
     max_runs: int | None = None
     remaining: int | None = None
+    topic: str | None = None
 
 
 _COLUMNS = "number,status,next_at,interval_seconds"
 _PREVIOUS = _COLUMNS + ",followup_key IS NOT NULL"
 _KINDS = _PREVIOUS + ",kind,calendar"
-_FIELDS = _KINDS + ",max_runs,remaining"
+_LIMITED = _KINDS + ",max_runs,remaining"
+_FIELDS = _LIMITED + ",topic"
 
 
 def _fields(db: sqlite3.Connection) -> str:
     version = schema_version(db)
-    if version >= 74:
+    if version >= 76:
         return _FIELDS
+    if version >= 74:
+        return _LIMITED + ",NULL"
     if version >= 70:
-        return _KINDS + ",NULL,NULL"
-    return (_PREVIOUS if version >= 66 else _COLUMNS + ",0") + ",'agent',NULL,NULL,NULL"
+        return _KINDS + ",NULL,NULL,NULL"
+    return (
+        _PREVIOUS if version >= 66 else _COLUMNS + ",0"
+    ) + ",'agent',NULL,NULL,NULL,NULL"
 
 
 def _plan(row) -> Schedule:
-    number, status, due, interval, followup, kind, calendar, max_runs, remaining = row
+    (
+        number,
+        status,
+        due,
+        interval,
+        followup,
+        kind,
+        calendar,
+        max_runs,
+        remaining,
+        topic,
+    ) = row
     return Schedule(
         number,
         status,
@@ -55,6 +74,7 @@ def _plan(row) -> Schedule:
         Daily.load(calendar),
         max_runs,
         remaining,
+        topic,
     )
 
 
@@ -104,6 +124,44 @@ def create_reminder(
         "reminder",
         max_runs=max_runs,
     )
+
+
+def create_event_trigger(
+    topic: str,
+    *,
+    home: Path,
+    workspace: Path,
+    max_runs: int | None = None,
+    question: str | None = None,
+) -> Schedule:
+    """Explicitly opt in to model analysis. Without a question delivery stays local."""
+    validate_topic(topic)
+    kind = "event_notice"
+    if question is not None:
+        if (
+            not isinstance(question, str)
+            or not question.strip()
+            or len(question) > 1200
+            or not question.isprintable()
+            or sensitive(question)
+        ):
+            raise ValueError("事件问题须为 1 至 1200 字的单行文本，请勿包含凭据")
+        kind = "event_task"
+        if max_runs is None:
+            max_runs = 1
+    validate_limit(max_runs, recurring=True)
+    project = str(workspace.resolve())
+    with open_state(home) as db, new_transaction(db, write=True):
+        row = db.execute(
+            f"""
+            INSERT INTO schedules(workspace,status,kind,topic,max_runs,remaining,prompt)
+            VALUES(?,'active',?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING {_FIELDS}
+        """,
+            (project, kind, topic, max_runs, max_runs, question),
+        ).fetchone()
+        if not row:
+            raise ValueError("这个来源已有计划，请先查看 /schedule list")
+        return _plan(row)
 
 
 def create_file_watch(
@@ -298,6 +356,10 @@ def _change(number: int, status: str, home: Path, workspace: Path) -> Schedule:
             raise ValueError("当前项目没有该计划或状态已变化，请查看 /schedule list")
         if status == "cancelled":
             db.execute("DELETE FROM schedule_files WHERE number=?", (number,))
+            db.execute(
+                "UPDATE incoming_events SET body=NULL WHERE schedule_number=? AND body IS NOT NULL",
+                (number,),
+            )
         return _plan(row)
 
 

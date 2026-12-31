@@ -61,8 +61,8 @@ def arguments(
                 ).activation
                 != "off"
             ):
-                for ref, version, enabled in list_references(home, workspace):
-                    if enabled:
+                for ref, version, enabled, held in list_references(home, workspace):
+                    if enabled and not held:
                         yield ref, f"调用技能 v{version}"
 
         case ("/plugin", "show" | "enable" | "disable" | "remove"):
@@ -113,6 +113,13 @@ def arguments(
         case ("/runs" | "/usage" | "/context",):
             for run in list_runs(home=home, workspace=workspace, limit=40):
                 yield str(run.number), f"运行 #{run.number} · {run.elapsed_ms:.0f} ms"
+        case ("/event", "send"):
+            for plan in list_schedules(home=home, workspace=workspace):
+                if plan.topic and plan.status == "active":
+                    yield (
+                        plan.topic,
+                        "仅本地" if plan.kind == "event_notice" else "发送给模型分析",
+                    )
         case ("/inbox",):
             for notice in list_schedule_notices(home=home, workspace=workspace):
                 yield str(notice.number), "未读 · " + run_summary(notice.run)
@@ -125,15 +132,21 @@ def arguments(
                     continue
                 if path[1] == "cancel" and plan.status not in {"active", "paused"}:
                     continue
-                kind = "周期计划" if plan.interval_seconds else "单次计划"
+                if plan.topic:
+                    kind = f"外部事件 · {plan.topic}"
+                elif plan.interval_seconds or plan.calendar:
+                    kind = "周期计划"
+                else:
+                    kind = "单次计划"
                 yield str(plan.number), f"{kind} · {labels.get(plan.status, '已结束')}"
         case ("/skills",) | ("/learn", "edit" | "rules" | "generate" | "maintain"):
-            for ref, version, enabled in list_references(home, workspace):
+            for ref, version, enabled, held in list_references(home, workspace):
                 if path[-1] != "maintain" or ref.startswith("project/"):
-                    yield ref, f"技能 v{version} · {'已启用' if enabled else '未启用'}"
+                    status = "示范已暂停" if held else "已启用" if enabled else "未启用"
+                    yield ref, f"技能 v{version} · {status}"
         case ("/skills", action) if action in _REF_ACTIONS:
-            for ref, version, enabled in list_references(home, workspace):
-                if (action == "enable" and enabled) or (
+            for ref, version, enabled, held in list_references(home, workspace):
+                if (action == "enable" and (enabled or held)) or (
                     action == "disable" and not enabled
                 ):
                     continue
@@ -146,13 +159,13 @@ def arguments(
             yield "clear", "清除本次任务评价"
         case ("/tasks",) | (
             "/task",
-            "resume" | "pause" | "resolve" | "discard" | "feedback",
+            "resume" | "pause" | "resolve" | "discard" | "feedback" | "impact",
         ):
             action = path[-1]
             for task in list_tasks(home=home, workspace=workspace, limit=40):
                 if (
                     action == "/tasks"
-                    or (action == "feedback" and task.status == "completed")
+                    or (action in ("feedback", "impact") and task.status == "completed")
                     or task.resumable
                     and (
                         (action == "pause" and task.action == "wait")

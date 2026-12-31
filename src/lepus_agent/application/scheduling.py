@@ -16,7 +16,7 @@ from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.observability.limits import TokenLimitExceeded, TokenLimits
 from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.provider.base import ModelProvider, ProviderError
-from lepus_agent.schedules.dispatch import claim, due_plans
+from lepus_agent.schedules.dispatch import WorkMode, claim, due_plans
 from lepus_agent.schedules.watch import inspect_change
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.locks import try_exclusive_lock
@@ -26,9 +26,9 @@ from .deferred import ReviewRequired, ceiling
 from .followups import restrict_followup
 from .schedule_history import (
     ScheduleRun,
+    claimed_run,
     dispatch_lock,
     finish,
-    list_schedule_runs,
     recover,
 )
 
@@ -61,13 +61,16 @@ async def run_due_schedules(
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
     price: ModelPrice | None = None,
     runtime_id: str | None = None,
+    include_local: bool = True,
 ) -> list[ScheduleRun]:
-    """Claim each eligible plan at most once per pass. Never prompt for approval."""
+    """Claim each due task once and local events in small batches. Never prompt."""
     if (
         type(max_steps) is not int
         or max_steps < 1
         or type(detect_loops) is not bool
         or type(record_runs) is not bool
+        or type(include_local) is not bool
+        or (not include_local and provider is None)
     ):
         raise ValueError("调度执行参数无效")
     host = policy or ToolPolicy()
@@ -98,7 +101,10 @@ async def run_due_schedules(
             return []
         recover(db, project)
         results = []
-        for number, kind in due_plans(db, project, cutoff, local_only=provider is None):
+        mode: WorkMode = "all" if include_local else "model"
+        if provider is None:
+            mode = "local"
+        for number, kind in due_plans(db, project, cutoff, mode):
             change = (
                 inspect_change(db, number, workspace, home, unattended)
                 if kind in ("file_task", "file_notice")
@@ -118,18 +124,18 @@ async def run_due_schedules(
                 continue
             prompt, session, access = item.prompt, item.session, item.access
             if prompt is None:
-                results.extend(
-                    list_schedule_runs(number, home=home, workspace=workspace, limit=1)
-                )
+                results.append(claimed_run(db, home, workspace, session))
                 continue
             status = "failed"
             try:
                 policies = unattended, memory_policy, skill_policy
-                if item.file:
+                if item.data_only:
+                    policies = ToolPolicy(data_only=True), memory_policy, skill_policy
+                elif item.file:
                     policies = (
                         ToolPolicy(file_scope=item.file),
-                        replace(memory_policy, read="off"),
-                        replace(skill_policy, activation="off"),
+                        memory_policy,
+                        skill_policy,
                     )
                 elif access is not None:
                     policies = restrict_followup(access, workspace, *policies)
@@ -166,7 +172,5 @@ async def run_due_schedules(
                 status = "completed"
             finally:
                 finish(db, number, session, status)
-            results.extend(
-                list_schedule_runs(number, home=home, workspace=workspace, limit=1)
-            )
+            results.append(claimed_run(db, home, workspace, session))
         return results

@@ -20,6 +20,10 @@ from .config import Settings
 from .core.context import ContextBudget, ContextBudgetExceeded
 from .core.loop import StepLimitExceeded, ToolLoopDetected, TurnResult, run_turn
 from .events import RunEvent
+from .learning.impact import (
+    TaskLearningImpact,
+    task_learning_impact,
+)
 from .memory.engine import MemoryEngine
 from .memory.lifecycle import Signals, assess
 from .memory.policy import ExtractionConfig, MemoryPolicy, RetrievalConfig
@@ -55,9 +59,25 @@ from .provider.base import (
     TransientProviderError,
 )
 from .provider.openai import OpenAIProvider, openai_provider
-from .provider.runtime import memory_evaluation_provider, model_provider
+from .provider.runtime import (
+    evaluation_provider,
+    memory_evaluation_provider,
+    model_provider,
+)
 from .provider.streaming import StreamDelta
+from .schedules.alerts import (
+    DesktopNotice,
+    NotificationStatus,
+    notification_status,
+    set_notifications,
+    set_quiet_hours,
+)
 from .schedules.calendar import Daily
+from .schedules.incoming import (
+    EventReceipt,
+    enqueue_event,
+    event_status,
+)
 from .schedules.runtime import (
     RuntimeStatus,
     runtime_status,
@@ -68,6 +88,7 @@ from .schedules.runtime import (
 from .schedules.store import (
     Schedule,
     cancel_schedule,
+    create_event_trigger,
     create_file_watch,
     create_reminder,
     create_schedule,
@@ -137,7 +158,9 @@ __all__ = [
     "ContextBudget",
     "ContextBudgetExceeded",
     "Daily",
+    "DesktopNotice",
     "Edge",
+    "EventReceipt",
     "ExecutionEntry",
     "ExtractionConfig",
     "HistoryHit",
@@ -149,6 +172,7 @@ __all__ = [
     "Message",
     "ModelPrice",
     "ModelProvider",
+    "NotificationStatus",
     "Observer",
     "OpenAIProvider",
     "Passage",
@@ -177,6 +201,7 @@ __all__ = [
     "StreamDelta",
     "SubscriptionLimitExceeded",
     "Task",
+    "TaskLearningImpact",
     "TaskPaused",
     "TextBrowser",
     "TextMessage",
@@ -204,14 +229,18 @@ __all__ = [
     "assess",
     "cancel_schedule",
     "consolidate_memory",
+    "create_event_trigger",
     "create_file_watch",
     "create_reminder",
     "create_schedule",
     "create_skill_draft",
     "decide_skill_proposal",
     "discard_task",
+    "enqueue_event",
     "evaluate_skill_candidate",
     "evaluate_workflow",
+    "evaluation_provider",
+    "event_status",
     "forget_summary",
     "generate_skill_candidate",
     "install_plugin",
@@ -225,6 +254,7 @@ __all__ = [
     "list_workflows",
     "memory_evaluation_provider",
     "model_provider",
+    "notification_status",
     "open_local_memory",
     "open_registry",
     "open_session",
@@ -262,12 +292,15 @@ __all__ = [
     "serve_runtime",
     "session_collection",
     "session_memory",
+    "set_notifications",
     "set_plugin_enabled",
+    "set_quiet_hours",
     "skill_material_from_turns",
     "skill_proposals",
     "sleep_runtime",
     "stop_runtime",
     "suggest_workflows",
+    "task_learning_impact",
     "token_balance",
     "tool_grants",
     "usage_summary",

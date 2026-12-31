@@ -8,6 +8,7 @@ from pathlib import Path
 from time import time
 
 from lepus_agent.learning.sources import sensitive
+from lepus_agent.sessions.history import require_chat_session
 from lepus_agent.shared.lexical import normalize, query_terms, terms
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import write_transaction
@@ -50,6 +51,7 @@ _TURNS = """WITH scoped AS (
 
 
 def turn_list(registry: SkillRegistry, session_id: str) -> str:
+    require_chat_session(registry.db, session_id, Path(registry.workspace))
     rows = registry.db.execute(
         _TURNS + " FROM scoped JOIN turns USING(id) ORDER BY n DESC LIMIT 20",
         (registry.workspace, session_id),
@@ -83,6 +85,7 @@ def _numbers(selector: str, total: int) -> list[int]:
 
 
 def from_turns(registry: SkillRegistry, session_id: str, selector: str) -> Material:
+    require_chat_session(registry.db, session_id, Path(registry.workspace))
     scope = (registry.workspace, session_id)
     total = registry.db.execute(
         "SELECT count(*) FROM turns WHERE workspace=? AND session_id=?", scope
@@ -125,6 +128,16 @@ def _check_turns(registry: SkillRegistry, evidence: str) -> None:
         (evidence,),
     ).fetchone():
         raise ValueError("所选轮次的来源记忆已纠正或遗忘，请重新选择")
+    if (
+        schema_version(registry.db) >= 77
+        and registry.db.execute(
+            """SELECT 1 FROM json_each(?) e
+           WHERE json_extract(e.value,'$.turn_id') IN (SELECT turn_id FROM learning_held_turns)
+           LIMIT 1""",
+            (evidence,),
+        ).fetchone()
+    ):
+        raise ValueError("来源示范收到负面评价，不能用于学习。请核对原任务的评价。")
 
 
 def draft_list(registry: SkillRegistry) -> str:
@@ -144,14 +157,16 @@ def draft_list(registry: SkillRegistry) -> str:
 
 def read_draft(registry: SkillRegistry, draft_id: int) -> tuple[str, str, str, str]:
     row = registry.db.execute(
-        """SELECT name,kind,method,source,content_hash FROM skill_candidates WHERE workspace=? AND id=?""",
+        """SELECT name,kind,method,source,content_hash,evidence FROM skill_candidates WHERE workspace=? AND id=?""",
         (registry.workspace, draft_id),
     ).fetchone()
     if not row:
         raise ValueError("当前项目未找到该草稿")
-    name, kind, method, source, digest = row
+    name, kind, method, source, digest, evidence = row
     if kind == "turns" and registry.withdrawn(draft_id=draft_id):
         raise ValueError("草稿的来源记忆已纠正或遗忘，候选已失效")
+    if kind == "turns":
+        _check_turns(registry, evidence)
     if text_hash(source) != digest:
         raise ValueError("草稿校验失败")
     return name, kind, method, source
@@ -217,7 +232,9 @@ def _existing(
             if item.name == name and item.workspace:
                 raise ValueError("同名项目技能已归档，请先恢复或另选名称")
             continue
-        if item.status == "invalid" and registry.withdrawn(skill_id=item.id):
+        if item.held or (
+            item.status == "invalid" and registry.withdrawn(skill_id=item.id)
+        ):
             continue
         if (
             item.name == name
@@ -249,6 +266,8 @@ def insert_draft(
     registry: SkillRegistry, material: Material, doc: SkillDocument, *, method: str
 ) -> int:
     """Record a checked draft in the same transaction as its source validation."""
+    if material.kind == "turns":
+        _check_turns(registry, material.evidence)
     return registry.db.execute(
         """INSERT INTO skill_candidates(workspace,name,source,content_hash,input_hash,kind,evidence,method,created_at)
            VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -290,8 +309,6 @@ async def create_draft(
     doc = await generate(material, name) if generate else local_draft(material, name)
     validate_draft(doc)
     with write_transaction(registry.db):
-        if material.kind == "turns":
-            _check_turns(registry, material.evidence)
         if existing := _existing(registry, material, doc.name, doc):
             return existing
         draft_id = insert_draft(

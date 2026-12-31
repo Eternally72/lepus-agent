@@ -158,7 +158,8 @@ def procedures(
                 row["number"],
                 row["source"] == "correction",
                 (row["passed"] or 0) > row["event_id"],
-                row["task_id"] in rejected or (row["failed"] or 0) >= row["event_id"],
+                (row["session_id"], row["task_id"]) in rejected
+                or (row["failed"] or 0) >= row["event_id"],
                 row["mark"] if row["marked"] == fingerprint else None,
             ),
         )

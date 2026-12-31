@@ -124,6 +124,20 @@ MIGRATIONS = (
     schedules.REVIEWS,
     tasks.FEEDBACK + lineage.TASK_FEEDBACK,
     schedules.RUN_LIMITS,
+    schedules.ALERTS,
+    schedules.EVENTS,
+    lineage.FEEDBACK_HOLDS,
+    sessions.DATA_ONLY
+    + (
+        """UPDATE turns SET data_only=1 WHERE (session_id,workspace) IN (
+              SELECT i.session_id,s.workspace FROM incoming_events i
+              JOIN schedules s ON s.number=i.schedule_number
+              WHERE i.session_id IS NOT NULL AND s.kind='event_task')""",
+        """DELETE FROM active_sessions WHERE EXISTS (
+              SELECT 1 FROM turns t WHERE t.session_id=active_sessions.session_id
+              AND t.workspace=active_sessions.workspace AND t.data_only=1)""",
+    ),
+    schedules.ISOLATE_FILE_REPORTS,
 )
 
 

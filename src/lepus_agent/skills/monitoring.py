@@ -126,18 +126,18 @@ def rollout_list(
     empty: str = "当前项目暂无代批发布记录",
 ) -> str:
     rows = registry.db.execute(
-        """SELECT r.id,s.name,r.base_version,r.version,r.decision_id,s.version,s.enabled
+        f"""SELECT r.id,s.name,r.base_version,r.version,r.decision_id,s.version,s.enabled,{registry.hold_expression}
            FROM skill_rollouts r JOIN skills s ON s.id=r.skill_id
            WHERE s.workspace=? AND (? IS NULL OR r.id=?) ORDER BY r.id DESC""",
         (registry.workspace, number, number),
     )
     lines = []
-    for identifier, name, base, version, decision, current, enabled in rows:
-        state = (
-            "已有后续版本"
-            if current != version
-            else ("已启用" if enabled else "已停用")
-        )
+    for identifier, name, base, version, decision, current, enabled, held in rows:
+        state = "已启用" if enabled else "已停用"
+        if current != version:
+            state = "已有后续版本"
+        elif held:
+            state = "来源示范已暂停"
         lines.append(
             f"代批发布 #{identifier} · project/{name} v{base} → v{version} · 判定 #{decision} · {state}"
         )

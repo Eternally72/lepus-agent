@@ -31,7 +31,7 @@ _OWNERS = {
     "learned": "agent",
 }
 _INFO = """SELECT s.id,s.workspace,s.name,s.origin,s.owner,s.version,s.status,s.enabled,
-    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases,{flags},{revocations}{extra}
+    v.content_hash,v.description,v.aliases,v.categories,s.local_aliases,{flags},{revocations},{held}{extra}
     FROM skills s JOIN skill_versions v ON v.skill_id=s.id AND v.version=s.version
     WHERE s.workspace IN ('',?)"""
 
@@ -55,6 +55,7 @@ class SkillInfo:
     importance: float | None = None
     archived: bool = False
     revocations: int = 0
+    held: bool = False
 
     @property
     def ref(self) -> str:
@@ -88,7 +89,13 @@ def _qualified(ref: str) -> tuple[str, str]:
     return scope, name
 
 
-def list_references(home: Path, workspace: Path) -> list[tuple[str, int, bool]]:
+def _hold_expression(version: int) -> str:
+    if version < 77:
+        return "0"
+    return "(s.id,s.version) IN (SELECT skill_id,version FROM learning_held_versions)"
+
+
+def list_references(home: Path, workspace: Path) -> list[tuple[str, int, bool, bool]]:
     """Read only names and state for the picker, without recovery or file access."""
     with open_readonly(home) as db:
         if (
@@ -99,15 +106,15 @@ def list_references(home: Path, workspace: Path) -> list[tuple[str, int, bool]]:
         ):
             return []
         rows = db.execute(
-            """SELECT workspace, name, version, enabled FROM skills
-               WHERE workspace IN ('', ?) ORDER BY name, workspace DESC""",
+            f"""SELECT workspace, name, version, enabled, {_hold_expression(schema_version(db))}
+               FROM skills s WHERE workspace IN ('', ?) ORDER BY name, workspace DESC""",
             (str(workspace.resolve()),),
         )
         refs = []
-        for project, name, version, enabled in rows:
+        for project, name, version, enabled, held in rows:
             validate_name(name)
             scope = "project" if project else "global"
-            refs.append((f"{scope}/{name}", version, bool(enabled)))
+            refs.append((f"{scope}/{name}", version, bool(enabled), bool(held)))
         return refs
 
 
@@ -120,7 +127,9 @@ class SkillRegistry:
         self.project_dir = self._dirs["project"].path
         self.global_dir = self._dirs["global"].path
         version = schema_version(db)
+        self.hold_expression = _hold_expression(version)
         columns = {
+            "held": self.hold_expression,
             "flags": "s.pinned,s.importance,s.archived"
             if version >= 23
             else "0,NULL,0",
@@ -150,6 +159,7 @@ class SkillRegistry:
             row[14],
             bool(row[15]),
             row[16],
+            bool(row[17]),
         )
 
     def review_snapshots(
@@ -160,7 +170,11 @@ class SkillRegistry:
             self._versions + " ORDER BY s.name,s.workspace", (self.workspace,)
         )
         for row in rows:
-            if row[15] or (row[6] == "invalid" and self.withdrawn(skill_id=row[0])):
+            if (
+                row[15]
+                or row[17]
+                or (row[6] == "invalid" and self.withdrawn(skill_id=row[0]))
+            ):
                 continue
             source = row[-3]
             if text_hash(source) != row[8]:
@@ -170,14 +184,18 @@ class SkillRegistry:
                 yield item, self._decode_snapshot(item, item.version, row[-7:])
 
     def list(self, *, include_disabled: bool = False) -> list[SkillInfo]:
-        where = "" if include_disabled else " AND s.enabled=1"
+        where = (
+            ""
+            if include_disabled
+            else f" AND s.enabled=1 AND NOT {self.hold_expression}"
+        )
         return self._entries(where + " ORDER BY s.name,s.workspace")
 
     def lessons(self) -> Iterator[tuple[SkillInfo, str]]:
         """Read a bounded set of enabled, local procedures without touching files."""
         rows = self.db.execute(
             self._versions
-            + """ AND s.workspace=? AND s.origin='learned' AND s.status='ready'
+            + f""" AND s.workspace=? AND s.origin='learned' AND s.status='ready' AND NOT {self.hold_expression}
                   AND s.enabled=1 AND v.categories!='[]' AND length(v.source)<=8192
                   ORDER BY v.created_at DESC,s.id DESC LIMIT 64""",
             (self.workspace, self.workspace),
@@ -187,6 +205,30 @@ class SkillRegistry:
             source = row[-3]
             if item.categories and text_hash(source) == item.content_hash:
                 yield item, source
+
+    def feedback_sources(self, ref: str | int) -> tuple[int, ...]:
+        """Return only local task numbers behind the current revision's hold."""
+        item = self.get(ref)
+        if not item.held:
+            return ()
+        return tuple(
+            number
+            for (number,) in self.db.execute(
+                """SELECT DISTINCT t.number FROM learning_skill_sources i
+                JOIN learning_rejected_turns t USING(turn_id)
+                WHERE i.skill_id=? AND i.version=? AND t.workspace=? ORDER BY t.number""",
+                (item.id, item.version, self.workspace),
+            )
+        )
+
+    def version_held(self, skill_id: int, version: int) -> bool:
+        return bool(
+            schema_version(self.db) >= 77
+            and self.db.execute(
+                "SELECT 1 FROM learning_held_versions WHERE skill_id=? AND version=? LIMIT 1",
+                (skill_id, version),
+            ).fetchone()
+        )
 
     def withdrawn(
         self, *, skill_id: int | None = None, draft_id: int | None = None
@@ -253,11 +295,15 @@ class SkillRegistry:
             raise ValueError("技能规则映射格式无效") from exc
         return SkillVersion(item.id, version, *row[:4], doc, rules)
 
-    def _check_file(self, item: SkillInfo) -> None:
+    def _check_file(self, item: SkillInfo, *, replacing: bool = False) -> None:
         if item.archived:
             raise ValueError("技能已归档，请先恢复并核对文件")
         if item.status == "invalid" and self.withdrawn(skill_id=item.id):
             raise ValueError("来源记忆已纠正或遗忘，技能已暂停")
+        if item.held and not replacing:
+            raise ValueError(
+                f"来源示范收到负面评价，技能已暂停。详情见 /skills show {item.ref}"
+            )
         if item.status != "ready":
             raise ValueError("技能文件不可用，请重新扫描")
         directory = "bundled" if item.origin == "bundled" else item.ref.split("/")[0]
@@ -284,13 +330,14 @@ class SkillRegistry:
         if (
             not item.enabled
             or item.status != "ready"
+            or item.held
             or item.revocations != revocations
         ):
             return False
         # A later version can be independent of a withdrawn rollout.
-        return (
-            item.version == snapshot.version
-            or not self.db.execute(
+        return item.version == snapshot.version or (
+            not self.version_held(item.id, snapshot.version)
+            and not self.db.execute(
                 "SELECT 1 FROM skill_withdrawn_versions WHERE skill_id=? AND version=?",
                 (item.id, snapshot.version),
             ).fetchone()
@@ -373,8 +420,10 @@ class SkillRegistry:
                 "DELETE FROM skill_fts WHERE rowid IN (SELECT id FROM skills WHERE workspace IN ('',?))",
                 (self.workspace,),
             )
-            for item in self.list():
-                self._index(item, self.snapshot(item.id).document)
+            # A hold is reversible without re-indexing the library.
+            for item in self.list(include_disabled=True):
+                if item.enabled:
+                    self._index(item, self.snapshot(item.id).document)
 
     def matching_import(self, ref: str, content_hash: str) -> SkillInfo | None:
         """Allow a repeat install only when both the snapshot and disk still match."""
@@ -503,6 +552,8 @@ class SkillRegistry:
         )
         if old and schema_version(self.db) >= 22:
             parent = rollback_from or old.version
+            if self.version_held(skill_id, parent):
+                raise ValueError("来源示范收到负面评价，不能从该版本继续更新或恢复")
             if self.db.execute(
                 "SELECT 1 FROM skill_withdrawn_versions WHERE skill_id=? AND version=?",
                 (skill_id, parent),
@@ -540,6 +591,9 @@ class SkillRegistry:
             directory = found.get(ref)
             old = existing.get(ref)
             if old and old.archived:
+                continue
+            if old and old.held:
+                issues.append(ScanIssue(ref, "来源示范收到负面评价，技能已暂停"))
                 continue
             if old and old.status == "invalid" and self.withdrawn(skill_id=old.id):
                 issues.append(ScanIssue(ref, "来源记忆已纠正或遗忘，技能已暂停"))

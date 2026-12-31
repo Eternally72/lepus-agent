@@ -169,6 +169,8 @@ def rollout(
         if item.version != current.version + 1 or item.content_hash != doc.content_hash:
             raise ValueError("候选未产生预期版本")
         _sources(registry, item, candidate)
+        if registry.version_held(item.id, item.version):
+            raise ValueError("来源示范收到负面评价，不能自动发布")
         number = registry.db.execute(
             """INSERT INTO skill_rollouts(skill_id,decision_id,base_version,version,
                base_hash,content_hash,edits,published_at) VALUES(?,?,?,?,?,?,?,?)""",

@@ -10,7 +10,8 @@ from time import time
 from uuid import uuid4
 
 from lepus_agent.provider.base import ModelProvider, ProviderError
-from lepus_agent.schedules.dispatch import deliver_reminders
+from lepus_agent.schedules.alerts import Alerts, NotificationSink
+from lepus_agent.schedules.dispatch import deliver_local
 from lepus_agent.schedules.runtime import instruction, register, report, worker_lock
 from lepus_agent.storage.database import read_timeout
 from lepus_agent.storage.locks import exclusive_lock
@@ -18,6 +19,7 @@ from lepus_agent.storage.locks import exclusive_lock
 from .migrations import open_state, validate_home
 from .schedule_history import has_work
 from .scheduling import _timestamp, run_due_schedules
+from .task_lifecycle import expire_tasks
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 5.0
@@ -60,6 +62,7 @@ async def serve_runtime(
     workspace: Path,
     now: Callable[[], float] = time,
     wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    notify: NotificationSink | None = None,
     **options,
 ) -> None:
     """Run until stop/cancellation. Caller owns the provider and the event loop."""
@@ -76,7 +79,13 @@ async def serve_runtime(
         )
 
     await serve(
-        home, workspace, dispatch, now=now, wait=wait, local_only=provider is None
+        home,
+        workspace,
+        dispatch,
+        now=now,
+        wait=wait,
+        local_only=provider is None,
+        notify=notify,
     )
 
 
@@ -89,6 +98,7 @@ async def serve(
     wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
     instance: str | None = None,
     local_only: bool = False,
+    notify: NotificationSink | None = None,
 ) -> None:
     """Never hold a transaction across a wait or create a provider during an idle tick."""
     home, workspace = home.absolute(), workspace.resolve()
@@ -103,6 +113,7 @@ async def serve(
         register(db, project, instance, last)
         # Keep this control connection responsive during a concurrent writer.
         db.execute("PRAGMA busy_timeout=100")
+        alerts = Alerts(db, project, instance, notify)
         phase = "idle"
         retry_at = None
 
@@ -112,19 +123,29 @@ async def serve(
                 report(db, project, instance, state, stamp)
                 phase, last = state, stamp
 
+        def update_inbox(stamp: float) -> None:
+            # Expiry uses the snapshot's real retention clock, even when an
+            # embedded host uses a synthetic calendar for dispatch. Never touch
+            # another workspace's approval or send a stale approval count.
+            expire_tasks(db, home, workspace=project)
+            alerts.tick(stamp)
+
         def pulse() -> None:
             stamp = _timestamp(now)
             try:
                 mark(phase, stamp)
                 if instruction(db, project, instance, stamp)[0] == "run":
-                    deliver_reminders(db, project, instance, stamp)
+                    deliver_local(db, project, instance, stamp)
+                    update_inbox(stamp)
             except sqlite3.Error as exc:
                 # A busy database must not cancel or retry a running agent.
                 logger.warning("稍后再检查本地提醒（%s）", type(exc).__name__)
 
         def due(stamp: float) -> bool:
             with read_timeout.set(0.1):
-                return has_work(home, workspace, stamp, local_only=local_only)
+                return has_work(
+                    home, workspace, stamp, mode="local" if local_only else "all"
+                )
 
         try:
             while True:
@@ -161,7 +182,10 @@ async def serve(
                             continue
                     else:
                         mark("idle", stamp)
+                    if desired == "run":
+                        update_inbox(_timestamp(now))
                 await wait(delay)
         finally:
             with _skip_busy_check():
                 mark("stopped", last)
+            await alerts.finish()

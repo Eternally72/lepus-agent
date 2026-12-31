@@ -7,6 +7,7 @@ from pathlib import Path
 from time import time
 
 from lepus_agent.observability.scope import scope_key
+from lepus_agent.schedules.dispatch import WorkMode, eligibility
 from lepus_agent.schedules.store import validate_number
 from lepus_agent.schedules.watch import acknowledge
 from lepus_agent.sessions.history import read_answer
@@ -112,6 +113,18 @@ def belongs_to_plan(number: int, *, home: Path, workspace: Path) -> bool:
         )
 
 
+def claimed_run(
+    db: sqlite3.Connection, home: Path, workspace: Path, session: str
+) -> ScheduleRun:
+    """Resolve this claim, even if a concurrent local delivery has completed since."""
+    row = db.execute(
+        f"""SELECT s.number,r.due_at,r.status,t.number,t.status,last.detail,checkpoint.expires {_JOIN}
+        WHERE s.workspace=? AND r.session_id=?""",
+        (str(workspace), session),
+    ).fetchone()
+    return _run(home, workspace, *row)
+
+
 def list_schedule_runs(
     number: int, *, home: Path, workspace: Path, limit: int = 10
 ) -> list[ScheduleRun]:
@@ -135,6 +148,7 @@ class ScheduleNotice:
     run: ScheduleRun
     unread: bool
     answer: str | None = field(default=None, repr=False)
+    event_text: str | None = field(default=None, repr=False)
 
 
 # Walk the small, project-local index before resolving individual task receipts.
@@ -215,13 +229,26 @@ def read_schedule_notice(
                 db.execute(
                     "UPDATE schedule_notices SET unread=0 WHERE number=?", (number,)
                 )
-            return ScheduleNotice(number, run, bool(unread) and not mark_read, answer)
+            event = None
+            if schema_version(db) >= 76:
+                event = db.execute(
+                    """SELECT d.body FROM incoming_events i JOIN schedule_deliveries d USING(session_id)
+                   WHERE i.session_id=?""",
+                    (session,),
+                ).fetchone()
+            return ScheduleNotice(
+                number,
+                run,
+                bool(unread) and not mark_read,
+                answer,
+                event[0] if event else None,
+            )
 
 
 def _answer(
     db, workspace: Path, turn: str | None, session: str, status: str
 ) -> str | None:
-    if status in {"reminded", "changed", "inaccessible"}:
+    if status in {"reminded", "changed", "inaccessible", "received"}:
         row = db.execute(
             "SELECT body FROM schedule_deliveries WHERE session_id=?", (session,)
         ).fetchone()
@@ -259,26 +286,30 @@ def schedule_result(
 
 
 def has_work(
-    home: Path, workspace: Path, cutoff: float, *, local_only: bool = False
+    home: Path,
+    workspace: Path,
+    cutoff: float,
+    *,
+    mode: WorkMode = "all",
 ) -> bool:
     """Do not construct an SDK client or create a profile while idle."""
     project = str(workspace.resolve())
     with open_readonly(home) as db:
         if db is None or schema_version(db) < 34:
             return False
-        eligible = ""
-        if local_only:
-            eligible = (
-                " AND kind IN ('reminder','file_notice')"
-                if schema_version(db) >= 70
-                else " AND 0"
-            )
+        eligible = eligibility(mode) if schema_version(db) >= 70 else ""
+        due = db.execute(
+            f"""SELECT 1 FROM schedules WHERE workspace=? AND status='active'
+                 AND next_at<=?{eligible} LIMIT 1""",
+            (project, cutoff),
+        ).fetchone()
+        if due or mode == "model":
+            return bool(due)
         return (
             db.execute(
-                f"""SELECT 1 FROM schedules WHERE workspace=? AND status='active' AND next_at<=?{eligible}
-                UNION ALL SELECT 1 FROM schedule_runs r JOIN schedules s ON r.schedule_number=s.number
-                    WHERE s.workspace=? AND r.status='running' LIMIT 1""",
-                (project, cutoff, project),
+                """SELECT 1 FROM schedule_runs r JOIN schedules s ON r.schedule_number=s.number
+               WHERE s.workspace=? AND r.status='running' LIMIT 1""",
+                (project,),
             ).fetchone()
             is not None
         )

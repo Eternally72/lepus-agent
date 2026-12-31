@@ -700,7 +700,12 @@ class LepusApp(App[None]):
                 text = await self.chat.schedule_command(line, progress)
         except TURN_ERRORS as exc:
             text = str(exc)
-        title = {"/inbox": "收件箱", "/runtime": "运行状态"}.get(words[0], "定时计划")
+        title = {
+            "/inbox": "收件箱",
+            "/runtime": "运行状态",
+            "/notify": "桌面通知",
+            "/event": "本机事件",
+        }.get(words[0], "定时计划")
         question = f"继续核对任务 #{review} 的具体操作？" if review else ""
         confirmed = await self.push_screen_wait(
             SkillDetails(f"{title} · 当前项目", text, question)

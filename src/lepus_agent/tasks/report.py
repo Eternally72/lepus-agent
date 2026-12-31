@@ -3,6 +3,8 @@
 from datetime import datetime
 from pathlib import Path
 
+from lepus_agent.learning.impact import task_learning_impact
+
 from .history import Task, list_tasks, read_task
 from .verification import LABELS
 
@@ -98,6 +100,7 @@ def render_tasks(home: Path, workspace: Path, number: int | None) -> str:
     lines = [task_summary(task)]
     if task.status == "completed":
         lines.append(f"评价结果 · /task feedback {task.number} helpful|unhelpful|clear")
+        lines.append(f"查看学习影响 · /task impact {task.number}")
     if task.run_number is not None:
         lines.append(f"运行诊断 · /runs {task.run_number}")
     lines.append("\n检查点")
@@ -135,4 +138,34 @@ def render_tasks(home: Path, workspace: Path, number: int | None) -> str:
         lines.append("\n请先核对已执行的操作，避免重复写入或发送请求。")
     elif task.action == "continue":
         lines.append("\n可以重新提问。未完成的对话没有加入历史。")
+    return "\n".join(lines)
+
+
+def render_impact(home: Path, workspace: Path, number: int) -> str:
+    item = task_learning_impact(number, home=home, workspace=workspace)
+    rating = {"helpful": "有帮助", "unhelpful": "无帮助", None: "未评价"}
+    lines = [f"任务 #{number} · {rating[item.feedback]}"]
+    if item.withdrawn:
+        lines.append("来源已失效，清除评价也不能恢复。")
+    elif item.held:
+        lines.append("示范已暂停 · 不再用作成功依据")
+    if len(item.related_tasks) > 1:
+        lines.append(
+            "同一示范的任务 · " + "、".join(f"#{n}" for n in item.related_tasks)
+        )
+    summary = []
+    if item.summary_id is not None:
+        summary.append(f"整理范围包含此任务 · /summary {item.summary_id}")
+    if item.summary_pending:
+        summary.append("待整理")
+    lines.append("会话摘要 · " + (" · ".join(summary) or "无关联"))
+    skills = "、".join(f"{ref} v{version}" for ref, version in item.skills)
+    flows = "、".join(f"/workflow show {n}" for n in item.workflows)
+    lines.extend(
+        [
+            "关联技能 · " + (skills or "无"),
+            "工作流引用 · " + (flows or "无"),
+            "任务评价只影响示范资格。记忆和工具权限保持原样。",
+        ]
+    )
     return "\n".join(lines)

@@ -11,6 +11,7 @@ from uuid import uuid4
 from rich.console import Console
 
 from lepus_agent.cli import ask
+from lepus_agent.commands import incoming
 from lepus_agent.commands.completion import Menu
 from lepus_agent.commands.dispatch import describe, render_report, switch_session
 from lepus_agent.commands.everyday import everyday
@@ -369,6 +370,8 @@ def main() -> int:
                 "model",
                 "usage",
                 "runtime",
+                "event",
+                "notify",
                 "inbox",
                 "task",
                 "tasks",
@@ -384,6 +387,8 @@ def main() -> int:
                 "/logout",
                 "/model",
                 "/runtime",
+                "/event",
+                "/notify",
                 "/inbox",
                 "/task",
                 "/tasks",
@@ -393,6 +398,13 @@ def main() -> int:
                 parser.error("请用引号把一条问题括起来")
             command = " ".join([command, *args.arguments])
         request = parse(command, "once")
+        if request.name == "/event":
+            print(
+                incoming.manage(
+                    profile_home(), Path.cwd(), request.text, stdin=sys.stdin
+                )
+            )
+            return 0
         if request.name == "/home":
             print(installation_info(profile_home()))
             return 0
