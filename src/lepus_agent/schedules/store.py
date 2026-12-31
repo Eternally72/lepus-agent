@@ -7,7 +7,7 @@ from pathlib import Path
 from time import time
 
 from lepus_agent.application.migrations import open_state
-from lepus_agent.schedules.calendar import Daily
+from lepus_agent.schedules.calendar import Daily, validate_limit
 from lepus_agent.schedules.watch import WatchedFile, inspect_file
 from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.migration import schema_version
@@ -146,12 +146,9 @@ def _create(
     *,
     max_runs: int | None = None,
 ) -> Schedule:
-    if max_runs is not None and (
-        type(max_runs) is not int
-        or not 1 <= max_runs <= 10000
-        or (calendar is None and interval_seconds is None)
-    ):
-        raise ValueError("仅周期计划或文件监控可限制次数，范围为 1～10000")
+    validate_limit(
+        max_runs, recurring=calendar is not None or interval_seconds is not None
+    )
     if calendar is not None and (
         not isinstance(calendar, Daily) or interval_seconds is not None
     ):
@@ -207,13 +204,19 @@ def save_followup(
     due: datetime,
     key: str,
     access: str | None,
+    *,
+    calendar: Daily | None = None,
+    max_runs: int | None = None,
 ) -> int:
-    """Persist a confirmed one-shot request once, including across turn recovery."""
+    """Only local reminders can recur. A recovery cannot re-arm a past request."""
+    if access is not None and calendar is not None:
+        raise ValueError("模型只能申请一次只读跟进")
+    validate_limit(max_runs, recurring=calendar is not None)
     with new_transaction(db, write=True):
         row = db.execute(
             """INSERT INTO schedules(workspace,prompt,status,next_at,followup_turn,
-                                     followup_key,followup_access,kind)
-               VALUES (?,?,'active',?,?,?,?,?)
+                                     followup_key,followup_access,kind,calendar,max_runs,remaining)
+               VALUES (?,?,'active',?,?,?,?,?,?,?,?)
                ON CONFLICT(workspace,followup_turn,followup_key) WHERE followup_turn IS NOT NULL
                DO NOTHING RETURNING number""",
             (
@@ -224,6 +227,9 @@ def save_followup(
                 key,
                 access or "{}",
                 "reminder" if access is None else "agent",
+                calendar.pack() if calendar else None,
+                max_runs,
+                max_runs,
             ),
         ).fetchone()
         if row is None:

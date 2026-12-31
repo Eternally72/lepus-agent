@@ -90,9 +90,7 @@ def _summary(plan: Schedule) -> str:
                 interval = f"每 {seconds // scale} {label}"
                 break
     if day := plan.calendar:
-        days = "周一至周五" if day.weekdays else "每天"
-        zone = "本机时区" if day.zone == "local" else day.zone
-        interval = f"{days} {day.clock} {zone}"
+        interval = day.label()
     if plan.max_runs is not None:
         interval += f" · 已触发 {plan.max_runs - plan.remaining}/{plan.max_runs} 次"
     label = {

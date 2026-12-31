@@ -7,6 +7,13 @@ from datetime import UTC, datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
+def validate_limit(value: int | None, *, recurring: bool) -> None:
+    if value is not None and (
+        type(value) is not int or not 1 <= value <= 10000 or not recurring
+    ):
+        raise ValueError("仅周期计划或文件监控可限制次数，范围为 1～10000")
+
+
 def local_stamp(at: datetime) -> str:
     """Near year boundaries an otherwise valid UTC instant can overflow locally."""
     try:
@@ -44,6 +51,15 @@ class Daily:
             raise ValueError(
                 "找不到该时区，请使用本机时区、UTC 或有效的时区名"
             ) from exc
+
+    def label(self) -> str:
+        days = "周一至周五" if self.weekdays else "每天"
+        zone = "本机时区" if self.zone == "local" else self.zone
+        return f"{days} {self.clock} {zone}"
+
+    def describe(self, max_runs: int | None) -> str:
+        limit = f"共 {max_runs} 次" if max_runs is not None else "持续至取消"
+        return f"{self.label()} · {limit}"
 
     def pack(self) -> str:
         return json.dumps(asdict(self), separators=(",", ":"))

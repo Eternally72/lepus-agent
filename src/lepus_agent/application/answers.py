@@ -92,7 +92,9 @@ def with_followup_status(
         "finished": "已结束",
     }
     lines = [
-        f"{'提醒' if p.kind == 'reminder' else '跟进'} #{p.number} {states[p.status]} · /schedule show {p.number}"
+        f"{'提醒' if p.kind == 'reminder' else '跟进'} #{p.number} {states[p.status]} · "
+        + (p.calendar.describe(p.max_runs) + " · " if p.calendar else "")
+        + f"/schedule show {p.number}"
         for p in plans
     ]
     if not plans:
