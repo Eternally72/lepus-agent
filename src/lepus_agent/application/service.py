@@ -3,7 +3,8 @@
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from time import time
 from uuid import uuid4
@@ -11,6 +12,7 @@ from uuid import uuid4
 from lepus_agent.provider.base import ModelProvider, ProviderError
 from lepus_agent.schedules.dispatch import deliver_reminders
 from lepus_agent.schedules.runtime import instruction, register, report, worker_lock
+from lepus_agent.storage.database import read_timeout
 from lepus_agent.storage.locks import exclusive_lock
 
 from .migrations import open_state, validate_home
@@ -20,6 +22,18 @@ from .scheduling import _timestamp, run_due_schedules
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 5.0
 type Dispatch = Callable[[str], Awaitable[None]]
+
+
+@contextmanager
+def _skip_busy_check() -> Iterator[None]:
+    """An unavailable control row must never be interpreted as permission to run."""
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if code not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+            raise
+        logger.warning("资料库正在使用，跳过本次调度检查")
 
 
 async def _dispatch(
@@ -87,6 +101,8 @@ async def serve(
     ):
         last = _timestamp(now)
         register(db, project, instance, last)
+        # Keep this control connection responsive during a concurrent writer.
+        db.execute("PRAGMA busy_timeout=100")
         phase = "idle"
         retry_at = None
 
@@ -106,40 +122,46 @@ async def serve(
                 # A busy database must not cancel or retry a running agent.
                 logger.warning("稍后再检查本地提醒（%s）", type(exc).__name__)
 
+        def due(stamp: float) -> bool:
+            with read_timeout.set(0.1):
+                return has_work(home, workspace, stamp, local_only=local_only)
+
         try:
             while True:
                 stamp = _timestamp(now)
-                desired, wake = instruction(db, project, instance, stamp)
-                if desired == "stop":
-                    break
-                if desired == "sleep":
-                    retry_at = None
-                    mark("sleeping", stamp)
-                    await wait(
-                        min(POLL_SECONDS, wake - stamp)
-                        if wake is not None
-                        else POLL_SECONDS
-                    )
-                    continue
-                if retry_at is not None and stamp < retry_at:
-                    mark("unavailable", stamp)
-                    pulse()
-                elif has_work(home, workspace, stamp, local_only=local_only):
-                    mark("busy", stamp)
-                    try:
-                        await _dispatch(dispatch, instance, pulse)
-                    except (ValueError, ProviderError, OSError, sqlite3.Error) as exc:
-                        # Claims are durable. Never retry an individual model action here.
-                        logger.warning("暂时无法调度（%s）", type(exc).__name__)
-                        retry_at = _timestamp(now) + 60
-                        mark("unavailable", _timestamp(now))
-                    else:
+                delay = POLL_SECONDS
+                with _skip_busy_check():
+                    desired, wake = instruction(db, project, instance, stamp)
+                    if desired == "stop":
+                        break
+                    if desired == "sleep":
                         retry_at = None
-                        mark("idle", _timestamp(now))
-                    if instruction(db, project, instance, _timestamp(now))[0] != "run":
-                        continue
-                else:
-                    mark("idle", stamp)
-                await wait(POLL_SECONDS)
+                        mark("sleeping", stamp)
+                        if wake is not None:
+                            delay = min(delay, wake - stamp)
+                    elif retry_at is not None and stamp < retry_at:
+                        mark("unavailable", stamp)
+                        pulse()
+                    elif due(stamp):
+                        mark("busy", stamp)
+                        try:
+                            await _dispatch(dispatch, instance, pulse)
+                        except (ValueError, ProviderError, OSError) as exc:
+                            # Claims are durable. Never replay an individual model action.
+                            logger.warning("暂时无法调度（%s）", type(exc).__name__)
+                            retry_at = _timestamp(now) + 60
+                            mark("unavailable", _timestamp(now))
+                        else:
+                            retry_at = None
+                            mark("idle", _timestamp(now))
+                        if (
+                            instruction(db, project, instance, _timestamp(now))[0]
+                            != "run"
+                        ):
+                            continue
+                    else:
+                        mark("idle", stamp)
+                await wait(delay)
         finally:
-            mark("stopped", last)
+            with _skip_busy_check():
+                mark("stopped", last)

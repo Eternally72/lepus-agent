@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -182,6 +183,51 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             await api.serve_runtime(None, **self.scope, now=self.now, wait=wait)
         dispatch.assert_not_awaited()
         self.assertFalse(api.list_schedule_runs(1, **self.scope))
+
+    async def test_temporary_database_lock_does_not_end_the_worker_or_duplicate_a_due_item(
+        self,
+    ):
+        home = self.scope["home"]
+        api.create_reminder("轮到我了", at=self.at + timedelta(seconds=5), **self.scope)
+        with api.open_state(home) as writer, api.open_state(home) as control:
+            control.execute("PRAGMA busy_timeout=0")
+
+            async def step(delay):
+                if self.iterations == 1:
+                    writer.execute("BEGIN EXCLUSIVE")
+                elif self.iterations == 2:
+                    writer.rollback()
+                else:
+                    api.stop_runtime(**self.scope)
+
+            with (
+                patch(
+                    "lepus_agent.application.service.open_state",
+                    return_value=nullcontext(control),
+                ),
+                self.assertLogs("lepus_agent.application.service"),
+            ):
+                await self.serve(step)
+
+        self.assertEqual(len(api.list_schedule_runs(1, **self.scope)), 1)
+        self.assertEqual(api.read_schedule_notice(1, **self.scope).answer, "轮到我了")
+        self.assertEqual(api.runtime_status(**self.scope).state, "stopped")
+        self.model.complete.assert_not_awaited()
+
+    def test_lock_probe_distinguishes_a_stale_marker_from_a_live_owner(self):
+        from lepus_agent.storage import locks
+
+        home = self.scope["home"]
+        marker = home / "locks" / "worker.lock"
+        with patch.object(locks, "os") as platform:
+            platform.name = "nt"
+            self.assertFalse(locks.lock_held(home, "worker"))
+            self.assertFalse(home.exists())
+            with locks.exclusive_lock(home, "worker", busy="busy"):
+                self.assertTrue(locks.lock_held(home, "worker"))
+            marker.write_text("stale")
+            self.assertFalse(locks.lock_held(home, "worker"))
+            self.assertEqual(marker.read_text(), "stale")
 
     async def test_invalid_control_is_read_only(self):
         with self.assertRaises(ValueError):

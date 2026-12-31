@@ -3,6 +3,7 @@
 import argparse
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -196,6 +197,22 @@ def main() -> None:
             PYTHONUTF8="1",
             PYTHONNOUSERSITE="1",
         )
+
+        def run_cli(name: str, *args: str, expected: str) -> str:
+            entry = bin_dir / (name + ".exe" if sys.platform == "win32" else name)
+            result = subprocess.run(
+                [entry, *args],
+                cwd=work,
+                env=clean,
+                check=False,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            if result.returncode or expected not in result.stdout:
+                raise SystemExit(f"{name} {args} 启动失败 {result.stderr}")
+            return result.stdout
+
         for name, arg, expected in (
             ("lepus", "info", str(stage / ".lepus" / "memories" / "USER.md")),
             ("lepus", "/home", str(stage / ".lepus" / "SOUL.md")),
@@ -210,28 +227,41 @@ def main() -> None:
             ("lepus-memory", "--help", "lepus-memory"),
             ("lepus-skill", "--help", "lepus-skill"),
         ):
-            entry = bin_dir / (name + ".exe" if sys.platform == "win32" else name)
-            result = subprocess.run(
-                [entry, arg],
-                cwd=work,
-                env=clean,
-                check=False,
-                capture_output=True,
-                encoding="utf-8",
-                timeout=30,
-            )
-            if result.returncode or expected not in result.stdout:
-                raise SystemExit(f"{name} {arg} 启动失败 {result.stderr}")
+            output = run_cli(name, arg, expected=expected)
             if arg == "info" and (
-                "site-packages" not in result.stdout
-                or "安装版" not in result.stdout
+                "site-packages" not in output
+                or "安装版" not in output
                 or (stage / ".lepus").exists()
             ):
                 raise SystemExit("lepus info 应只读展示实际安装路径")
         if (work / ".lepus/state.db").exists() or (stage / ".lepus/state.db").exists():
             raise SystemExit("只读浏览不应创建资料库")
         profile = stage / ".lepus"
-        profile.mkdir(exist_ok=True)
+        # A clean install can deliver an overdue reminder without credentials.
+        run_cli(
+            "lepus",
+            "remind",
+            "at",
+            "2000-01-01T00:00Z",
+            "安装检查",
+            expected="本地提醒",
+        )
+        run_cli("lepus", "schedule", "run", expected="提醒已送达")
+        run_cli("lepus", "inbox", "1", expected="安装检查")
+        if (profile / ".env").exists() or (work / ".lepus").exists():
+            raise SystemExit("本地提醒不得建立密钥文件或使用工作目录作为安装版资料库")
+        db = sqlite3.connect(profile / "state.db")
+        try:
+            notices = db.execute(
+                "SELECT count(*),sum(unread) FROM schedule_notices"
+            ).fetchone()
+            if (
+                notices != (1, 0)
+                or db.execute("SELECT 1 FROM turns LIMIT 1").fetchone()
+            ):
+                raise SystemExit("本地提醒必须只投递一次且不创建对话")
+        finally:
+            db.close()
         (profile / ".env").write_text(
             "LEPUS_BASE_URL=https://model.invalid/v1\nLEPUS_MODEL=example\nLEPUS_API_KEY=fake\n"
         )
@@ -279,7 +309,7 @@ def main() -> None:
             timeout=90,
         )
         print(
-            "全新安装通过，四个入口均可启动，模型配置独立于工作目录，订阅登录与服务切换回归通过。"
+            "全新安装通过，四个入口均可启动，本地提醒无需密钥，模型配置独立于工作目录，订阅登录与服务切换回归通过。"
         )
 
 
