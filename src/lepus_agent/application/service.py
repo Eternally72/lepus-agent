@@ -9,6 +9,7 @@ from time import time
 from uuid import uuid4
 
 from lepus_agent.provider.base import ModelProvider, ProviderError
+from lepus_agent.schedules.dispatch import deliver_reminders
 from lepus_agent.schedules.runtime import instruction, register, report, worker_lock
 from lepus_agent.storage.locks import exclusive_lock
 
@@ -17,7 +18,25 @@ from .schedule_history import has_work
 from .scheduling import _timestamp, run_due_schedules
 
 logger = logging.getLogger(__name__)
+POLL_SECONDS = 5.0
 type Dispatch = Callable[[str], Awaitable[None]]
+
+
+async def _dispatch(
+    dispatch: Dispatch, instance: str, pulse: Callable[[], None]
+) -> None:
+    """Run a single batch. Keep timers responsive while waiting for remote I/O."""
+    batch = asyncio.ensure_future(dispatch(instance))
+    try:
+        while not batch.done():
+            await asyncio.wait({batch}, timeout=POLL_SECONDS)
+            if not batch.done():
+                pulse()
+        await batch
+    finally:
+        if not batch.done():
+            batch.cancel()
+            await asyncio.gather(batch, return_exceptions=True)
 
 
 async def serve_runtime(
@@ -42,7 +61,9 @@ async def serve_runtime(
             **options,
         )
 
-    await serve(home, workspace, dispatch, now=now, wait=wait)
+    await serve(
+        home, workspace, dispatch, now=now, wait=wait, local_only=provider is None
+    )
 
 
 async def serve(
@@ -53,6 +74,7 @@ async def serve(
     now: Callable[[], float] = time,
     wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
     instance: str | None = None,
+    local_only: bool = False,
 ) -> None:
     """Never hold a transaction across a wait or create a provider during an idle tick."""
     home, workspace = home.absolute(), workspace.resolve()
@@ -74,6 +96,16 @@ async def serve(
                 report(db, project, instance, state, stamp)
                 phase, last = state, stamp
 
+        def pulse() -> None:
+            stamp = _timestamp(now)
+            try:
+                mark(phase, stamp)
+                if instruction(db, project, instance, stamp)[0] == "run":
+                    deliver_reminders(db, project, instance, stamp)
+            except sqlite3.Error as exc:
+                # A busy database must not cancel or retry a running agent.
+                logger.warning("稍后再检查本地提醒（%s）", type(exc).__name__)
+
         try:
             while True:
                 stamp = _timestamp(now)
@@ -83,14 +115,19 @@ async def serve(
                 if desired == "sleep":
                     retry_at = None
                     mark("sleeping", stamp)
-                    await wait(min(5.0, wake - stamp) if wake is not None else 5.0)
+                    await wait(
+                        min(POLL_SECONDS, wake - stamp)
+                        if wake is not None
+                        else POLL_SECONDS
+                    )
                     continue
                 if retry_at is not None and stamp < retry_at:
                     mark("unavailable", stamp)
-                elif has_work(home, workspace, stamp):
+                    pulse()
+                elif has_work(home, workspace, stamp, local_only=local_only):
                     mark("busy", stamp)
                     try:
-                        await dispatch(instance)
+                        await _dispatch(dispatch, instance, pulse)
                     except (ValueError, ProviderError, OSError, sqlite3.Error) as exc:
                         # Claims are durable. Never retry an individual model action here.
                         logger.warning("暂时无法调度（%s）", type(exc).__name__)
@@ -103,6 +140,6 @@ async def serve(
                         continue
                 else:
                     mark("idle", stamp)
-                await wait(5.0)
+                await wait(POLL_SECONDS)
         finally:
             mark("stopped", last)

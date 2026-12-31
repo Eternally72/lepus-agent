@@ -20,7 +20,12 @@ class WatchedFile:
 
 
 def inspect_file(
-    path: str, workspace: Path, home: Path, policy: ToolPolicy | None
+    path: str,
+    workspace: Path,
+    home: Path,
+    policy: ToolPolicy | None,
+    *,
+    expected_root: str | None = None,
 ) -> WatchedFile:
     root = workspace.resolve()
     if policy and (
@@ -40,14 +45,21 @@ def inspect_file(
         raise ValueError("不能监控隐藏文件、凭据或项目外的文件")
     try:
         identity = root.stat()
+        prefix = f"{identity.st_dev}/{identity.st_ino}"
+        if expected_root is not None and prefix != expected_root:
+            raise ValueError("项目目录已更换，请重新建立监控")
         with open_regular_file(root, relative) as source:
+            if not os.path.samestat(identity, root.stat()):
+                raise ValueError("项目目录已更换")
             before = os.fstat(source.fileno())
             if before.st_nlink != 1:
                 raise ValueError("监控文件不能使用硬链接")
             data = source.read(MAX_FILE_BYTES + 1)
             after = os.fstat(source.fileno())
             if (
-                before.st_mtime_ns != after.st_mtime_ns
+                not os.path.samestat(identity, root.stat())
+                or after.st_nlink != 1
+                or before.st_mtime_ns != after.st_mtime_ns
                 or before.st_size != after.st_size
             ):
                 raise ValueError("读取时文件有更改，请稍后重试")
@@ -58,7 +70,7 @@ def inspect_file(
         raise ValueError("无法安全读取项目内的 UTF-8 文本文件") from exc
     return WatchedFile(
         FileSnapshot(str(relative), data),
-        f"{identity.st_dev}/{identity.st_ino}",
+        prefix,
         sha256(data).hexdigest(),
     )
 
@@ -81,13 +93,10 @@ def inspect_change(
     if row:
         path, root, digest = row
         try:
-            current = inspect_file(path, workspace, home, policy)
+            current = inspect_file(path, workspace, home, policy, expected_root=root)
         except ValueError:
             return Change("inaccessible")
-        if root == current.root:
-            return Change(
-                "unchanged" if digest == current.digest else "changed", current
-            )
+        return Change("unchanged" if digest == current.digest else "changed", current)
     return Change("inaccessible")
 
 

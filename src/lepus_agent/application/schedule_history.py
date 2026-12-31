@@ -237,15 +237,24 @@ def schedule_result(
     raise ValueError("当前项目的这次计划执行没有已保存的回答")
 
 
-def has_work(home: Path, workspace: Path, cutoff: float) -> bool:
+def has_work(
+    home: Path, workspace: Path, cutoff: float, *, local_only: bool = False
+) -> bool:
     """Do not construct an SDK client or create a profile while idle."""
     project = str(workspace.resolve())
     with open_readonly(home) as db:
         if db is None or schema_version(db) < 34:
             return False
+        eligible = ""
+        if local_only:
+            eligible = (
+                " AND kind IN ('reminder','file_notice')"
+                if schema_version(db) >= 70
+                else " AND 0"
+            )
         return (
             db.execute(
-                """SELECT 1 FROM schedules WHERE workspace=? AND status='active' AND next_at<=?
+                f"""SELECT 1 FROM schedules WHERE workspace=? AND status='active' AND next_at<=?{eligible}
                 UNION ALL SELECT 1 FROM schedule_runs r JOIN schedules s ON r.schedule_number=s.number
                     WHERE s.workspace=? AND r.status='running' LIMIT 1""",
                 (project, cutoff, project),

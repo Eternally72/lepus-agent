@@ -4,7 +4,7 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from lepus_agent import api
 from tests.test_general_tools import Scenario
@@ -86,6 +86,21 @@ class FileWatches(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 db.execute("SELECT count(*) FROM memory_inbox").fetchone()[0], 0
             )
+
+    async def test_replaced_project_rejected_before_opening_content(self):
+        project = self.work / "workspace"
+        project.mkdir()
+        (project / "清单.md").write_text("初始")
+        self.scope["workspace"] = project
+        self.watch(question="检查")
+        project.rename(self.work / "renamed")
+        project.mkdir()
+        (project / "清单.md").write_text("另一项目")
+        with patch("lepus_agent.schedules.watch.open_regular_file") as opened:
+            [run] = await self.tick(self.provider)
+        opened.assert_not_called()
+        self.assertEqual(run.status, "inaccessible")
+        self.provider.complete.assert_not_awaited()
 
     async def test_lost_access_disables_the_watch_without_reading(self):
         self.watch(question="分析")

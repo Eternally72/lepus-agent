@@ -5,7 +5,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from lepus_agent import api
 
@@ -111,6 +111,69 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             api.sleep_runtime(**self.scope)
         self.model.complete.assert_not_awaited()
+
+    async def test_local_delivery_does_not_wait_for_a_slow_provider_or_start_a_second_model(
+        self,
+    ):
+        async def delayed(*args, **kwargs):
+            self.time += 65
+            for _ in range(60):
+                await asyncio.sleep(0.01)
+                if api.list_schedule_notices(**self.scope):
+                    break
+            notices = api.list_schedule_notices(**self.scope)
+            self.assertEqual([item.run.status for item in notices], ["reminded"])
+            status = api.runtime_status(**self.scope)
+            self.assertTrue(status.busy)
+            self.assertEqual(status.heartbeat.timestamp(), self.time)
+            api.stop_runtime(**self.scope)
+            return api.AssistantMessage("done")
+
+        api.create_schedule("slow", at=self.at, **self.scope)
+        api.create_schedule("later", at=self.at + timedelta(seconds=35), **self.scope)
+        api.create_reminder("喝水", at=self.at + timedelta(seconds=30), **self.scope)
+        self.model.complete.side_effect = delayed
+        with patch("lepus_agent.application.service.POLL_SECONDS", 0.01):
+            await self.serve(AsyncMock())
+        self.model.complete.assert_awaited_once()
+        self.assertFalse(api.list_schedule_runs(2, **self.scope))
+        self.assertEqual(len(api.list_schedule_runs(3, **self.scope)), 1)
+
+    async def test_reminder_still_arrives_during_model_configuration_backoff(self):
+        from lepus_agent.application.service import serve
+
+        api.create_schedule("needs model", at=self.at, **self.scope)
+        api.create_reminder("喝水", at=self.at + timedelta(seconds=5), **self.scope)
+        start = AsyncMock(side_effect=ValueError("missing configuration"))
+
+        async def wait(delay):
+            self.time += delay
+            if self.time >= self.at.timestamp() + 10:
+                self.assertEqual(api.runtime_status(**self.scope).state, "unavailable")
+                self.assertEqual(
+                    api.read_schedule_notice(1, **self.scope).answer, "喝水"
+                )
+                api.stop_runtime(**self.scope)
+
+        with self.assertLogs("lepus_agent.application.service"):
+            await serve(**self.scope, dispatch=start, now=self.now, wait=wait)
+        start.assert_awaited_once()
+        self.assertFalse(api.list_schedule_runs(1, **self.scope))
+
+    async def test_idle_local_host_never_marks_model_only_plans_as_dispatched(self):
+        from lepus_agent.application.scheduling import run_due_schedules
+
+        api.create_schedule("later", at=self.at, **self.scope)
+
+        async def wait(delay):
+            api.stop_runtime(**self.scope)
+
+        with patch(
+            "lepus_agent.application.service.run_due_schedules", wraps=run_due_schedules
+        ) as dispatch:
+            await api.serve_runtime(None, **self.scope, now=self.now, wait=wait)
+        dispatch.assert_not_awaited()
+        self.assertFalse(api.list_schedule_runs(1, **self.scope))
 
     async def test_invalid_control_is_read_only(self):
         with self.assertRaises(ValueError):

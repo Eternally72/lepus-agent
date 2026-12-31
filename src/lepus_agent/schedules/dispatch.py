@@ -182,3 +182,20 @@ def claim(
                 (review_access, session),
             )
         return Occurrence(session, prompt, access)
+
+
+def deliver_reminders(
+    db: sqlite3.Connection, project: str, instance: str, now: float
+) -> None:
+    """Only local reminder slots may bypass a worker waiting for a provider.
+
+    Never acquire the model dispatch lock, recover its in-flight turns, or
+    read files here. claim rechecks sleep, stop and due time in its transaction.
+    """
+    due = db.execute(
+        """SELECT number FROM schedules WHERE workspace=? AND status='active'
+           AND next_at<=? AND kind='reminder' ORDER BY next_at,number""",
+        (project, now),
+    ).fetchall()
+    for (number,) in due:
+        claim(db, project, number, now, runtime_id=instance, local_only=True)

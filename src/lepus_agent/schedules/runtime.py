@@ -19,6 +19,10 @@ class RuntimeStatus:
     wake_at: datetime | None = None
     heartbeat: datetime | None = None
     busy: bool = False
+    active_plans: int = 0
+    paused_plans: int = 0
+    unread: int = 0
+    next_at: datetime | None = None
 
 
 def worker_lock(workspace: Path) -> str:
@@ -29,15 +33,31 @@ def runtime_status(*, home: Path, workspace: Path) -> RuntimeStatus:
     """Reading status must not initialize a profile, upgrade it or start anything."""
     validate_home(home)
     with open_readonly(home) as db:
-        if db is None or schema_version(db) < 69:
+        if db is None or schema_version(db) < 34:
             return RuntimeStatus("stopped")
-        row = db.execute(
-            "SELECT desired,wake_at,phase,heartbeat FROM schedule_runtime WHERE workspace=?",
-            (str(workspace.resolve()),),
-        ).fetchone()
-    if not row:
-        return RuntimeStatus("stopped")
-    desired, wake, phase, heartbeat = row
+        project = str(workspace.resolve())
+        with new_transaction(db, write=False):
+            active, paused, due = db.execute(
+                """SELECT count(*) FILTER (WHERE status='active'),
+                          count(*) FILTER (WHERE status='paused'),
+                          min(next_at) FILTER (WHERE status='active')
+                   FROM schedules WHERE workspace=? AND status IN ('active','paused')""",
+                (project,),
+            ).fetchone()
+            unread = 0
+            if schema_version(db) >= 65:
+                unread = db.execute(
+                    """SELECT count(*) FROM schedule_notices n JOIN schedule_runs r USING(session_id)
+                       WHERE n.workspace=? AND n.unread=1 AND r.status!='running'""",
+                    (project,),
+                ).fetchone()[0]
+            row = None
+            if schema_version(db) >= 69:
+                row = db.execute(
+                    "SELECT desired,wake_at,phase,heartbeat FROM schedule_runtime WHERE workspace=?",
+                    (project,),
+                ).fetchone()
+    desired, wake, phase, heartbeat = row or ("stop", None, "stopped", None)
     awake = None
     busy = phase == "busy"
     if phase != "stopped":
@@ -50,7 +70,16 @@ def runtime_status(*, home: Path, workspace: Path) -> RuntimeStatus:
             awake = datetime.fromtimestamp(wake, UTC) if wake is not None else None
         elif phase == "sleeping":
             phase = "waking"
-    return RuntimeStatus(phase, awake, datetime.fromtimestamp(heartbeat, UTC), busy)
+    return RuntimeStatus(
+        phase,
+        awake,
+        datetime.fromtimestamp(heartbeat, UTC) if heartbeat is not None else None,
+        busy,
+        active,
+        paused,
+        unread,
+        datetime.fromtimestamp(due, UTC) if due is not None else None,
+    )
 
 
 def _control(

@@ -58,6 +58,21 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.cli("/runtime unknown")[0], 0)
         self.complete.assert_not_awaited()
 
+    def test_runtime_overview_does_not_expose_reminder_text_or_open_a_chat(self):
+        self.assertEqual(
+            self.cli("/remind every 1d --at 2000-01-01T00:00Z private")[0], 0
+        )
+        self.assertEqual(self.cli("/remind 30m private")[0], 0)
+        self.assertEqual(self.cli("/schedule pause 2")[0], 0)
+        self.assertEqual(self.cli("/schedule run")[0], 0)
+        overview = self.cli("runtime", "status")[1]
+        self.assertNotIn("private", overview)
+        for part in ("已启用 1", "暂停 1", "下次", "未读 1", "/inbox"):
+            self.assertIn(part, overview)
+        self.assertEqual(self.cli("/inbox 1")[0], 0)
+        self.assertNotIn("未读 1", self.cli("/runtime")[1])
+        self.complete.assert_not_awaited()
+
     def test_file_watch_is_local_and_honors_tool_configuration(self):
         Path("进度 表.md").write_text("v1")
         self.assertIn("文件变动提醒", self.cli("/schedule on-change 30m 进度 表.md")[1])

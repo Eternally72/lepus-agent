@@ -47,6 +47,14 @@ def describe(status: RuntimeStatus) -> str:
         parts.append(
             "唤醒时间 " + status.wake_at.astimezone().isoformat(timespec="seconds")
         )
+    if status.active_plans or status.paused_plans:
+        parts.extend([f"已启用 {status.active_plans}", f"暂停 {status.paused_plans}"])
+    if status.next_at:
+        parts.append(
+            "下次 " + status.next_at.astimezone().isoformat(timespec="seconds")
+        )
+    if status.unread:
+        parts.append(f"未读 {status.unread} · /inbox")
     return " · ".join(parts)
 
 
