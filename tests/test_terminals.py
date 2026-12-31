@@ -418,6 +418,69 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.provider = connect.return_value.__aenter__.return_value
         self.provider.complete = self.complete
 
+    async def test_tui_accepts_next_turn_before_learning_and_keeps_receipts_separate(
+        self,
+    ):
+        release = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def observe(db, home, workspace, events, prompt, *args, **kwargs):
+            if prompt == "第一轮":
+                await release.wait()
+                events.emit("skill.observation_skipped")
+                finished.set()
+
+        self.complete.side_effect = [
+            AssistantMessage("第一答"),
+            AssistantMessage("第二答"),
+        ]
+        app = LepusApp(Conversation("two-turns"))
+        with patch("lepus_agent.application.agent.after_turn", observe):
+            async with app.run_test() as pilot:
+                for question in ("第一轮", "第二轮"):
+                    app.editor.load_text(question)
+                    await pilot.press("enter")
+                    for _ in range(40):
+                        if app.turn is None:
+                            break
+                        await pilot.pause(0.02)
+                    self.assertIsNone(app.turn)
+                self.assertEqual(
+                    app.chat.history,
+                    [
+                        ("user", "第一轮"),
+                        ("assistant", "第一答"),
+                        ("user", "第二轮"),
+                        ("assistant", "第二答"),
+                    ],
+                )
+                events = app.chat.events.copy()
+                release.set()
+                await asyncio.wait_for(finished.wait(), 2)
+                self.assertEqual(app.chat.events, events)
+                self.assertEqual(len({event.turn_id for event in events}), 1)
+
+    async def test_closing_interactive_chat_cancels_optional_work_after_commit(self):
+        finished = asyncio.Event()
+
+        async def observe(*args, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                finished.set()
+
+        self.complete.return_value = AssistantMessage("已保存")
+        with patch("lepus_agent.application.agent.after_turn", observe):
+            app = LepusApp(Conversation("quit"))
+            async with app.run_test() as pilot:
+                app.editor.load_text("问候")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.chat.history[-1], ("assistant", "已保存"))
+                self.assertIsNone(app.turn)
+            self.assertTrue(finished.is_set())
+        self.assertEqual(Conversation("quit").history, app.chat.history)
+
     def test_cli_history_and_usage_are_local_even_without_credentials(self):
         from lepus_agent.api import TokenUsage
 

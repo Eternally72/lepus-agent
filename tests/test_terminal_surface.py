@@ -54,6 +54,42 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(main(), 0, err.getvalue())
         return out.getvalue(), err.getvalue()
 
+    def test_native_cli_keeps_its_loop_while_reading_the_next_question(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        stdin, out, err = io.StringIO(), io.StringIO(), io.StringIO()
+        for stream in stdin, out, err:
+            stream.isatty = lambda: True
+            stream.fileno = lambda: 1
+        done = asyncio.Event()
+        order = []
+
+        async def observe(db, home, workspace, events, prompt, *args, **kwargs):
+            order.append(prompt)
+            if prompt == "第一轮":
+                try:
+                    await asyncio.wait_for(done.wait(), 1.5)
+                finally:
+                    order.append("第一轮分析结束")
+            else:
+                done.set()
+
+        with (
+            create_pipe_input() as source,
+            create_app_session(input=source, output=DummyOutput()),
+            patch("sys.argv", ["lepus", "--new"]),
+            patch("sys.stdin", stdin),
+            redirect_stdout(out),
+            redirect_stderr(err),
+            patch("lepus_agent.application.agent.after_turn", observe),
+        ):
+            source.send_text("第一轮\r第二轮\r/exit\r")
+            self.assertEqual(main(), 0)
+        self.assertEqual(order, ["第一轮", "第二轮", "第一轮分析结束"])
+        self.assertEqual(self.complete.await_count, 2)
+
     def test_interactive_header_hides_id_and_pipes_remain_plain(self):
         out, err = self.cli("帮我看看\n/exit\n")
         for field in "Lepus", "demo-model", "星图-demo", "✦":
@@ -689,7 +725,7 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("项目一", out.split("回车返回")[-1])
         self.assertNotIn("项目二", out.split("回车返回")[-1])
 
-    def test_cli_help_and_preview_are_local_and_do_not_edit_input(self):
+    async def test_cli_help_and_preview_are_local_and_do_not_edit_input(self):
         from prompt_toolkit.application import create_app_session
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
@@ -702,13 +738,13 @@ class SurfaceTests(unittest.IsolatedAsyncioTestCase):
         ):
             read = command_prompt(chat=Conversation("local", {}))
             source.send_text("??说说?\x0f\x0f\n第二行\r")
-            self.assertEqual(read(), "说说?\n第二行")
+            self.assertEqual(await read(), "说说?\n第二行")
             source.send_text("？？草稿？／?/\x1bOP\x1bOP\r")
-            self.assertEqual(read(), "草稿？／?/")
+            self.assertEqual(await read(), "草稿？／?/")
             source.send_text("／help\r")
-            self.assertEqual(read(), "/help")
+            self.assertEqual(await read(), "/help")
             source.send_text("/tas\x1bOP\x1bOP\x1b[B\r\r")
-            self.assertEqual(read(), "/task")
+            self.assertEqual(await read(), "/task")
         self.complete.assert_not_awaited()
 
     def test_narrow_cli_wraps_instead_of_truncating_questions_and_replies(self):

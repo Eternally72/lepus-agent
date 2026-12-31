@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import sys
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
@@ -221,7 +221,7 @@ class _Answer:
         self.delivered = True
 
 
-def _interactive(chat: Conversation, trace: bool) -> int:
+def _interactive(chat: Conversation, trace: bool, runner: asyncio.Runner) -> int:
     tty = sys.stdin.isatty()
     prompt = None
     menu = None
@@ -267,7 +267,9 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 last_notice = notices[0].number
                 print("有新的定时任务结果 · /inbox 查看", file=sys.stderr)
         try:
-            line = (prompt() if prompt else input(" ❯ " if terminal else "")).strip()
+            line = (
+                runner.run(prompt()) if prompt else input(" ❯ " if terminal else "")
+            ).strip()
         except EOFError, KeyboardInterrupt:
             return 0
         finally:
@@ -294,7 +296,7 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 continue
             if transcript:
                 transcript.question(line)
-            asyncio.run(
+            runner.run(
                 chat.send(
                     line,
                     lambda call: _confirm(call, chat.home),
@@ -305,6 +307,7 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                     if transcript and not trace
                     else None,
                     on_answer=output,
+                    interactive=prompt is not None and not trace,
                     resumable=task is not None,
                     resume_number=task.resume if task else None,
                 )
@@ -419,7 +422,9 @@ def main() -> int:
                     prepare_home(chat.home)
                 chat.memory_jobs.start_cli()
                 try:
-                    return _interactive(chat, args.trace)
+                    # Leave the loop unopened for purely local, piped commands.
+                    with closing(asyncio.Runner()) as runner:
+                        return _interactive(chat, args.trace, runner)
                 finally:
                     chat.memory_jobs.stop()
             _command(chat, request, "once")

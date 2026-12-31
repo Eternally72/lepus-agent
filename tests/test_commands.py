@@ -459,7 +459,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("暂无", app.screen.text)
             self.complete.assert_not_awaited()
 
-    def test_interactive_cli_uses_the_same_keys_and_keeps_plain_prompts(self):
+    async def test_interactive_cli_uses_the_same_keys_and_keeps_plain_prompts(self):
         from prompt_toolkit.application import create_app_session
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
@@ -472,17 +472,17 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         ):
             prompt = command_prompt()
             source.send_text("/t\t\t\r")
-            self.assertEqual(prompt(), "/task")
+            self.assertEqual(await prompt(), "/task")
             source.send_text("/t\t\x1b[Z\r")
-            self.assertEqual(prompt(), "/tools")
+            self.assertEqual(await prompt(), "/tools")
             source.send_text("/tas\x1b[B\r\r")
-            self.assertEqual(prompt(), "/task")
+            self.assertEqual(await prompt(), "/task")
             source.send_text("normal text /t\r")
-            self.assertEqual(prompt(), "normal text /t")
+            self.assertEqual(await prompt(), "normal text /t")
             source.send_text("/skill\r")
-            self.assertEqual(prompt(), "/skill")
+            self.assertEqual(await prompt(), "/skill")
             source.send_text("/skills hist\t guide\r")
-            self.assertEqual(prompt(), "/skills history guide")
+            self.assertEqual(await prompt(), "/skills history guide")
 
     def test_subcommands_follow_the_selected_parent_and_ui_capabilities(self):
         from lepus_agent.commands.completion import Menu

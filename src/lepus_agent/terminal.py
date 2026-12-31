@@ -1,7 +1,9 @@
 """Conversation state shared by the line-oriented and full-screen terminals."""
 
 import argparse
+import asyncio
 import json
+import logging
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -315,6 +317,7 @@ class Conversation:
             self.overrides = overrides
             self._scheduled_grants = lambda: self.overrides
         self.events: list[RunEvent] = []
+        self._learning: asyncio.Task[str] | None = None
         self.settings: Settings | None = None
         self.configuration_error = ""
         self.reload_settings()
@@ -657,6 +660,18 @@ class Conversation:
             lines.append("\n\n".join(reversed(entries)))
         return "\n".join(lines) or "本会话暂无工具调用"
 
+    def _learning_done(self, task: asyncio.Task[str]) -> None:
+        self._learning = None
+        if not task.cancelled() and (error := task.exception()):
+            logging.getLogger(__name__).warning(
+                "回答已保存，后续处理异常（%s）", type(error).__name__
+            )
+
+    async def close(self) -> None:
+        if task := self._learning:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def send(
         self,
         prompt: str,
@@ -669,14 +684,24 @@ class Conversation:
         on_answer: Callable[[str], None] | None = None,
         resumable: bool = False,
         resume_number: int | None = None,
+        interactive: bool = False,
     ) -> str:
         self.events.clear()
+        # Only a persistent UI has a running loop after delivery. Bound background
+        # work to one committed turn, preserving the normal backpressure otherwise.
+        ready = (
+            asyncio.get_running_loop().create_future()
+            if interactive and self._learning is None
+            else None
+        )
         settings = self._configured()
         scheduled = resume_number is not None and belongs_to_plan(
             resume_number, home=self.home, workspace=Path.cwd()
         )
 
         def receive(event: RunEvent) -> None:
+            if ready is not None and ready.done():
+                return  # Post-commit events stay in the original run log.
             self.events.append(event)
             on_event(event)
 
@@ -697,17 +722,37 @@ class Conversation:
                 self.events.extend(events)
             if on_answer is not None:
                 on_answer(answer)
+            if ready is not None:
+                ready.set_result(answer)
 
-        return await ask(
+        request = ask(
             prompt,
             settings,
             session_id=self.session_id if resume_number is None else None,
             resumable=resumable,
             resume_number=resume_number,
             detect_loops=self.detect_loops,
-            policy=ToolPolicy(self.overrides, confirm, review_install),
+            policy=ToolPolicy(
+                self._scheduled_grants() if scheduled else self.overrides,
+                confirm,
+                review_install,
+            ),
             on_event=receive,
             on_delta=on_delta,
             on_tool_result=on_tool_result,
             on_answer=committed,
         )
+        if ready is None:
+            return await request
+        turn = asyncio.create_task(request)
+        try:
+            await asyncio.wait((turn, ready), return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+            raise
+        if turn.done():
+            return turn.result()
+        self._learning = turn
+        turn.add_done_callback(self._learning_done)
+        return ready.result()

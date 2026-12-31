@@ -311,9 +311,10 @@ class LepusApp(App[None]):
 
         self.push_screen(ThemePicker(previous), finish)
 
-    def on_unmount(self) -> None:
+    async def on_unmount(self) -> None:
         self.chat.memory_jobs.stop()
         self.chat.maintenance.cancel()
+        await self.chat.close()
 
     def _idle(self) -> None:
         self.chat.maintenance.schedule()
@@ -886,6 +887,7 @@ class LepusApp(App[None]):
                 on_delta=live.delta,
                 on_tool_result=live.tool_result,
                 on_answer=committed,
+                interactive=True,
                 resumable=task is not None,
                 resume_number=number,
             )
