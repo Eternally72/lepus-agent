@@ -99,6 +99,7 @@ from .schedules.store import (
 from .sessions.execution import ExecutionEntry, read_execution
 from .shared.references import MemoryReference
 from .skills.assessments import evaluate as evaluate_skill_candidate
+from .skills.catalog import index_skill_descriptions
 from .skills.decisions import judge_release as judge_skill_release
 from .skills.generation import generate as generate_skill_candidate
 from .skills.judgment import ReleasePolicy as SkillReleasePolicy
@@ -243,6 +244,7 @@ __all__ = [
     "event_status",
     "forget_summary",
     "generate_skill_candidate",
+    "index_skill_descriptions",
     "install_plugin",
     "judge_skill_release",
     "list_plugins",

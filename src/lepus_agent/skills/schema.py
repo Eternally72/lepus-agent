@@ -471,3 +471,17 @@ SKILL_ROLLOUTS = (
            AND EXISTS (SELECT 1 FROM skills WHERE id=new.skill_id AND version=new.version);
        END""",
 )
+
+SKILL_DESCRIPTION_INDEX = (
+    """CREATE TABLE skill_description_vectors (
+        skill_id INTEGER PRIMARY KEY, version INTEGER NOT NULL,
+        encoding TEXT NOT NULL, vector BLOB NOT NULL
+            CHECK(typeof(vector)='blob' AND length(vector)=1536),
+        FOREIGN KEY(skill_id,version) REFERENCES skill_versions(skill_id,version)
+    )""",
+    """CREATE TRIGGER forget_skill_description_vector
+        AFTER UPDATE OF version,enabled,status,local_aliases,revocations ON skills
+        WHEN OLD.version != NEW.version OR NOT NEW.enabled OR NEW.status!='ready'
+          OR OLD.local_aliases != NEW.local_aliases OR OLD.revocations != NEW.revocations
+        BEGIN DELETE FROM skill_description_vectors WHERE skill_id=NEW.id; END""",
+)

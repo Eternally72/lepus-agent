@@ -3,7 +3,9 @@
 from lepus_agent.skills.commands import READ_ONLY
 from lepus_agent.skills.maintenance import ACTIONS
 
-TUI_SKILLS = READ_ONLY | ACTIONS.keys() | {"install", "update", "apply", "discard"}
+TUI_SKILLS = (
+    READ_ONLY | ACTIONS.keys() | {"install", "update", "apply", "discard", "index"}
+)
 
 _SKILLS = {
     "list": "查看全部技能 [关键词]",
@@ -20,6 +22,7 @@ _SKILLS = {
     "disable": "停用技能 范围/名称 版本",
     "rollback": "恢复旧版 范围/名称 旧版 --version 当前版本",
     "scan": "扫描托管目录",
+    "index": "建立本项目的技能简介索引 [--clear]",
     "check": "检查重复与依赖 [--limit 数量] [--after 起点]",
     "merge-preview": "对照规则 保留技能 参考技能",
     "archived": "查看归档技能",

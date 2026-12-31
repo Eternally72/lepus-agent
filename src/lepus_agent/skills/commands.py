@@ -9,6 +9,7 @@ from lepus_agent.application.runtime import Operation, open_registry
 from lepus_agent.tools import Permission
 
 from . import audit, checks, maintenance, management, updates
+from .catalog import index_skill_descriptions
 from .install import install_skill
 from .preview import ReviewInstall, SkillPreview, preview_skill
 from .sources import InstallRequest
@@ -29,6 +30,7 @@ MUTATIONS = {
     *maintenance.ACTIONS,
     "install",
     "scan",
+    "index",
     "enable",
     "disable",
     "rollback",
@@ -60,6 +62,9 @@ def parser(*, slash: bool = False) -> argparse.ArgumentParser:
     listing = command("list", "列出当前项目和全局库的技能，含未启用项")
     listing.add_argument(
         "query", nargs="?", default="", help="名称、别名、简介、分类或来源类型"
+    )
+    command("index", "为当前项目已启用的自写技能建立本地简介索引").add_argument(
+        "--clear", action="store_true", help="移除当前项目的简介向量，不改变启用状态"
     )
     command("scan", "扫描托管目录，登记新文件和手动修改，变更后保持停用")
     command("archived", "列出已归档技能")
@@ -152,6 +157,13 @@ async def execute(
         with open_registry(home, operation=Operation.INSTALL) as registry:
             return (await install_skill(registry, request, review=review)).describe()
     with open_registry(home) as registry:
+        if action == "index":
+            count = await index_skill_descriptions(registry, clear=args.clear)
+            return (
+                f"已清除 {count} 项技能简介索引"
+                if args.clear
+                else f"已索引 {count} 项本项目自写技能 · 本地 MiniLM"
+            )
         if action == "audit":
             return audit.history(registry, args.number, before=args.before)
         if action == "check":
