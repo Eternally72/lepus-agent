@@ -9,10 +9,11 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from lepus_agent.shared.lexical import terms
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.storage.transaction import write_transaction
 
-from .search_terms import match
+from .search_terms import keywords, match
 
 INDEX_LIMIT = 8
 PREFERENCE_LIMIT = 3
@@ -49,6 +50,17 @@ def outline(items: tuple[SessionSummary, ...], *, profiles: bool = True) -> str:
 
 
 _COLUMNS = "d.id,d.session_id,d.stated_at,d.title,d.summary,d.takeaway"
+
+
+def revisions_exist(db: sqlite3.Connection, workspace: str, ids: set[int]) -> bool:
+    if not ids:
+        return True
+    count = db.execute(
+        """SELECT count(*) FROM memory_digests WHERE workspace=?
+           AND id IN (SELECT value FROM json_each(?))""",
+        (workspace, json.dumps(list(ids))),
+    ).fetchone()[0]
+    return count == len(ids)
 
 
 def current(db: sqlite3.Connection, workspace: str, sid: str) -> SessionSummary | None:
@@ -156,7 +168,19 @@ class IndexPlan:
         found = related(
             db, workspace, query, limit=min(limit, SUMMARY_LIMIT), exclude=session
         )
-        return cls(tuple(item.id for item in items), tuple(item.id for item in found))
+        # Only suppress weaker matches in the automatic prompt. A shared name
+        # is useful on a broad query but adds little when a more specific hit
+        # already covers it. Keep ties and complementary evidence.
+        matches = []
+        details = []
+        words = set(keywords(query)) if found else set()
+        for item in found:
+            covered = words.intersection(terms(item.title + " " + item.summary))
+            if any(covered < other for other in matches):
+                continue
+            matches.append(covered)
+            details.append(item.id)
+        return cls(tuple(item.id for item in items), tuple(details))
 
     def references(
         self, db: sqlite3.Connection, workspace: str, *, profiles: bool
@@ -178,6 +202,14 @@ class IndexPlan:
         refs = []
         items = tuple(live[k] for k in self.headings if k in live)
         if items:
+
+            def preferences(entries):
+                return tuple(
+                    (item.id, item.takeaway)
+                    for item in entries
+                    if profiles and item.takeaway
+                )
+
             refs.append(
                 MemoryReference(
                     outline(items, profiles=profiles),
@@ -185,13 +217,18 @@ class IndexPlan:
                     key="memory_summary",
                     compact=outline(items[:2], profiles=profiles),
                     background=True,
+                    quotes=preferences(items),
+                    compact_quotes=preferences(items[:2]),
                 )
             )
         for k in self.details:
             if k in live:
                 refs.append(
                     MemoryReference(
-                        "## 相关会话摘要 " + live[k].render(), "summary", key=str(k)
+                        "## 相关会话摘要 " + live[k].render(),
+                        "summary",
+                        key=str(k),
+                        quotes=((k, live[k].summary),),
                     )
                 )
         return refs
@@ -210,3 +247,31 @@ def forget(db: sqlite3.Connection, workspace: str, number: int) -> int:
             "DELETE FROM memory_summary_inputs WHERE workspace=? AND session_id=? AND id<=?",
             (workspace, *row),
         ).rowcount
+
+
+@dataclass(frozen=True)
+class SessionMemory:
+    as_of: float
+    unprocessed: int = 0
+    user: str = field(default="", repr=False)
+    memory: str = field(default="", repr=False)
+    summaries: tuple[SessionSummary, ...] = ()
+    index: str = field(default="", repr=False)
+
+    def describe(self, view: str = "overview") -> str:
+        if view == "notes":
+            return (
+                f"USER.md\n{self.user or '尚未填写'}\n\n"
+                f"MEMORY.md\n{self.memory or '尚未填写'}"
+            )
+        if view == "episodes":
+            return "\n\n".join(d.render() for d in self.summaries) or "暂无会话摘要"
+        title = f"会话记忆 · 待整理 {self.unprocessed} 轮"
+        return (
+            title
+            + "\n\n"
+            + (self.index or "暂无会话索引")
+            + "\n\n/summary 查看当前会话 · /summary 编号 查看指定摘要"
+            + "\n/history 关键词 仅在本地查原话 · /consolidate 整理"
+            + "\n/memory forget 编号 移除该摘要及所含轮次的原文索引"
+        )

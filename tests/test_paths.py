@@ -30,8 +30,8 @@ class ProfilePathsTests(unittest.TestCase):
         os.environ["LEPUS_API_KEY"] = ""
         chat = Conversation(None, {})
         self.assertEqual(chat.home, home)
-        self.assertEqual(chat.candidates(), [])
-        self.assertTrue((home / "state.db").exists())
+        self.assertIn("暂无会话索引", chat.session_details("index"))
+        self.assertFalse((home / "state.db").exists())
         self.assertFalse(Path(".lepus").exists())
         os.environ["LEPUS_HOME"] = ".lepus/another"
         self.assertEqual(profile_home(), home / "another")

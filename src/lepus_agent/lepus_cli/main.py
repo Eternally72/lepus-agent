@@ -74,12 +74,7 @@ def _trace(event: RunEvent) -> None:
 
 
 def _progress(event: RunEvent) -> None:
-    if event.kind == "memory.proposed":
-        print(
-            f"  · {describe_event(event)}，使用 /review 或 uv run lepus-memory candidates 查看",
-            file=sys.stderr,
-        )
-    elif (
+    if (
         event.tool_call_id
         or event.kind.startswith("memory.")
         or event.kind in {"skill.observing", "skill.observation_failed", "skill.paused"}
@@ -206,42 +201,6 @@ def _command(chat: Conversation, line: str | Request, surface: Surface = "cli") 
     elif request.route == "skills":
         run = _learn if command == "/learn" else _skills
         run(chat, line, interactive=surface == "cli")
-    elif command in ("/declare", "/confirm-profile", "/reject-profile"):
-        if not name or not sys.stdin.isatty():
-            raise ValueError("请在交互终端提供参数，或使用 lepus-memory 命令管理画像")
-        if command == "/declare":
-            print(chat.declare(name))
-        else:
-            print(chat.profile_review(name, approve=command == "/confirm-profile"))
-    elif command == "/review":
-        print("\n\n".join(c.describe() for c in chat.candidates()) or "暂无待审核候选")
-    elif command in ("/approve", "/reject"):
-        if not name or not sys.stdin.isatty():
-            raise ValueError("请在交互终端给出候选 ID，或使用 lepus-memory 命令审核")
-        parts = name.split()
-        if len(parts) == 1:
-            print(chat.review(parts[0], approve=command == "/approve"))
-        elif command == "/approve" and len(parts) == 2 and parts[1] == "align":
-            print(chat.review(parts[0], approve=True, action="align"))
-        elif (
-            command == "/approve"
-            and len(parts) == 4
-            and parts[1] in ("update", "correct")
-            and parts[3].isdecimal()
-        ):
-            print(
-                chat.review(
-                    parts[0],
-                    approve=True,
-                    action=parts[1],
-                    target_memory_id=parts[2],
-                    target_version=int(parts[3]),
-                )
-            )
-        else:
-            raise ValueError(
-                "使用 /approve 候选ID [align 或 update|correct 目标ID 版本] 或 /reject 候选ID"
-            )
     else:
         width = terminal_console().width if sys.stdout.isatty() else None
         print(describe(chat, request, surface, width=width))
@@ -476,10 +435,6 @@ def main() -> int:
         def progress(event: RunEvent) -> None:
             if output.transcript:
                 output.transcript.progress(event)
-            if settings.memory.write == "review" and not (
-                output.transcript and event.tool_call_id
-            ):
-                _progress(event)
 
         asyncio.run(
             ask(

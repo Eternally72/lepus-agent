@@ -274,27 +274,37 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             await api.resume_task(1, provider, **self.scope)
         provider.complete.assert_not_awaited()
 
-    async def test_correction_invalidates_explicit_memory_result(self):
-        policy = api.MemoryPolicy(strategy="cards")
-        with api.open_local_memory(**self.scope) as store:
-            note = store.record("Archive destination: North hall")
-        call = api.ToolCall("a", "memory_search", '{"query":"' + note.id + '"}')
+    async def test_withdrawal_invalidates_explicit_summary_lookup_on_resume(self):
+        policy = api.MemoryPolicy(write="auto")
+        await api.run_agent(
+            "The archive goes to North hall.",
+            model(api.AssistantMessage("OK")),
+            memory_policy=policy,
+            session_id="archive",
+            **self.scope,
+        )
+        await api.consolidate_memory(
+            model(
+                api.AssistantMessage('{"title":"Archive","summary":"Use North hall."}')
+            ),
+            policy=policy,
+            **self.scope,
+        )
+        [note] = (await api.session_memory(**self.scope)).summaries
+        call = api.ToolCall("a", "memory_search", '{"query":"#' + str(note.id) + '"}')
         with self.assertRaises(api.TaskPaused):
             await self.start(
                 model(batch(call)),
-                on_event=self.pause_after("tool.succeeded"),
-                memory_policy=policy,
+                on_event=lambda event: (
+                    api.request_pause(2, **self.scope)
+                    if event.kind == "tool.succeeded"
+                    else None
+                ),
             )
-        with api.open_local_memory(**self.scope) as store:
-            store.revise(
-                note.id,
-                note.version,
-                "Archive destination: South hall",
-                correction=True,
-            )
+        api.forget_summary(note.id, **self.scope)
         provider = model(api.AssistantMessage("wrong"))
-        with self.assertRaisesRegex(ValueError, "记忆"):
-            await api.resume_task(1, provider, **self.scope, memory_policy=policy)
+        with self.assertRaisesRegex(ValueError, "会话索引"):
+            await api.resume_task(2, provider, **self.scope)
         provider.complete.assert_not_awaited()
 
     async def test_resume_checks_origin_history_instructions_permissions_and_file(self):

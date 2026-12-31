@@ -15,8 +15,8 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         current = [TextMessage("user", "这轮")]
         refs = [
             "手写规则",
-            MemoryReference("甲" * 20, "L0", compact="甲"),
-            MemoryReference("乙" * 20, "L0", compact="乙"),
+            MemoryReference("甲" * 20, "summary", compact="甲"),
+            MemoryReference("乙" * 20, "summary", compact="乙"),
         ]
         fixed = ContextBudget(count_tokens=len).input_size(
             [system, *history, *current], []
@@ -30,76 +30,47 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request[1:], [*history, *current])
         self.assertEqual(details["remaining"], 0)
 
-    def test_secondary_references_only_take_spare_tokens_after_their_exact_source(self):
-        system = TextMessage("system", "身份")
-        current = [TextMessage("user", "问题")]
+    def test_small_window_fits_the_matching_summary_before_the_background_index(self):
+        system = TextMessage("system", "规则")
+        current = [TextMessage("user", "任务")]
         fixed = ContextBudget(count_tokens=len).input_size([system, *current], [])
-        anchor = MemoryReference("甲" * 12, "L0", (("A", 2),))
-        neighbor = MemoryReference(
-            "丙", "L0", (("C", 1),), requires=("A", 2), background=True
+        first = "#1 · 周六出发"
+        second = "#2 · 周日出发"
+        headings = MemoryReference(
+            first + "\n" + second,
+            "index",
+            key="index",
+            background=True,
+            compact=first,
+            quotes=((1, "周六出发"), (2, "周日出发")),
+            compact_quotes=((1, "周六出发"),),
         )
-        other = MemoryReference("乙" * 3, "L0", (("B", 1),))
-
-        def send(primary, spare):
-            budget = ContextBudget(fixed + spare + 16, 16, count_tokens=len)
-            context = TurnContext(
-                system, [], [], budget, lambda: [primary, neighbor, other]
-            )
-            return context.prepare(current)[0].content
-
-        self.assertEqual(send(anchor, 5), "身份\n\n乙乙乙")
-        self.assertEqual(send(anchor, 19), "身份\n\n" + "甲" * 12 + "\n\n乙乙乙")
-        self.assertIn("丙", send(anchor, 22))
-        self.assertNotIn("丙", send(MemoryReference("旧", "L0", (("A", 1),)), 22))
-
-    def test_prediction_requires_both_exact_versions_after_budget_selection(self):
-        system = TextMessage("system", "身份")
-        current = [TextMessage("user", "问题")]
-        fixed = ContextBudget(count_tokens=len).input_size([system, *current], [])
-        prediction = MemoryReference("预测", "L0", requires_all=(("A", 2), ("B", 1)))
-
-        def send(spare, version=2):
-            refs = [
-                MemoryReference("甲" * 12, "L0", (("A", version),)),
-                MemoryReference("乙", "L0", (("B", 1),)),
-                prediction,
-            ]
-            budget = ContextBudget(fixed + spare + 16, 16, count_tokens=len)
-            return (
-                TurnContext(system, [], [], budget, lambda: refs)
-                .prepare(current)[0]
-                .content
-            )
-
-        self.assertEqual(send(8), "身份\n\n乙")
-        self.assertNotIn("预测", send(40, version=1))
-        self.assertIn("预测", send(40))
-
-    def test_second_hop_cannot_survive_a_missing_or_replaced_bridge(self):
-        system = TextMessage("system", "身份")
-        current = [TextMessage("user", "问题")]
-        fixed = ContextBudget(count_tokens=len).input_size([system, *current], [])
-
-        def send(spare, version):
-            refs = [
-                MemoryReference("根", "L0", (("a", 1),)),
-                MemoryReference(
-                    "途" * 10, "L0", (("b", version),), requires_all=(("a", 1),)
-                ),
-                MemoryReference(
-                    "终", "L0", (("c", 1),), requires_all=(("a", 1), ("b", 2))
-                ),
-            ]
-            budget = ContextBudget(fixed + spare + 16, 16, count_tokens=len)
-            return (
-                TurnContext(system, [], [], budget, lambda: refs)
-                .prepare(current)[0]
-                .content
-            )
-
-        self.assertEqual(send(8, 2), "身份\n\n根")
-        self.assertNotIn("终", send(18, 1))
-        self.assertTrue(send(18, 2).endswith("途" * 10 + "\n\n终"))
+        detail = MemoryReference("车次安排已确定", "summary", key="detail")
+        for allowance, rendered, expected in (
+            (len(detail.content) + 2, "\n\n" + detail.content, ()),
+            (
+                len(first) + len(detail.content) + 4,
+                "\n\n" + first + "\n\n" + detail.content,
+                ((1, "周六出发"),),
+            ),
+            (200, "\n\n" + headings.content + "\n\n" + detail.content, headings.quotes),
+        ):
+            with self.subTest(allowance=allowance):
+                budget = ContextBudget(fixed + allowance + 20, 20, count_tokens=len)
+                context = TurnContext(
+                    system, [], [], budget, lambda: [headings, detail]
+                )
+                selected = []
+                details = {}
+                sent = context.prepare(
+                    current, details=details, on_injected=selected.extend
+                )
+                self.assertEqual(sent[0].content, system.content + rendered)
+                self.assertEqual(
+                    tuple(quote for ref in selected for quote in ref.quotes), expected
+                )
+                self.assertEqual(details["remaining"], allowance - len(rendered))
+                self.assertNotIn("出发", str(details))
 
     def test_cache_history_keeps_the_prefix_and_rechecks_each_reference(self):
         system = TextMessage("system", "identity")

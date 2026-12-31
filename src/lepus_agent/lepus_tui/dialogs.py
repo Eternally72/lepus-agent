@@ -485,161 +485,39 @@ class Approval(ModalScreen[bool]):
 
 class MemoryPanel(ModalScreen[None]):
     BINDINGS: ClassVar = [
-        ("1", "page(1)", "候选"),
-        ("2", "page(2)", "主题"),
-        ("3", "page(3)", "摘要"),
-        ("4", "page(4)", "领域"),
-        ("5", "page(5)", "画像"),
-        ("6", "page(6)", "复核"),
-        ("7", "page(7)", "情境"),
-        ("left", "move(-1)", "上条"),
-        ("right", "move(1)", "下条"),
-        ("e", "choose('align')", "实体类型"),
-        ("u", "choose('update')", "更新"),
-        ("c", "choose('correct')", "纠错"),
-        ("t", "next_target", "切换目标"),
-        ("y", "decide(True)", "批准"),
-        ("n", "decide(False)", "拒绝"),
+        ("1", "page(1)", "长期索引"),
+        ("2", "page(2)", "会话摘要"),
+        ("3", "page(3)", "当前会话"),
+        ("4", "page(4)", "手写笔记"),
+        ("left", "move(-1)", "上页"),
+        ("right", "move(1)", "下页"),
         ("escape", "dismiss", "返回"),
     ]
 
     def __init__(self, chat: Conversation):
         super().__init__()
         self.chat = chat
-        self.summaries = chat.memory_policy().summaries
         self.page = 1
-        self.index = 0
-        self.candidate_id: str | None = None
-        self.targets: tuple[tuple[str, int], ...] = ()
-        self.target_index = 0
-        self.choice: str | None = None
         self.body = Static(markup=False)
         self.caption = Static(markup=False, classes="title")
-        self.actions = Horizontal(id="decisions")
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
             yield Static(
-                "1 长期索引   2 会话摘要   3 当前会话   4 手写笔记"
-                if self.summaries
-                else "1待处理 2情境 3摘要 4关联 5画像 6复核 7总览",
-                classes="tabs",
+                "1 长期索引   2 会话摘要   3 当前会话   4 手写笔记", classes="tabs"
             )
             yield self.caption
             with VerticalScroll():
                 yield self.body
-            with self.actions:
-                yield Button("拒绝 (N)", id="deny")
-                yield Button("批准 (Y)", id="allow")
             yield Static("← → 切换    ↑ ↓ 滚动    Esc 返回", classes="hint")
 
     async def on_mount(self) -> None:
-        await self.action_page(1, initial=True)
+        await self.action_page(1)
 
-    async def action_page(self, page: int, *, initial: bool = False) -> None:
-        if self.summaries:
-            await self._summary_page(page)
-            return
-        if self.page != page:
-            self.index = 0
-        self.page = page
-        self.candidate_id = None
-        self.targets = ()
-        self.target_index = 0
-        self.choice = None
-        self.required_action = None
-        self.can_align = False
-        self.query_one("#allow", Button).label = "批准 (Y)"
-        self.caption.update(
-            (
-                "待审核候选",
-                "L0 会话情境",
-                "当前会话摘要",
-                "L1 跨会话线索",
-                "L2 用户画像",
-                "待复核记忆",
-                "记忆总览",
-            )[page - 1]
-        )
-        self.query_one("#allow", Button).disabled = False
-        try:
-            if page == 1:
-                queue = await asyncio.to_thread(self.chat.candidates)
-                if initial and not queue:
-                    await self.action_page(2)
-                    return
-                if queue:
-                    self.index %= len(queue)
-                    item = queue[self.index]
-                    self.candidate_id = item.id
-                    if item.stale or item.requires_choice:
-                        self.query_one("#allow", Button).disabled = True
-                        if not item.stale:
-                            self.targets = item.decision.versions
-                    label = "待审核候选"
-                    self.caption.update(f"{label}   {self.index + 1} / {len(queue)}")
-                    text = item.details(show_ids=False)
-                    if not item.stale and item.can_align:
-                        self.can_align = True
-                        text = "E 选择建议的实体类型 · Y 确认\n" + text
-                    if self.targets:
-                        self.required_action = item.action
-                        actions = "U 更新" if item.action == "update" else "C 纠错"
-                        switch = " · T 切换目标" if len(self.targets) > 1 else ""
-                        text = f"{actions}{switch} · Y 确认\n" + text
-                        self._show_target()
-                else:
-                    text = "暂无待审核候选"
-            elif page in (2, 4, 7):
-                text = await asyncio.to_thread(
-                    self.chat.session_details,
-                    {2: "episodes", 4: "connections", 7: "overview"}[page],
-                    show_ids=False,
-                )
-                if page == 7:
-                    text += (
-                        "\n\n/memory changes 查看最近自动保存 · /memory undo 撤销整批"
-                        "\n/memory dismiss 停用上轮推断 · /memory restore 恢复推断"
-                    )
-            elif page == 3:
-                text = self.chat.summary()
-            elif page == 6:
-                text = self.chat.stale_details(show_ids=False)
-            else:
-                items = await asyncio.to_thread(self.chat.profile_items)
-                if items:
-                    self.index %= len(items)
-                    profile = items[self.index]
-                    self.caption.update(
-                        f"L2 用户画像   {self.index + 1} / {len(items)}"
-                    )
-                    text = profile.describe(show_ids=False)
-                    if profile.status in (
-                        "inferred",
-                        "supported",
-                        "confirmed",
-                        "updated",
-                    ):
-                        self.candidate_id = profile.id
-                        self.query_one("#allow", Button).disabled = profile.status in (
-                            "confirmed",
-                            "updated",
-                        )
-                else:
-                    text = "暂无结构化画像"
-        except TURN_ERRORS as exc:
-            text = str(exc)
-        self.actions.display = self.candidate_id is not None
-        self.body.update(text)
-        scroll = self.query_one(VerticalScroll)
-        scroll.scroll_home(animate=False)
-        scroll.focus()
-
-    async def _summary_page(self, page: int) -> None:
+    async def action_page(self, page: int) -> None:
         if not 1 <= page <= 4:
             return
         self.page = page
-        self.actions.display = False
         self.caption.update(("长期索引", "近期摘要", "当前会话", "手写笔记")[page - 1])
         try:
             if page == 3:
@@ -648,7 +526,6 @@ class MemoryPanel(ModalScreen[None]):
                 text = await asyncio.to_thread(
                     self.chat.session_details,
                     {1: "index", 2: "episodes", 4: "notes"}[page],
-                    show_ids=False,
                 )
         except TURN_ERRORS as exc:
             text = str(exc)
@@ -658,70 +535,4 @@ class MemoryPanel(ModalScreen[None]):
         scroll.focus()
 
     async def action_move(self, step: int) -> None:
-        if self.summaries:
-            await self.action_page(1 + (self.page + step - 1) % 4)
-        elif self.page in (1, 5):
-            self.index += step
-            await self.action_page(self.page)
-
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
-        await self.action_decide(event.button.id == "allow")
-
-    def _show_target(self) -> None:
-        self.caption.update(
-            f"选择旧记忆   {self.target_index + 1} / {len(self.targets)}"
-        )
-        button = self.query_one("#allow", Button)
-        button.disabled = self.choice is None
-        button.label = {"update": "确认更新 (Y)", "correct": "确认纠错 (Y)"}.get(
-            self.choice, "选择操作"
-        )
-
-    def action_next_target(self) -> None:
-        if self.targets:
-            self.target_index = (self.target_index + 1) % len(self.targets)
-            self.choice = None
-            self._show_target()
-
-    def action_choose(self, action: str) -> None:
-        if self.summaries:
-            return
-        if action == "align":
-            if self.can_align:
-                self.choice = None if self.choice == "align" else "align"
-                self.query_one("#allow", Button).label = (
-                    "调整并批准 (Y)" if self.choice else "批准 (Y)"
-                )
-            return
-        if self.targets and self.required_action in (None, action):
-            self.choice = action
-            self._show_target()
-
-    async def action_decide(self, approve: bool) -> None:
-        if self.candidate_id is None or (
-            approve and self.query_one("#allow", Button).disabled
-        ):
-            return
-        try:
-            if self.page == 5:
-                message = self.chat.profile_review(self.candidate_id, approve=approve)
-            elif approve and self.choice == "align":
-                message = self.chat.review(
-                    self.candidate_id, approve=True, action="align"
-                )
-            elif approve and self.choice:
-                key, version = self.targets[self.target_index]
-                message = self.chat.review(
-                    self.candidate_id,
-                    approve=True,
-                    action=self.choice,
-                    target_memory_id=key,
-                    target_version=version,
-                )
-            else:
-                message = self.chat.review(self.candidate_id, approve=approve)
-        except TURN_ERRORS as exc:
-            self.notify(str(exc), severity="warning")
-        else:
-            self.notify("已保存记忆" if self.page == 1 and approve else message)
-        await self.action_page(self.page)
+        await self.action_page(1 + (self.page + step - 1) % 4)

@@ -1,4 +1,4 @@
-"""Portable JSONL. Only scoped L0 data and relationships cross the file boundary."""
+"""Portable JSONL. Only selected records and relationships cross the file boundary."""
 
 import hashlib
 import itertools
@@ -9,9 +9,7 @@ from datetime import UTC, datetime
 
 from lepus_agent.learning.sources import sensitive
 
-from .choices import inference_signal
 from .lifecycle import validate_ratings
-from .profiles import claim_digest
 from .store import (
     COLUMNS,
     KINDS,
@@ -217,15 +215,9 @@ def capture(
             excluded.add(item.id)
             records.pop(item.id, None)
             continue
-        if (
-            not v.declared
-            and v.signal
-            and (
-                claim_digest(v.signal) in denied
-                or claim_digest(inference_signal(item)) in denied
-            )
-        ):
-            # Export the underlying observation without reviving a denied inference.
+        if not v.declared and v.signal and denied:
+            # Old inference aliases cannot be reconstructed reliably. If the
+            # owner rejected a claim, omit implicit preference tags on export.
             v = replace(v, signal="")
         v.validate(declarations)
         records.setdefault(item.id, []).append(v)

@@ -8,7 +8,6 @@ from lepus_agent.application import migrations
 from lepus_agent.application.consolidation import consolidate_memory
 from lepus_agent.application.runtime import open_session
 from lepus_agent.core.agent import run_agent
-from lepus_agent.memory.candidates import pending
 from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.provider.base import AssistantMessage, ProviderTimeout
 from lepus_agent.sessions.history import read_history
@@ -22,25 +21,13 @@ from tests.legacy import schema_at
 
 LOCAL = SkillPolicy(learning="review", observation_calls=0)
 REVIEW = SkillPolicy(learning="review")
-MEMORY = MemoryPolicy(write="review")
+MEMORY = MemoryPolicy(write="auto")
 STEPS = "先按标签分组，再核对数量"
 ROUTINE = "以后整理清单时，" + STEPS + "。"
 FIX = "不对，应该" + STEPS + "。"
 PREFERENCE = "我偏好简体中文"
 PROPOSAL = AssistantMessage(
-    json.dumps(
-        {
-            "episodes": [
-                {
-                    "title": "回答语言",
-                    "summary": PREFERENCE,
-                    "kind": "preference",
-                    "sources": [1],
-                }
-            ]
-        },
-        ensure_ascii=False,
-    )
+    json.dumps({"title": "回答语言", "summary": PREFERENCE, "takeaway": PREFERENCE})
 )
 DONE = AssistantMessage("回答已保存")
 READ = ToolCall("r", "read_file", '{"path":"README.md"}')
@@ -194,7 +181,7 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
             [row] = self.store.list(session_id=session)
             self.assertEqual((row.category, row.procedure_hash), ("observe", None))
 
-    async def test_prefers_memory_review_without_direct_write_or_second_extraction(
+    async def test_preferences_go_to_session_summary_without_a_second_extraction(
         self,
     ):
         await self.turn("请翻译")
@@ -206,10 +193,12 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
             workspace=self.root,
             policy=MEMORY,
         )
-        [candidate] = pending(self.db, self.root, MEMORY)
+        [candidate] = self.db.execute(
+            "SELECT a.turn_id,d.takeaway FROM memory_summary_inputs a JOIN memory_digests d ON d.through_id=a.id"
+        ).fetchall()
         [item] = self.store.list()
         self.assertEqual((item.category, item.reason), ("memory", "preference"))
-        self.assertEqual(candidate.turn_id, item.turn_id)
+        self.assertEqual(candidate, (item.turn_id, PREFERENCE))
         self.assertFalse(self.db.execute("SELECT * FROM memories").fetchall())
         self.assertEqual(self.complete.await_count, 3)
         self.assertNotIn("skill.observing", [event.kind for event in self.events])
@@ -232,7 +221,9 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(self.complete.await_count, 4)
         self.assertEqual(len(self.store.list(category="memory")), 4)
-        self.assertFalse(self.db.execute("SELECT * FROM memory_candidates").fetchall())
+        self.assertFalse(
+            self.db.execute("SELECT * FROM memory_summary_inputs").fetchall()
+        )
         self.assertFalse(self.db.execute("SELECT * FROM memories").fetchall())
         self.assertFalse(self.store.list(category="skill"))
 
@@ -249,7 +240,9 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
             workspace=self.root,
             policy=MEMORY,
         )
-        self.assertEqual(len(pending(self.db, self.root, MEMORY)), 1)
+        self.assertEqual(
+            len(self.db.execute("SELECT 1 FROM memory_digests").fetchall()), 1
+        )
         self.assertEqual(
             {i.reason for i in self.store.list()}, {"preference", "permission"}
         )
@@ -272,7 +265,9 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.store.list(category="observe")[0].reason, "transient")
         self.assertEqual(len(self.store.list(category="skill")), 1)
-        self.assertFalse(self.db.execute("SELECT * FROM memory_candidates").fetchall())
+        self.assertFalse(
+            self.db.execute("SELECT * FROM memory_summary_inputs").fetchall()
+        )
 
     async def test_host_failure_codes_are_distinct_from_results_and_feedback(self):
         self.complete.side_effect = [

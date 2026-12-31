@@ -258,21 +258,10 @@ class RequestedLessons(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item.procedure.topic, TOPIC)
 
         async def extract(messages, *, tools):
-            rows = json.loads(messages[-1].content)
+            rows = json.loads(messages[-1].content)["turns"]
             self.assertEqual([r["user"] for r in rows], [left])
             return api.AssistantMessage(
-                json.dumps(
-                    {
-                        "episodes": [
-                            {
-                                "title": "联系人",
-                                "kind": "fact",
-                                "summary": left,
-                                "sources": [1],
-                            }
-                        ]
-                    }
-                )
+                json.dumps({"title": "联系人", "summary": left})
             )
 
         self.assertEqual(
@@ -293,37 +282,22 @@ class RequestedLessons(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.waiting())
 
         async def organize(messages, *, tools):
-            rows = json.loads(messages[-1].content)
+            rows = json.loads(messages[-1].content)["turns"]
             self.assertEqual([r["user"] for r in rows], [FACT, AFTER])
             self.assertTrue(all(not r["assistant"] for r in rows))
             return api.AssistantMessage(
-                json.dumps(
-                    {
-                        "episodes": [
-                            {
-                                "kind": "fact",
-                                "title": "联系人",
-                                "sources": [r["id"]],
-                                "summary": r["user"],
-                            }
-                            for r in rows
-                        ]
-                    }
-                )
+                json.dumps({"title": "联系人", "summary": FACT + AFTER})
             )
 
         self.assertEqual(
             await api.consolidate_memory(
                 Mock(complete=organize), policy=MEMORY, **self.scope
             ),
-            2,
+            1,
         )
-        self.assertEqual(
-            self.db.execute("""SELECT v.content,s.start,s.stop FROM memory_versions v
-           JOIN memory_spans s ON s.version_id=v.id ORDER BY s.start""").fetchall(),
-            [(q, prompt.index(q), prompt.index(q) + len(q)) for q in (FACT, AFTER)],
-        )
-        self.assertFalse(self.db.execute("SELECT 1 FROM memory_raw").fetchall())
+        [entry] = (await api.session_memory(**self.scope)).summaries
+        self.assertEqual(entry.summary, FACT + AFTER)
+        self.assertFalse(self.db.execute("SELECT 1 FROM memory_history_fts").fetchall())
 
     async def test_one_isolated_selection_binds_only_user_words_without_execution(self):
         complete = await self.turn(PROMPT + REQUEST + AFTER)

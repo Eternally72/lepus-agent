@@ -1,6 +1,6 @@
 """Reference text and its exact sources travel together until budget selection."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass(frozen=True)
@@ -9,21 +9,19 @@ class MemoryReference:
     level: str
     sources: tuple[tuple[str, int], ...] = ()
     key: str = ""
+    quotes: tuple[tuple[int, str], ...] = field(default=(), repr=False, kw_only=True)
     # Optional rendering of the same evidence. Never shorten the fact itself.
     compact: str | None = field(default=None, repr=False, kw_only=True)
-    background: bool = field(default=False, repr=False, kw_only=True)
-
-    requires: tuple[str, int] | None = field(default=None, repr=False, kw_only=True)
-    requires_all: tuple[tuple[str, int], ...] = field(
+    compact_quotes: tuple[tuple[int, str], ...] = field(
         default=(), repr=False, kw_only=True
     )
-    turn_id: str | None = field(default=None, repr=False, kw_only=True)
-    requires_turn: str | None = field(default=None, repr=False, kw_only=True)
+    background: bool = field(default=False, repr=False, kw_only=True)
 
     def metadata(self) -> dict:
-        data = {"level": self.level, "sources": self.sources, "key": self.key}
-        if self.turn_id:
-            data["turn_id"] = self.turn_id
-        if self.requires_all:
-            data["requires_all"] = self.requires_all
-        return data
+        return {"level": self.level, "sources": self.sources, "key": self.key}
+
+    def rendered(self, content: str) -> MemoryReference:
+        """A shortened index can only attribute preferences it actually displayed."""
+        if content == self.content:
+            return self
+        return replace(self, content=content, compact=None, quotes=self.compact_quotes)

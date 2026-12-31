@@ -60,7 +60,7 @@ class SessionIndexTests(unittest.IsolatedAsyncioTestCase):
         return count, provider.complete
 
     async def test_raw_local_search_is_immediate_and_not_in_agent_or_tool_context(self):
-        self.assertTrue(api.MemoryPolicy.from_values({}, terminal=True).summaries)
+        self.assertEqual(api.MemoryPolicy.from_values({}, terminal=True), AUTO)
         text = "周六去天文台，我预约时一向选上午。纸条暗号 nebula712"
         await self.ask(text, answer="明白，助手的标注 assistant314")
         (hit,) = await api.search_history("nebula712", **self.scope)
@@ -80,7 +80,7 @@ class SessionIndexTests(unittest.IsolatedAsyncioTestCase):
         view = await api.session_memory(**self.scope)
         self.assertEqual(view.summaries[0].summary, SUMMARY)
         self.assertEqual(view.unprocessed, 0)
-        self.assertFalse(view.sessions)
+        self.assertFalse(hasattr(view, "sessions"))
         self.assertIn("天文台预约", view.index)
         self.assertIn("预约时偏好上午", view.index)
         for name in (
@@ -412,6 +412,65 @@ class SessionIndexTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await api.search_history("legacy667", **scope))
         self.assertTrue(await api.search_history("newcontent778", **scope))
         self.assertEqual((await api.session_memory(**scope)).unprocessed, 0)
-        self.assertTrue(
-            maintenance_due(**scope, policy=replace(AUTO, strategy="cards"), min_age=0)
+        self.assertFalse(maintenance_due(**scope, policy=AUTO, min_age=0))
+        with api.open_state(old) as db:
+            self.assertEqual(
+                db.execute("SELECT turn_id FROM memory_inbox").fetchall(), [("legacy",)]
+            )
+
+    async def test_a_shared_name_alone_does_not_compete_with_a_specific_match(self):
+        await self.ask("在潮白河上周拍了一组白鹭。", "photo")
+        await self.organize(paragraph("白鹭", "拍摄白鹭的地点是潮白河。", ""))
+        await self.ask("今天在嘉兴开项目会。", "meeting")
+        await self.organize(paragraph("白鹭", "白鹭团队的项目会在嘉兴。", ""))
+        view = await api.session_memory(**self.scope)
+        other = next(d for d in view.summaries if d.session_id == "meeting")
+        provider = Mock(
+            complete=AsyncMock(
+                side_effect=[
+                    api.AssistantMessage(
+                        tool_calls=(
+                            ToolCall(
+                                "more",
+                                "memory_search",
+                                json.dumps({"query": f"#{other.id}"}),
+                            ),
+                        )
+                    ),
+                    api.AssistantMessage("地点已核实"),
+                ]
+            )
         )
+        await api.run_agent("拍摄白鹭的地点在哪？", provider, **self.scope)
+        first, last = provider.complete.await_args_list
+        self.assertIn("潮白河", first.args[0][0].content)
+        self.assertNotIn("嘉兴", first.args[0][0].content)
+        self.assertIn("嘉兴", last.args[0][-1].content)
+        both = await self.ask("白鹭", sid="broad", memory=api.MemoryPolicy())
+        self.assertIn("潮白河", both[0].content)
+        self.assertIn("嘉兴", both[0].content)
+
+    async def test_withdrawn_search_result_cannot_reenter_the_next_request(self):
+        await self.ask("天文台预约在周六。")
+        await self.organize()
+        [digest] = (await api.session_memory(**self.scope)).summaries
+        call = ToolCall("lookup", "memory_search", '{"query":"天文台"}')
+        model = Mock(
+            complete=AsyncMock(
+                side_effect=[
+                    api.AssistantMessage(tool_calls=(call,)),
+                    api.AssistantMessage("不应发送"),
+                ]
+            )
+        )
+
+        def revoke(event):
+            if event.kind == "tool.succeeded":
+                api.forget_summary(digest.id, **self.scope)
+
+        with self.assertRaisesRegex(ValueError, "记忆.*变化"):
+            await api.run_agent(
+                "查一下记录", model, session_id="check", on_event=revoke, **self.scope
+            )
+        model.complete.assert_awaited_once()
+        self.assertEqual(self.count("memory_digests"), 0)

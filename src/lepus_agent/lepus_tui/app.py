@@ -566,7 +566,6 @@ class LepusApp(App[None]):
                 "/history",
                 "/episodes",
                 "/profile",
-                "/connections",
             ):
                 text = await asyncio.to_thread(describe, self.chat, request, "tui")
             else:
@@ -577,7 +576,7 @@ class LepusApp(App[None]):
                 title = "运行诊断"
             heading = {
                 "/home": "安装信息与资料目录",
-                "/profile": "个人偏好与长期画像",
+                "/profile": "手写笔记与个人偏好",
             }.get(request.name, f"{title} · 当前项目")
             self.push_screen(SkillDetails(heading, text))
 

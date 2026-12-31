@@ -7,12 +7,15 @@ from lepus_agent.learning.lineage import (
     Citation,
     Source,
     bind_citations,
+    bind_summary_quotes,
     capture_replay,
 )
-from lepus_agent.memory.feedback import record_prediction
 from lepus_agent.memory.inbox import enqueue
-from lepus_agent.memory.privacy import allow_completed_turn
-from lepus_agent.memory.retention import cited
+from lepus_agent.memory.privacy import (
+    allow_completed_turn,
+    declined,
+    finish_withdrawals,
+)
 from lepus_agent.provider.base import Message
 from lepus_agent.sessions.events import append_event
 from lepus_agent.sessions.history import REPLAY_TURNS, SessionHistory, select_session
@@ -43,11 +46,8 @@ class AgentSession(SessionHistory):
         initial_prompt: str | None = None,
         exclusion: tuple[int, int] | None = None,
         enqueue_at: float | None = None,
-        automatic: bool = False,
-        summaries: bool = False,
+        summary_quotes: Sequence[int] = (),
         raw_allowed: bool = False,
-        used: Sequence[Citation] = (),
-        prediction: Sequence[tuple[str, int]] = (),
         select: bool = False,
     ) -> bool:
         """Own the commit so a successful insert is safe to publish immediately."""
@@ -65,6 +65,7 @@ class AgentSession(SessionHistory):
                         (event.timestamp, event.turn_id),
                     )
                 bind_citations(self.db, event.turn_id, citations, repeated_turn_ids)
+                bind_summary_quotes(self.db, event.turn_id, summary_quotes)
                 if select and self.workspace:
                     select_session(self.db, self.workspace, self.session_id)
                 self.collection_allowed = (
@@ -72,18 +73,13 @@ class AgentSession(SessionHistory):
                     and allow_completed_turn(self.db, self.workspace, self.session_id)
                 )
                 if self.collection_allowed and enqueue_at is not None:
-                    if automatic:
-                        cited(self.db, self.workspace, used, enqueue_at)
-                    if prediction:
-                        record_prediction(self.db, event.turn_id, prediction)
                     enqueue(
                         self.db,
                         str(self.workspace),
                         event.turn_id,
                         enqueue_at,
-                        automatic=automatic,
-                        summaries=summaries,
                         raw_allowed=raw_allowed,
+                        quoted_answer=bool(summary_quotes or citations),
                         exclusion=exclusion,
                     )
             if self.workspace is not None:
@@ -95,4 +91,10 @@ class AgentSession(SessionHistory):
                     event_id,
                     initial_prompt=initial_prompt,
                 )
-            return True
+        if (
+            completed_turn
+            and enqueue_at is not None
+            and declined(completed_turn[0].content or "")
+        ):
+            finish_withdrawals(self.db)
+        return True

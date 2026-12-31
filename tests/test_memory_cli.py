@@ -28,11 +28,11 @@ class MemoryCliTests(unittest.TestCase):
             self.assertEqual(main(), expected, err.getvalue())
             return (err if expected else out).getvalue().strip()
 
-    def test_episodes_preserve_repeated_events(self):
+    def test_explicit_records_preserve_repetitions_without_entering_summaries(self):
         for date in ("2026-10-01", "2026-11-01"):
             self.command("add", "周末骑行", "--kind", "event", "--occurred", date)
-        text = self.command("episodes")
-        self.assertIn("独立记录", text)
+        self.assertNotIn("周末骑行", self.command("episodes"))
+        text = self.command("list")
         self.assertEqual(text.count("周末骑行"), 2)
         for date in ("2026-10-01", "2026-11-01"):
             self.assertIn(date, text)
@@ -104,62 +104,15 @@ class MemoryCliTests(unittest.TestCase):
         os.environ["LEPUS_MEMORY_READ"] = "off"
         self.command("list", expected=1)
 
-    def test_profiles_work_without_model_configuration(self):
-        for topic in ("脚本", "服务"):
-            self.command(
-                "add",
-                f"{topic}使用 uv",
-                "--topic",
-                topic,
-                "--domain",
-                "开发",
-                "--signal",
-                "工具=uv",
-            )
-        inferred = self.command("profile")
-        self.assertIn("待核对", inferred)
-        self.command("confirm-profile", inferred.split()[0])
-        confirmed = self.command("profile")
-        self.assertIn("已确认", confirmed)
-        self.command("reject-profile", confirmed.split()[0])
-        self.assertNotIn("工具=uv", self.command("profile"))
-        self.assertIn("已拒绝", self.command("profile", "--rejected"))
-        self.command("declare", "工具=pip")
-        self.assertIn("工具=pip", self.command("profile"))
-        os.environ["LEPUS_MEMORY_WRITE"] = "off"
-        self.command("declare", "工具=uv", expected=1)
-        os.environ["LEPUS_MEMORY_READ"] = "off"
-        for cmd in ("connections", "profile"):
-            self.assertIn("关闭", self.command(cmd, expected=1))
-
-    def test_implicit_practice_is_distinct_from_a_confirmed_profile(self):
-        for name in ("青禾", "白鹭"):
-            self.command(
-                "add",
-                f"我在{name}选择 uv 作为打包工具。",
-                "--topic",
-                name,
-                "--kind",
-                "decision",
-                "--domain",
-                "开发",
-            )
-        profile = self.command("profile")
-        self.assertIn("待核对", profile)
-        self.assertIn("L2", profile)
-        self.command("confirm-profile", profile.split()[0])
-        self.assertIn("已确认", self.command("profile"))
-        self.assertIn("不同场景下的选择", self.command("profile"))
-
     def test_validation_and_update_drop_unverified_signals(self):
         self.command("add", "旧内容", "--signal", "not a pair", expected=1)
         item = self.command(
             "add", "脚本选择 uv", "--domain", "开发", "--signal", "工具=uv", "--id-only"
         )
         self.command("add", "服务选择 uv", "--domain", "开发", "--signal", "工具=uv")
-        self.assertIn("工具=uv", self.command("profile"))
+        self.assertIn("工具=uv", self.command("get", item))
         self.command("correct", item, "脚本采用 pip", "--version", "1")
-        self.assertNotIn("工具=uv", self.command("profile"))
+        self.assertNotIn("工具=uv", self.command("get", item))
         self.assertIn("采用 pip", self.command("list"))
         self.assertIn(
             "工具=uv", self.command("get", item, "--history", "--version", "1")

@@ -1,13 +1,13 @@
-"""Inspect session memory without running models, opening a session or writing data."""
+"""Local session memory operations with no model calls or conversation side effects."""
 
 import asyncio
 from pathlib import Path
 
-from lepus_agent.memory import inbox, retention, semantic, session_index, transcript
-from lepus_agent.memory.network import SessionMemory, inspect_sessions
+from lepus_agent.memory import inbox, session_index, transcript
 from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
-from lepus_agent.memory.store import AtomicStore, Clock, system_time
+from lepus_agent.memory.session_index import SessionMemory
+from lepus_agent.memory.store import Clock, system_time
 from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.transaction import new_transaction
 
@@ -20,7 +20,6 @@ def maintenance_due(
     policy: MemoryPolicy,
     *,
     min_age: float,
-    queue_only: bool = False,
     now: Clock = system_time,
 ) -> bool:
     """Probe before opening a provider. Only queued conversations justify another batch."""
@@ -28,28 +27,8 @@ def maintenance_due(
         return False
     validate_home(home)
     with open_readonly(home) as db:
-        if (
-            db is None
-            or not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='memory_inbox'"
-            ).fetchone()
-        ):
-            return False
-        instant = now()
-        if inbox.has_ready_session(
-            db, str(workspace), instant, min_age, summaries=policy.summaries
-        ):
-            return True
-        if policy.summaries or queue_only or policy.read != "auto":
-            return False
-        if (
-            policy.write == "auto"
-            and policy.lifecycle
-            and retention.due(db, workspace, instant)
-        ):
-            return True
-        return policy.retrieval.semantic and semantic.needs_index(
-            db, workspace, home, instant, raw_recall=policy.retrieval.raw_recall
+        return db is not None and inbox.has_ready_session(
+            db, str(workspace.resolve()), now(), min_age
         )
 
 
@@ -63,43 +42,46 @@ def read_sessions(
     notes = MemoryStore(home / "memories")
     user = notes.read("user", bounded=True)
     with open_readonly(home) as db:
-        if policy.summaries:
-            items, pending, index = (), 0, ""
-            if db is not None and transcript.available(db):
-                with new_transaction(db, write=False):
-                    items = session_index.recent(db, str(workspace), limit=50)
-                    index = session_index.outline(
-                        session_index.headings(
-                            db, str(workspace), profiles=policy.profiles
-                        ),
-                        profiles=policy.profiles,
-                    )
-                    pending = db.execute(
-                        """SELECT count(*) FROM memory_summary_inputs a
-                           JOIN memory_inbox i USING(turn_id) WHERE a.workspace=?""",
-                        (str(workspace),),
-                    ).fetchone()[0]
-            return SessionMemory(
-                instant,
-                unprocessed=pending,
-                user=user,
-                summaries=items,
-                index=index,
-                memory=notes.read("memory", bounded=True),
-            )
-        if (
-            db is None
-            or not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='memory_spans'"
-            ).fetchone()
-        ):
-            return SessionMemory(instant, user=user)
-        with new_transaction(db, write=False):
-            return inspect_sessions(
-                AtomicStore(db, workspace, "inspect", now=lambda: instant),
-                instant,
-                user,
-            )
+        items, pending, index = (), 0, ""
+        if db is not None and transcript.available(db):
+            with new_transaction(db, write=False):
+                items = session_index.recent(db, str(workspace), limit=50)
+                index = session_index.outline(
+                    session_index.headings(
+                        db, str(workspace), profiles=policy.profiles
+                    ),
+                    profiles=policy.profiles,
+                )
+                pending = db.execute(
+                    """SELECT count(*) FROM memory_summary_inputs a
+                       JOIN memory_inbox i USING(turn_id) WHERE a.workspace=?""",
+                    (str(workspace),),
+                ).fetchone()[0]
+        return SessionMemory(
+            instant,
+            unprocessed=pending,
+            user=user,
+            summaries=items,
+            index=index,
+            memory=notes.read("memory", bounded=True),
+        )
+
+
+def forget_summary(
+    number: int, *, home: Path, workspace: Path, policy: MemoryPolicy = DEFAULT_POLICY
+) -> int:
+    """Withdraw one revision and its approved inputs, retaining ordinary chat history."""
+    from .runtime import Operation, open_runtime
+
+    if policy.read == "off" or policy.write == "off":
+        raise ValueError("移除摘要需要开启记忆读写")
+    if type(number) is not int or not 1 <= number < 2**63:
+        raise ValueError("请输入有效的摘要编号")
+    validate_home(home)
+    with open_runtime(home, operation=Operation.MEMORY) as db:
+        count = session_index.forget(db, str(workspace.resolve()), number)
+        db.finish_forget()
+        return count
 
 
 async def session_memory(

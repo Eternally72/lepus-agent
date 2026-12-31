@@ -12,10 +12,8 @@ from lepus_agent.memory.display import describe_recall
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.lifecycle import assess
 from lepus_agent.memory.policy import MemoryPolicy
-from lepus_agent.memory.profiles import declare
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import AtomicStore
-from lepus_agent.terminal import memory_options, terminal_parser
 from tests.legacy import schema_at
 
 DAY = 86400
@@ -36,7 +34,9 @@ class LifecycleTests(unittest.TestCase):
     def test_time_is_an_explicit_read_signal_and_never_a_write(self):
         plan = self.record_old("书展安排", 30, kind="plan", confidence=0.8)
         event = self.record_old("书展结束", 2000, kind="event", confidence=0.8)
-        pref = declare(self.store, "语言=中文")
+        pref = self.store.record(
+            "语言=中文", kind="preference", declared=True, signal="语言=中文"
+        )
         changes = self.db.total_changes
         self.assertAlmostEqual(assess(plan, self.now).freshness, 0.5)
         self.assertAlmostEqual(assess(plan, self.now + 30 * DAY).freshness, 0.25)
@@ -85,11 +85,7 @@ class LifecycleTests(unittest.TestCase):
             [hit.memory for hit in recall(self.store, query).hits], [manual, supplier]
         )
         engine = MemoryEngine(
-            self.db,
-            self.home,
-            self.root,
-            "query",
-            MemoryPolicy(strategy="cards", graph=True),
+            self.db, self.home, self.root, "query", MemoryPolicy(graph=True)
         )
         engine.prepare(query)
         self.assertEqual(engine.references(), [])
@@ -177,20 +173,18 @@ class LifecycleTests(unittest.TestCase):
     def test_stale_markers_in_groups_and_live_snapshot_revalidation(self):
         old = self.record_old("旧场地", 120, kind="plan", aliases=["青禾"])
         self.store.record("新场地", aliases=["青禾"])
-        engine = MemoryEngine(
-            self.db, self.home, self.root, "query", MemoryPolicy(strategy="cards")
-        )
-        engine.prepare("青禾")
-        self.assertIn("长期未确认", str(engine.references()))
+
+        def visible():
+            return [hit.reference() for hit in recall(self.store, "青禾").hits]
+
+        self.assertIn("长期未确认", str(visible()))
         self.store.rate(old.id, 1, confirm=True)
-        self.assertNotIn("长期未确认", str(engine.references()))
+        self.assertNotIn("长期未确认", str(visible()))
 
     def test_configuration_round_trip(self):
         self.assertFalse(
             MemoryPolicy.from_values({"LEPUS_MEMORY_LIFECYCLE": "false"}).lifecycle
         )
-        args = terminal_parser("test", "test").parse_args(["--no-memory-lifecycle"])
-        self.assertFalse(MemoryPolicy.from_values(memory_options(args)).lifecycle)
         with self.assertRaises(ValueError):
             MemoryPolicy.from_values({"LEPUS_MEMORY_LIFECYCLE": "sometimes"})
 

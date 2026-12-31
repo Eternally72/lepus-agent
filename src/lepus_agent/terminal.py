@@ -32,13 +32,8 @@ from lepus_agent.config import Settings, environment, profile_home, skill_policy
 from lepus_agent.core.loop import StepLimitExceeded
 from lepus_agent.events import RunEvent
 from lepus_agent.learning.inbox import describe_inbox
-from lepus_agent.memory.candidates import Candidate, pending
-from lepus_agent.memory.display import describe_due
 from lepus_agent.memory.engine import MemoryEngine
-from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
-from lepus_agent.memory.profiles import Profile, declare, profiles, review_profile
-from lepus_agent.memory.reviews import review as review_memory
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.provider.streaming import StreamSink
@@ -51,7 +46,6 @@ from lepus_agent.sessions.history import (
     select_session,
     selected_session,
 )
-from lepus_agent.sessions.summary import read_digest
 from lepus_agent.skills import (
     ReviewInstall,
     SkillInfo,
@@ -131,24 +125,8 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--memory-write",
-        choices=("auto", "explicit", "review", "off"),
-        help="会话记忆默认 auto 自动保存，review 逐条审核，explicit 只按指令写入，off 关闭",
-    )
-    graph = parser.add_mutually_exclusive_group()
-    graph.add_argument(
-        "--memory-graph",
-        action=argparse.BooleanOptionalAction,
-        help="启用或关闭图检索",
-    )
-    graph.add_argument(
-        "--memory-graph-mode",
-        choices=("off", "on", "auto"),
-        help="关闭、固定扩散或按问题选择关系和深度",
-    )
-    parser.add_argument(
-        "--memory-lifecycle",
-        action=argparse.BooleanOptionalAction,
-        help="启用或关闭当前记忆的时效、重要性与可信度重排",
+        choices=("auto", "explicit", "off"),
+        help="auto 整理获准会话，explicit 只按指令写笔记，off 关闭记忆写入",
     )
     parser.add_argument(
         "--tool-permission",
@@ -164,11 +142,9 @@ def terminal_parser(prog: str, description: str) -> argparse.ArgumentParser:
 def memory_options(args: argparse.Namespace) -> dict[str, str]:
     options = {
         f"LEPUS_MEMORY_{name.upper()}": str(value).lower()
-        for name in ("read", "write", "graph_mode", "lifecycle")
+        for name in ("read", "write")
         if (value := getattr(args, "memory_" + name)) is not None
     }
-    if args.memory_graph is not None:
-        options["LEPUS_MEMORY_GRAPH_MODE"] = "on" if args.memory_graph else "off"
     return options
 
 
@@ -430,12 +406,8 @@ class Conversation:
         if self.settings is None:
             return ""
         mode = self.settings.memory
-        graph = ""
-        if mode.read != "off" and mode.summaries:
-            graph = " + 会话摘要"
-        elif mode.read != "off" and mode.graph_mode != "off":
-            graph = " + 跨会话线索"
-        return f"记忆 {mode.read}/{mode.write}{graph} · 会话仍保存"
+        source = " + 会话摘要" if mode.read != "off" else ""
+        return f"记忆 {mode.read}/{mode.write}{source} · 会话仍保存"
 
     def sessions(self) -> list[SessionSummary]:
         return list_sessions(self.home, Path.cwd())
@@ -488,7 +460,6 @@ class Conversation:
             with open_registry(self.home) as registry:
                 return describe_inbox(
                     registry,
-                    self.memory_policy(),
                     self.learning_policy(),
                     tools=ToolPolicy(self.overrides),
                     show_ids=show_ids,
@@ -565,7 +536,6 @@ class Conversation:
 
     @contextmanager
     def _inspect(self) -> Iterator[tuple[AtomicStore, MemoryPolicy]]:
-        # The review UI also works offline, without model credentials.
         policy = self.memory_policy()
         with open_local_memory(self.home) as store:
             yield store, policy
@@ -579,112 +549,35 @@ class Conversation:
             )
         return {
             "on": "本会话允许自动整理，仍受全局读写策略限制。",
-            "off": "本会话自动整理已关闭，已撤销队列、会话摘要和原文索引。已有候选和普通聊天历史保留。",
+            "off": "本会话自动整理已关闭，已撤销队列、会话摘要和原文索引。普通聊天历史仍保留。",
             "skip": "下一轮成功对话将跳过自动整理，普通聊天历史仍保存。",
         }[status]
 
-    def prediction_feedback(self, *, restore: bool = False) -> str:
-        from .memory.feedback import prediction_feedback
-
-        with self._inspect() as (store, policy):
-            return prediction_feedback(store, policy, self.session_id, restore=restore)
-
-    def automatic_changes(self, *, undo: bool = False) -> str:
-        from .memory.automatic import automatic_changes, undo_automatic
-
-        with self._inspect() as (store, policy):
-            return (
-                undo_automatic(store, policy)
-                if undo
-                else automatic_changes(store, policy)
-            )
-
-    def candidates(self) -> list[Candidate]:
-        with self._inspect() as (store, policy):
-            return pending(store.db, Path(store.workspace), policy, now=store.now)
-
-    def review(
-        self,
-        candidate_id: str,
-        *,
-        approve: bool,
-        action: str | None = None,
-        target_memory_id: str | None = None,
-        target_version: int | None = None,
-    ) -> str:
-        with self._inspect() as (store, policy):
-            return review_memory(
-                store,
-                policy,
-                candidate_id,
-                approve=approve,
-                action=action,
-                target_memory_id=target_memory_id,
-                target_version=target_version,
-            )
-
-    def session_details(self, view: str, *, show_ids: bool = True) -> str:
+    def session_details(self, view: str) -> str:
         from .application.session_memory import read_sessions
 
         return read_sessions(
             self.home, Path.cwd(), time(), self.memory_policy()
-        ).describe(view, show_ids=show_ids)
+        ).describe(view)
 
     def forget_summary(self, number: int) -> str:
-        from .memory.session_index import forget
+        from .application.session_memory import forget_summary
 
-        with self._inspect() as (store, policy):
-            if policy.read == "off" or policy.write == "off":
-                raise ValueError("移除摘要需要开启记忆读写")
-            count = forget(store.db, store.workspace, number)
+        count = forget_summary(
+            number, home=self.home, workspace=Path.cwd(), policy=self.memory_policy()
+        )
         return f"已移除摘要 #{number} 和 {count} 轮原文索引。普通聊天历史仍保留。"
-
-    def stale_details(self, *, show_ids: bool = True) -> str:
-        with self._inspect() as (store, policy):
-            if policy.read == "off":
-                raise ValueError("已关闭长期记忆读取")
-            return describe_due(
-                store.review_due(config=policy.retrieval),
-                config=policy.retrieval,
-                show_ids=show_ids,
-            )
-
-    def profile_items(self) -> list[Profile]:
-        return self.profile_overview()[1]
-
-    def profile_overview(self) -> tuple[str, list[Profile]]:
-        with self._inspect() as (store, policy):
-            if policy.read == "off":
-                raise ValueError("已关闭长期记忆读取")
-            user = MemoryStore(self.home / "memories").read("user", bounded=True)
-            return user, [
-                item for item in profiles(store, user) if item.status != "rejected"
-            ]
-
-    def profile_review(self, profile_id: str, *, approve: bool) -> str:
-        with self._inspect() as (store, policy):
-            return review_profile(store, policy, profile_id, approve=approve)
-
-    def declare(self, signal: str) -> str:
-        with self._inspect() as (store, policy):
-            if policy.read == "off" or policy.write == "off":
-                raise ValueError("声明画像需要开启长期记忆读取和写入")
-            item = declare(store, signal)
-            return f"已保存项目声明 {item.signal} · {item.id} v{item.version}"
 
     def summary(self, number: int | None = None) -> str:
         from .application.session_memory import read_summary
 
         policy = self.memory_policy()
-        if number is not None or policy.summaries:
-            item = read_summary(self.home, Path.cwd(), self.session_id, policy, number)
-            if item:
-                return item.render()
-            if number is not None:
-                return "摘要不存在或已更新，请重新查看 /memory index"
-            return "本会话尚无会话摘要。可用 /consolidate 整理已授权的对话。"
-        digest = read_digest(self.home, Path.cwd(), self.session_id)
-        return digest.render() or "本会话尚无压缩摘要"
+        item = read_summary(self.home, Path.cwd(), self.session_id, policy, number)
+        if item:
+            return item.render()
+        if number is not None:
+            return "摘要不存在或已更新，请重新查看 /memory index"
+        return "本会话尚无会话摘要。可用 /consolidate 整理已授权的对话。"
 
     def select(self, session_id: str | None = None, *, persist: bool = True) -> None:
         if session_id is not None and not session_id.strip():

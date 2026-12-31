@@ -111,7 +111,7 @@ class SummaryTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(panel, MemoryPanel)
             self.assertIn("画展开幕日", str(panel.body.content))
             self.assertNotIn("gallery891", str(panel.body.content))
-            self.assertFalse(panel.actions.display)
+            self.assertFalse(panel.query("#decisions"))
             await pilot.press("2")
             self.assertIn("春季画展", str(panel.body.content))
             await pilot.press("right")

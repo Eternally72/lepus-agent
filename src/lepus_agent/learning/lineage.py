@@ -30,6 +30,11 @@ class ReplaySources:
 
     rows: tuple[_ReplayRow, ...] = field(default=(), repr=False)
 
+    summaries: tuple[tuple[int, int, str], ...] = field(default=(), repr=False)
+
+    def summary_quotes(self, count: int) -> list[tuple[int, str]]:
+        return [(key, text) for depth, key, text in self.summaries if depth <= count]
+
     def inputs(self, count: int) -> list[Source]:
         sources = (
             (row.memory_id, row.version, row.content or row.answer or "")
@@ -78,7 +83,32 @@ def capture_replay(
            WHERE t.workspace=?""",
         (session_id, str(workspace), limit, str(workspace)),
     )
-    return ReplaySources(tuple(_ReplayRow(*row) for row in rows))
+    versions = tuple(_ReplayRow(*row) for row in rows)
+    if schema_version(db) < 68:
+        return ReplaySources(versions)
+    quotes = db.execute(
+        """WITH recent AS (
+            SELECT turn_id,workspace,row_number() OVER (ORDER BY id DESC) AS depth,
+                   json_extract(messages,'$[#-1].content') AS answer
+            FROM turns WHERE session_id=? AND (workspace=? OR workspace IS NULL)
+            ORDER BY id DESC LIMIT ?
+        )
+        SELECT r.depth,d.id,r.answer,d.summary,d.takeaway
+        FROM recent r JOIN learning_summary_quotes q ON q.turn_id=r.turn_id
+        JOIN memory_digests d ON d.id=q.digest_id AND d.workspace=r.workspace
+        WHERE r.workspace=?""",
+        (session_id, str(workspace), limit, str(workspace)),
+    )
+    # Carry forward only text the prior answer actually repeated.
+    return ReplaySources(
+        versions,
+        tuple(
+            (depth, key, text)
+            for depth, key, answer, summary, takeaway in quotes
+            for text in (summary, takeaway)
+            if answer and _quoted(text, (answer,))
+        ),
+    )
 
 
 def cited_versions(
@@ -127,3 +157,26 @@ def bind_citations(
                )""",
             {"turn": turn_id, "ids": json.dumps(list(repeated_turn_ids))},
         )
+
+
+def quoted_summaries(quotes: Iterable[tuple[int, str]], answer: str) -> tuple[int, ...]:
+    """Only literal, substantial quotations are attributable to a specific revision."""
+    return tuple(sorted({key for key, text in quotes if _quoted(text, (answer,))}))
+
+
+def bind_summary_quotes(
+    db: sqlite3.Connection, turn_id: str, revisions: Sequence[int]
+) -> None:
+    for revision in set(revisions):
+        inserted = db.execute(
+            """INSERT INTO learning_summary_quotes(turn_id,digest_id)
+            SELECT ?,d.id FROM memory_digests d JOIN turns t ON t.workspace=d.workspace
+            WHERE t.turn_id=? AND d.id=?""",
+            (turn_id, turn_id, revision),
+        )
+        if not inserted.rowcount:
+            # The source was changed while the model was answering.
+            db.execute(
+                "INSERT INTO skill_memory_inputs(turn_id,version_id) VALUES(?,NULL)",
+                (turn_id,),
+            )

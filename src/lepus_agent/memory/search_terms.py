@@ -14,13 +14,17 @@ _FILLER = frozenset(
 )
 
 
-def match(text: str, *, literal: bool = False) -> str:
-    """Keep FTS syntax out of both queries. A local search also accepts single words."""
+def keywords(text: str, *, literal: bool = False) -> list[str]:
     words = query_terms(text)
     selected = [w for w in words if w not in _FILLER]
     if literal and not words:
         words = list(dict.fromkeys(terms(text)))[:64]
-    return " OR ".join(f'"{w}"' for w in (selected or words))
+    return selected or words
+
+
+def match(text: str, *, literal: bool = False) -> str:
+    """Keep FTS syntax out of both queries. A local search also accepts single words."""
+    return " OR ".join(f'"{w}"' for w in keywords(text, literal=literal))
 
 
 def history_tokens(text: str) -> str:

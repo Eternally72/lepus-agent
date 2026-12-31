@@ -29,7 +29,7 @@ class Scripted:
 
 
 ANSWER = api.AssistantMessage("完成", usage=api.TokenUsage(17, 4, cached_tokens=8))
-REVIEW = api.MemoryPolicy(write="review")
+AUTO = api.MemoryPolicy(write="auto")
 
 
 def select(events, kind):
@@ -50,7 +50,6 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         self.events = []
 
     async def ask(self, provider, prompt="青禾决定使用蓝图", **options):
-        options.setdefault("memory_policy", api.MemoryPolicy(strategy="cards"))
         return await api.run_agent(
             prompt,
             provider,
@@ -69,14 +68,14 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             work.mkdir(parents=True)
             (work / "AGENTS.md").write_text("说明" + label)
             now = lambda: day * 86400
-            with api.open_local_memory(home, workspace=work, now=now) as store:
-                for n in range(2):
-                    store.record(f"图纸 {label} 第{n}版")
+            notes = home / "memories"
+            notes.mkdir(parents=True)
+            (notes / "USER.md").write_text("图纸 " + label)
+            if limit == 2:
+                (notes / "MEMORY.md").write_text("说明书 " + label)
             provider = Scripted(ANSWER)
             events = []
-            memory = api.MemoryPolicy(
-                strategy="cards", retrieval=api.RetrievalConfig(recall_limit=limit)
-            )
+            memory = api.MemoryPolicy(retrieval=api.RetrievalConfig(recall_limit=limit))
             await api.run_agent(
                 "图纸",
                 provider,
@@ -87,7 +86,6 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
                 now=now,
                 on_trace=events.append,
             )
-            self.assertEqual(data(events, "memory.recall")["now"], day * 86400)
             refs = data(events, "context.prepare")["injected"]
             self.assertEqual(len(refs), limit)
             outbound = provider.calls[0][0].content
@@ -105,41 +103,30 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("green", left[1])
         self.assertNotIn("red", right[1])
 
-    async def test_tool_correction_invalidates_next_request_and_off_hides_data(self):
-        with api.open_local_memory(self.home, workspace=self.workspace) as store:
-            source = store.record("纸鸢原型")
+    async def test_note_changes_are_rechecked_on_each_model_request(self):
+        notes = self.home / "memories"
+        notes.mkdir(parents=True)
+        (notes / "MEMORY.md").write_text("白鹭纸张颜色为绿色")
         call = api.ToolCall(
-            "change",
-            "memory_write",
+            "edit",
+            "memory",
             json.dumps(
                 {
-                    "action": "correct",
-                    "memory_id": source.id,
-                    "version": 1,
-                    "content": "纸鸢新版",
+                    "target": "memory",
+                    "action": "remove",
+                    "old_text": "白鹭纸张颜色为绿色",
                 }
             ),
         )
+
+        async def allow(call):
+            return True
+
         provider = Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER)
-        policy = api.ToolPolicy(overrides={"memory_write": api.Permission.ALLOW})
-        await self.ask(provider, prompt="纸鸢", tool_policy=policy)
-        first, second = select(self.events, "context.prepare")
-        self.assertIn((source.id, 1), first.data["injected"][0]["sources"])
-        self.assertFalse(second.data["injected"])
-        self.assertNotIn(source.content, provider.calls[1][0].content)
-        write = data(self.events, "memory.write")
-        self.assertEqual((write["operation_id"], write["version"]), ("change", 2))
-        self.events.clear()
-        await api.run_agent(
-            "纸鸢",
-            Scripted(ANSWER),
-            home=self.home,
-            workspace=self.workspace,
-            memory_policy=api.MemoryPolicy(read="off"),
-            on_trace=self.events.append,
-        )
+        await self.ask(provider, tool_policy=api.ToolPolicy(confirm=allow))
+        self.assertIn("纸张颜色", provider.calls[0][0].content)
+        self.assertNotIn("纸张颜色", provider.calls[1][0].content)
         self.assertFalse(select(self.events, "memory.recall"))
-        self.assertNotIn(source.id, repr(self.events))
 
     async def test_observer_exceptions_do_not_affect_provider_or_commit(self):
         def broken(event):
@@ -182,8 +169,8 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(session.load())
 
     async def test_each_step_reports_exact_budget_and_trimmed_calls(self):
-        small = api.MemoryReference("小段文字", "L0", (("a", 2),))
-        big = api.MemoryReference("太长" * 300, "L1", (("b", 1), ("c", 4)))
+        small = api.MemoryReference("小段文字", "summary", (("a", 2),))
+        big = api.MemoryReference("太长" * 300, "index", (("b", 1), ("c", 4)))
         tool = api.Tool(
             api.ToolDefinition("read", "read", {}),
             lambda: "长" * 700,
@@ -233,7 +220,6 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
     async def budgeted_request(self, prompt, allowance):
         full = Scripted(ANSWER)
         options = {
-            "memory_policy": api.MemoryPolicy(strategy="cards"),
             "home": self.home,
             "workspace": self.workspace,
             "on_trace": self.events.append,
@@ -255,110 +241,31 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             data(self.events, "context.prepare"),
         )
 
-    async def test_tight_input_keeps_both_facts_and_exact_versions(self):
-        prompt = "清泉站的承运方的发车时间是什么？"
-        with api.open_local_memory(self.home, workspace=self.workspace) as store:
-            route = store.record("清泉站的承运方为月光客运。")
-            old = store.record("月光客运的发车时间为早八点。")
-            time = store.revise(old.id, 1, "月光客运的发车时间为早九点。")
-            profile = api.declare(store, "常用语言=中文")
-        full, visible, frame = await self.budgeted_request(prompt, 120)
-        for source in (profile, route, time):
-            self.assertIn(source.id, full)
-        self.assertIn(route.content, visible)
-        self.assertIn(time.content, visible)
-        self.assertNotIn(old.content, visible)
-        self.assertNotIn(profile.content, visible)
-        self.assertEqual(
-            {s for r in frame["injected"] for s in r["sources"]},
-            {(route.id, 1), (time.id, 2)},
-        )
-        self.assertEqual(frame["dropped"][0]["sources"], ((profile.id, 1),))
-        self.assertEqual(frame["compacted"], frame["injected"])
-        self.assertEqual(frame["estimated_bytes"]["memory"] + frame["remaining"], 120)
-
-    async def test_tight_input_does_not_trade_ids_for_repeated_subject_matches(self):
-        prompt = "红松站的站长叫什么？"
-        with api.open_local_memory(self.home, workspace=self.workspace) as store:
-            store.record("红松站的颜色为蓝色。")
-            store.record("红松站的楼层为二楼。")
-        _, visible, frame = await self.budgeted_request(prompt, 110)
-        self.assertEqual(len(frame["injected"]), 1)
-        self.assertFalse(frame["compacted"])
-        source, _ = frame["injected"][0]["sources"][0]
-        self.assertIn(source, visible)
-
-    async def test_an_indirect_fact_does_not_travel_without_its_long_bridge(self):
-        with api.open_local_memory(self.home, workspace=self.workspace) as store:
-            place = "海棠岭自然博物馆第二展厅入口服务站"
-            store.record(f"{place}的运营团队为红枫协会。")
-            fact = store.record("红枫协会的排班表为周五。")
-        full, visible, frame = await self.budgeted_request(
-            f"{place}的值班日是哪天？", 85
-        )
-        self.assertIn(fact.content, full)
-        self.assertNotIn(fact.content, visible)
-        self.assertFalse(frame["injected"])
-
-    async def test_compact_references_preserve_warnings_and_requested_profiles(self):
-        with api.open_local_memory(self.home, workspace=self.workspace) as store:
-            fact = store.record("北河营地设在水杉林。", confidence=0.2)
-            profile = api.declare(store, "常用语言=中文")
-        _, visible, frame = await self.budgeted_request("北河营地在哪里？", 90)
-        self.assertIn(fact.content, visible)
-        self.assertIn("可信度低", visible)
-        self.assertTrue(frame["compacted"])
+    async def test_tight_input_drops_large_notes_and_manual_read_stays_explicit(self):
+        notes = self.home / "memories"
+        notes.mkdir(parents=True)
+        (notes / "USER.md").write_text("白鹭站点" + "图" * 230)
+        full, limited, frame = await self.budgeted_request("白鹭", 40)
+        self.assertIn("白鹭站点", full)
+        self.assertNotIn("白鹭站点", limited)
+        self.assertEqual(len(frame["dropped"]), 1)
         self.events.clear()
-        _, visible, frame = await self.budgeted_request("北河营地的常用语言？", 100)
-        self.assertIn(profile.content, visible)
-        self.assertNotIn(fact.content, visible)
-        self.assertFalse(frame["compacted"])
-
-    async def test_budget_can_exclude_a_real_hit_and_manual_read_respects_limits(self):
-        with api.open_local_memory(self.home, workspace=self.workspace) as store:
-            item = store.record("白鹭" + "图" * 1500)
-            store.record("白鹭" + "纸" * 1500)
-        # Use the measured fixed overhead so this test does not pin tool schema lengths.
-        await self.ask(Scripted(ANSWER), prompt="白鹭")
-        info = data(self.events, "context.prepare")
-        fixed = (
-            sum(info["estimated_bytes"].values()) - info["estimated_bytes"]["memory"]
-        )
-        self.events.clear()
-        provider = Scripted(ANSWER)
-        await api.run_agent(
-            "白鹭",
-            provider,
-            memory_policy=api.MemoryPolicy(strategy="cards"),
-            home=self.home,
-            workspace=self.workspace,
-            budget=api.ContextBudget(fixed + 300, 100),
-            on_trace=self.events.append,
-        )
-        source = (item.id, 1)
-        self.assertIn(source, data(self.events, "memory.recall")["returned"])
-        refs = data(self.events, "memory.references")["selected"]
-        self.assertTrue(any(source in ref["sources"] for ref in refs))
-        self.assertEqual(data(self.events, "context.prepare")["dropped"], refs)
-        self.assertNotIn(item.id, provider.calls[0][0].content)
-        self.events.clear()
-        call = api.ToolCall("search", "memory_search", '{"query":"白鹭"}')
-        manual = api.MemoryPolicy(
-            strategy="cards",
-            read="manual",
-            retrieval=api.RetrievalConfig(recall_limit=1),
-        )
+        call = api.ToolCall("search", "memory_search", '{"query":"USER.md"}')
         provider = Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER)
+        approvals = []
 
         async def approve(call):
+            approvals.append(call)
             return True
 
         await self.ask(
-            provider, memory_policy=manual, tool_policy=api.ToolPolicy(confirm=approve)
+            provider,
+            memory_policy=api.MemoryPolicy(read="manual"),
+            tool_policy=api.ToolPolicy(confirm=approve),
         )
-        returned = data(self.events, "memory.recall")["returned"]
-        self.assertEqual(len(returned), 1)
-        self.assertEqual(data(self.events, "memory.search")["sources"], returned)
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(data(self.events, "memory.search")["level"], "fixed")
+        self.assertIn("白鹭站点", provider.calls[-1][-1].content)
         self.assertEqual(
             select(self.events, "context.prepare")[-1].data["tool_results"], ["search"]
         )
@@ -366,28 +273,23 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             any(e.data["injected"] for e in select(self.events, "context.prepare"))
         )
 
-    async def test_success_review_and_accounting_do_not_reveal_content(self):
-        entries = [
-            {
-                "title": "青禾",
-                "kind": "decision",
-                "summary": "青禾用蓝图",
-                "sources": [1],
-            },
-            {
-                "title": "白鹭",
-                "kind": "fact",
-                "summary": "白鹭备选蓝图",
-                "sources": [2],
-            },
-        ]
+    async def test_consolidation_and_accounting_do_not_reveal_content(self):
         provider = Scripted(
-            ANSWER, api.AssistantMessage(json.dumps({"episodes": entries}))
+            ANSWER,
+            api.AssistantMessage(
+                json.dumps(
+                    {
+                        "title": "方案选择",
+                        "summary": "青禾决定采用蓝图，白鹭为备选。",
+                        "takeaway": "",
+                    }
+                )
+            ),
         )
         delivered = []
         result = await self.ask(
             provider,
-            memory_policy=REVIEW,
+            memory_policy=AUTO,
             now=lambda: 17,
             on_answer=lambda answer: delivered.append((answer, len(provider.calls))),
         )
@@ -399,7 +301,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         await self.ask(
             Scripted(ANSWER),
             prompt="白鹭备选蓝图",
-            memory_policy=REVIEW,
+            memory_policy=AUTO,
             now=lambda: 18,
             on_answer=None,
         )
@@ -408,7 +310,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             provider,
             home=self.home,
             workspace=self.workspace,
-            policy=REVIEW,
+            policy=AUTO,
             now=lambda: 20,
             on_trace=batch.append,
         )
@@ -426,7 +328,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(learning.data["usage_reported"])
         self.assertIsNone(learning.data["input_tokens"])
         self.assertIsNone(learning.data["total_tokens"])
-        self.assertEqual(data(batch, "memory.extraction")["count"], 2)
+        self.assertEqual(data(batch, "memory.extraction")["count"], 1)
         total = self.events[-1]
         self.assertEqual(total.kind, "agent.total")
         self.assertTrue(total.data["committed"])
@@ -445,29 +347,10 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(event.parent_id, ids)
                 self.assertGreaterEqual(event.elapsed_ms, 0)
         self.assertNotEqual(total.turn_id, batch[-1].turn_id)
-        with api.open_state(self.home) as db:
-            candidates = api.pending(db, self.workspace, REVIEW)
-            self.assertEqual(len(candidates), 2)
-            for candidate, approve in zip(candidates, [True, False], strict=True):
-                memory = api.decide(
-                    db,
-                    self.workspace,
-                    REVIEW,
-                    candidate.id,
-                    approve=approve,
-                    now=lambda: 99,
-                    on_trace=self.events.append,
-                )
-                if approve:
-                    self.assertEqual(memory.recorded_at, 99)
-                else:
-                    self.assertIsNone(memory)
-                self.assertEqual(self.events[-1].data["source_turn"], candidate.turn_id)
-            self.assertFalse(api.pending(db, self.workspace, REVIEW))
-        self.assertEqual(
-            [e.data["outcome"] for e in select(self.events, "memory.review")],
-            ["approved", "rejected"],
-        )
+        self.assertEqual(data(batch, "memory.extraction")["strategy"], "summaries")
+        state = await api.session_memory(home=self.home, workspace=self.workspace)
+        self.assertEqual(len(state.summaries), 1)
+        self.assertEqual(state.unprocessed, 0)
         serialized = json.dumps(
             [asdict(e) for e in self.events + batch], ensure_ascii=False
         )
@@ -479,7 +362,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             await self.ask(
                 Scripted(ANSWER),
-                memory_policy=REVIEW,
+                memory_policy=AUTO,
                 on_answer=delivered.append,
                 now=lambda: 1,
             ),
@@ -496,7 +379,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
                     Scripted(failure),
                     home=self.home,
                     workspace=self.workspace,
-                    policy=REVIEW,
+                    policy=AUTO,
                     on_trace=batch.append,
                     now=lambda instant=instant: instant,
                 )
@@ -511,7 +394,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             ({}, "disabled"),
             (
                 {
-                    "memory_policy": REVIEW,
+                    "memory_policy": AUTO,
                     "tool_policy": api.ToolPolicy(
                         overrides={"memory_write": api.Permission.DENY}
                     ),
@@ -526,20 +409,18 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(select(self.events, "memory.extraction"))
         self.events.clear()
-        await self.ask(Scripted(ANSWER), memory_policy=REVIEW)
+        await self.ask(Scripted(ANSWER), memory_policy=AUTO)
         batch = []
         with self.assertRaises(ValueError):
             await api.consolidate_memory(
                 Scripted(api.AssistantMessage("!")),
                 home=self.home,
                 workspace=self.workspace,
-                policy=REVIEW,
+                policy=AUTO,
                 on_trace=batch.append,
             )
         self.assertEqual(data(batch, "memory.extraction").get("count", 0), 0)
         self.assertEqual(batch[-1].status, "error")
-        state = await api.session_memory(
-            policy=REVIEW, home=self.home, workspace=self.workspace
-        )
+        state = await api.session_memory(home=self.home, workspace=self.workspace)
         self.assertEqual(state.unprocessed, 1)
-        self.assertFalse(state.sessions or state.profiles)
+        self.assertFalse(state.summaries or state.index)

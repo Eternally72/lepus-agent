@@ -13,7 +13,6 @@ from lepus_agent.application.runtime import open_local_memory
 from lepus_agent.application.session_memory import read_sessions, read_summary
 from lepus_agent.commands.history import search as search_history
 from lepus_agent.config import Settings, environment, profile_home
-from lepus_agent.memory.candidates import pending
 from lepus_agent.memory.display import (
     describe,
     describe_due,
@@ -21,23 +20,12 @@ from lepus_agent.memory.display import (
     timestamp,
 )
 from lepus_agent.memory.evaluation import Evaluation, evaluate
-from lepus_agent.memory.network import inspect_sessions
-from lepus_agent.memory.notes import MemoryStore
 from lepus_agent.memory.policy import MemoryPolicy
-from lepus_agent.memory.profiles import (
-    declare,
-    describe_profiles,
-    profiles,
-    review_profile,
-)
 from lepus_agent.memory.retrieval import recall
-from lepus_agent.memory.reviews import review
-from lepus_agent.memory.routes import disconnect
 from lepus_agent.memory.store import KINDS, RELATIONS, AtomicStore
 from lepus_agent.memory.transfer import export_file, import_file
 from lepus_agent.provider.base import ProviderError
 from lepus_agent.provider.runtime import model_provider
-from lepus_agent.sessions.summary import read_digest
 
 
 def parser() -> argparse.ArgumentParser:
@@ -78,32 +66,9 @@ def parser() -> argparse.ArgumentParser:
     )
     summary = commands.add_parser("summary", help="按会话名称查看摘要")
     summary.add_argument("session")
-    commands.add_parser("episodes", help="查看旧版会话情境与独立记录")
-    commands.add_parser("connections", help="查看跨会话同名线索")
+    commands.add_parser("episodes", help="浏览近期会话摘要")
+    commands.add_parser("notes", help="查看手写偏好与工作约定")
     commands.add_parser("overview", help="查看当前记忆概览")
-    remove = commands.add_parser("disconnect", help="移除当前版本的实体关联，保留情境")
-    remove.add_argument("id")
-    remove.add_argument("version", type=int)
-    remove.add_argument("kind")
-    remove.add_argument("name")
-    profile = commands.add_parser("profile", help="浏览长期画像、冲突和来源")
-    profile.add_argument("--rejected", action="store_true", help="包含已拒绝推断")
-    declaration = commands.add_parser("declare", help="直接声明或更新一项长期偏好")
-    declaration.add_argument("signal", metavar="键=值")
-    declaration.add_argument(
-        "--global", dest="shared", action="store_true", help="跨项目生效"
-    )
-    commands.add_parser("confirm-profile", help="确认推断画像").add_argument("id")
-    commands.add_parser("reject-profile", help="拒绝或撤销推断画像").add_argument("id")
-    commands.add_parser("candidates", help="查看待审核候选及原话")
-    commands.add_parser("reject", help="拒绝候选").add_argument("id")
-    approve = commands.add_parser("approve", help="批准候选并写入当前项目")
-    approve.add_argument("id")
-    approve.add_argument(
-        "--action", choices=("update", "correct"), help="更新状态或纠正错误"
-    )
-    approve.add_argument("--target", help="审核面板显示的目标记忆 ID")
-    approve.add_argument("--version", type=int, help="审核面板显示的目标版本")
     listing = commands.add_parser("list", help="浏览近期记录")
     stale = commands.add_parser("stale", help="查看长期未确认或可信度低的有效记忆")
     stale.add_argument("--limit", type=int, default=20)
@@ -218,37 +183,10 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             apply=args.apply,
             declarations=args.declarations,
         )
-    if cmd in ("connections", "overview", "episodes"):
-        user = MemoryStore(profile_home() / "memories").read("user", bounded=True)
-        return inspect_sessions(store, store.now(), user).describe(cmd)
     if cmd == "stale":
         return describe_due(
             store.review_due(args.limit, config=policy.retrieval),
             config=policy.retrieval,
-        )
-    if cmd == "profile":
-        user = MemoryStore(profile_home() / "memories").read("user", bounded=True)
-        return describe_profiles(profiles(store, user), rejected=args.rejected)
-    if cmd in ("confirm-profile", "reject-profile"):
-        return review_profile(store, policy, args.id, approve=cmd == "confirm-profile")
-    if cmd == "candidates":
-        return (
-            "\n\n".join(
-                c.describe()
-                for c in pending(store.db, Path(store.workspace), policy, now=store.now)
-            )
-            or "暂无待审核候选"
-        )
-    if cmd in ("approve", "reject"):
-        return review(
-            store,
-            policy,
-            args.id,
-            approve=cmd == "approve",
-            action=getattr(args, "action", None),
-            target_memory_id=getattr(args, "target", None),
-            target_version=getattr(args, "version", None),
-            verbose=True,
         )
     if cmd == "list":
         items = store.recent(
@@ -294,9 +232,6 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
         )
     if policy.write == "off":
         raise ValueError("已关闭长期记忆写入")
-    if cmd == "disconnect":
-        disconnect(store, args.id, args.version, args.kind, args.name)
-        return "已移除实体关联，保留原情境"
     if cmd == "rate":
         return describe(
             store.rate(
@@ -310,8 +245,6 @@ def execute(store: AtomicStore, args: argparse.Namespace, policy: MemoryPolicy) 
             ratings=True,
             config=policy.retrieval,
         )
-    if cmd == "declare":
-        return describe(declare(store, args.signal, shared=args.shared))
     if cmd == "add":
         if args.relation and not args.related:
             raise ValueError("请用 --related 指定关联目标")
@@ -385,17 +318,13 @@ def main() -> int:
         if args.command == "history":
             print(search_history(profile_home(), args.query, policy))
             return 0
-        if args.command == "index" or (args.command == "overview" and policy.summaries):
+        if args.command in ("index", "overview", "episodes", "notes"):
             view = read_sessions(profile_home(), Path.cwd(), time(), policy)
             print(view.describe(args.command))
             return 0
-        if args.command == "summary" and policy.summaries:
+        if args.command == "summary":
             item = read_summary(profile_home(), Path.cwd(), args.session, policy)
             print(item.render() if item else "该会话尚无会话摘要")
-            return 0
-        if args.command == "summary":
-            digest = read_digest(profile_home(), Path.cwd(), args.session)
-            print(digest.render() or "该会话尚无压缩摘要")
             return 0
         with open_local_memory(profile_home()) as store:
             print(execute(store, args, policy))

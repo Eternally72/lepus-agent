@@ -20,7 +20,6 @@ from lepus_agent.learning.pipeline import (
     queue_allowed,
     withdrawal_allowed,
 )
-from lepus_agent.memory.dialogue_index import DialogueIndex
 from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.store import Clock, system_time
@@ -42,7 +41,6 @@ from lepus_agent.tracing import Observer, Trace
 from .answers import with_followup_status, with_learning_status, with_search_links
 from .delegation import with_delegation
 from .followups import with_followup
-from .memory_review import review
 from .resume import bind_context
 from .runtime import open_session
 from .skill_binding import bind_skills, offer_learning
@@ -75,7 +73,6 @@ async def run_agent(
     on_answer: Callable[[str], None] | None = None,
     policy: ToolPolicy | None = None,
     memory_policy: MemoryPolicy = DEFAULT_POLICY,
-    dialogue: DialogueIndex | None = None,
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
     observation_provider: ModelProvider | None = None,
     max_steps: int = 3,
@@ -135,7 +132,11 @@ async def run_agent(
                 turn_id=journal.turn_id if journal else None,
                 select_session=select_session,
                 track_sources=(
-                    skill_policy.learning != "off" and skill_policy.activation != "off"
+                    memory_policy.collects_sessions
+                    or (
+                        skill_policy.learning != "off"
+                        and skill_policy.activation != "off"
+                    )
                 ),
                 on_event=on_event,
             )
@@ -192,7 +193,6 @@ async def run_agent(
                 events.turn_id,
                 memory_policy,
                 session_id=session_id,
-                now=now,
                 on_trace=trace,
             )
             tool_policy = (policy or ToolPolicy()).for_memory(memory_policy)
@@ -243,26 +243,20 @@ async def run_agent(
             prompt = binding.prompt
             with trace.span("memory.prepare"):
                 if (
-                    not memory_policy.summaries
-                    or tool_policy.overrides.get("memory_search", Permission.ALLOW)
+                    tool_policy.overrides.get("memory_search", Permission.ALLOW)
                     == Permission.ALLOW
                 ):
-                    await memory.prepare_turn(prompt, dialogue=dialogue)
-                if not journal and len(memory.paths) > 1:
-                    await review(
-                        memory, prompt, binding.policy, provider, budget, trace
-                    )
+                    memory.prepare(prompt)
             with trace.span("history.load"):
                 history = recorder.history()
             overrides = policy.overrides if policy else {}
-            allow_recent = memory_policy.can_extract(overrides)
             system = build_system_prompt(
                 home,
                 workspace,
-                summary_memory=memory_policy.summaries and memory_policy.read != "off",
+                summary_memory=memory_policy.read != "off",
                 automatic_memory=memory_policy.write == "auto"
                 and memory_policy.read != "off"
-                and allow_recent,
+                and memory_policy.can_extract(overrides),
             )
             if scope.active and skill_policy.learning == "auto" and max_steps > 1:
                 binding = offer_learning(
@@ -300,15 +294,8 @@ async def run_agent(
                 references=memory.context_references,
                 cache_history=memory_policy.cache_history,
                 planned_references=memory.planned,
-                on_injected=recorder.observe_references
-                if collecting and execution
-                else None,
-                summary=lambda count: recorder.summary(
-                    count,
-                    prompt,
-                    memory,
-                    allow_recent=allow_recent,
-                ),
+                on_injected=memory.track_injected,
+                summary=recorder.summary,
                 budget=budget,
                 events=events,
                 on_delta=on_delta if binding.lesson_mode != "deferred" else None,

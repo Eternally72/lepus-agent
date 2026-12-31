@@ -117,6 +117,7 @@ MIGRATIONS = (
     schedules.NOTICES,
     schedules.FOLLOWUPS,
     memory.SESSION_INDEX,
+    lineage.SUMMARY_INPUTS,
 )
 
 

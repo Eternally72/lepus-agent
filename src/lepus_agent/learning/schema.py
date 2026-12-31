@@ -86,3 +86,36 @@ ROLLOUT_INVALIDATION = (
            SELECT skill_id,version,'forgotten' FROM skill_rollout_inputs WHERE turn_id=new.turn_id;
        END""",
 )
+
+
+# A hand-written note or a newly generated paragraph must not revive a skill
+# built from a withdrawn source. Exact quotations retain the revision they used.
+SUMMARY_INPUTS = (
+    """CREATE TABLE learning_summary_quotes (
+        turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+        digest_id INTEGER REFERENCES memory_digests(id) ON DELETE SET NULL,
+        UNIQUE(turn_id,digest_id)
+    )""",
+    "CREATE INDEX quotes_by_digest ON learning_summary_quotes(digest_id)",
+    """CREATE TRIGGER invalidate_summary_quote AFTER UPDATE OF digest_id ON learning_summary_quotes
+       WHEN new.digest_id IS NULL BEGIN
+          INSERT INTO skill_memory_inputs(turn_id,version_id)
+             SELECT new.turn_id,NULL WHERE NOT EXISTS (
+             SELECT 1 FROM skill_memory_inputs WHERE turn_id=new.turn_id AND version_id IS NULL);
+       END""",
+    """CREATE TRIGGER withdraw_summary_input AFTER DELETE ON memory_summary_inputs
+       WHEN EXISTS(SELECT 1 FROM turns WHERE turn_id=old.turn_id) BEGIN
+          INSERT INTO skill_memory_inputs(turn_id,version_id)
+             SELECT old.turn_id,NULL WHERE NOT EXISTS (
+             SELECT 1 FROM skill_memory_inputs WHERE turn_id=old.turn_id AND version_id IS NULL);
+       END""",
+    """CREATE TRIGGER withdraw_invalid_learning AFTER INSERT ON skill_memory_inputs
+       WHEN new.version_id IS NULL BEGIN
+          INSERT OR IGNORE INTO skill_withdrawals(draft_id,reason)
+            SELECT draft_id,'forgotten' FROM skill_draft_turns WHERE turn_id=new.turn_id;
+          INSERT OR IGNORE INTO skill_rollout_withdrawals(skill_id,version,reason)
+            SELECT skill_id,version,'forgotten' FROM skill_rollout_inputs WHERE turn_id=new.turn_id;
+          DELETE FROM workflow_samples WHERE task=(
+              SELECT number FROM task_checkpoints WHERE turn_id=new.turn_id);
+       END""",
+)

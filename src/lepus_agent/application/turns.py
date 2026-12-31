@@ -6,15 +6,19 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from lepus_agent.events import RunEvent, RunEvents
-from lepus_agent.learning.lineage import Citation, ReplaySources, capture_replay
+from lepus_agent.learning.lineage import (
+    Citation,
+    ReplaySources,
+    capture_replay,
+    cited_versions,
+    quoted_summaries,
+)
 from lepus_agent.learning.sources import sensitive
-from lepus_agent.memory.inbox import recent
 from lepus_agent.memory.privacy import session_collection
 from lepus_agent.provider.base import Message
 from lepus_agent.sessions.execution import Execution
 from lepus_agent.sessions.history import REPLAY_TURNS
 from lepus_agent.sessions.summary import summarize_prefix
-from lepus_agent.shared.references import MemoryReference
 from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tasks.history import current_verification
 from lepus_agent.tasks.verification import Verification
@@ -44,13 +48,6 @@ class TurnRecorder:
         self.on_event = on_event
         self.turn_id = turn_id or uuid4().hex
         self._sources = ReplaySources()
-        self._prediction: tuple[tuple[str, int], ...] = ()
-
-    def observe_references(self, refs: Sequence[MemoryReference]) -> None:
-        """Only the final request can supply a feedback target. Keep no text."""
-        self._prediction = next(
-            (r.sources + r.requires_all for r in refs if r.key == "behavior_pair"), ()
-        )
 
     def start(
         self, *, initial_prompt: str | None = None, resume: bool = False
@@ -112,17 +109,8 @@ class TurnRecorder:
                 )
             return messages
 
-    def summary(
-        self, count: int, prompt: str, memory: MemoryEngine, *, allow_recent: bool
-    ) -> str:
-        digest = summarize_prefix(self.session, count)
-        if (
-            allow_recent
-            and not memory.policy.summaries
-            and memory.policy.read == "auto"
-        ):
-            return recent(memory.store, self.session.session_id, prompt, count, digest)
-        return digest
+    def summary(self, count: int) -> str:
+        return summarize_prefix(self.session, count)
 
     def verification(self) -> Verification:
         return current_verification(self.session.db, self.turn_id)
@@ -138,9 +126,10 @@ class TurnRecorder:
         raw_allowed: bool = False,
     ) -> None:
         citations = (
-            memory.citations(
+            cited_versions(
                 prompt,
                 result.answer,
+                retrieved=(),
                 replay=self._sources.inputs(result.replayed_turns),
             )
             if self.track_sources
@@ -152,10 +141,11 @@ class TurnRecorder:
             citations=citations,
             exclusion=exclusion,
             enqueue_at=enqueue_at,
-            automatic=memory.policy.write == "auto",
-            summaries=memory.policy.summaries,
             raw_allowed=raw_allowed,
-            used=memory.citations(result.answer) if memory.policy.lifecycle else (),
+            summaries=quoted_summaries(
+                [*memory.quotes, *self._sources.summary_quotes(result.replayed_turns)],
+                result.answer,
+            ),
             repeated_turn_ids=self._sources.repeated_answers(
                 result.replayed_turns, prompt, result.answer
             ),
@@ -171,10 +161,8 @@ class TurnRecorder:
         initial_prompt: str | None = None,
         exclusion: tuple[int, int] | None = None,
         enqueue_at: float | None = None,
-        automatic: bool = False,
-        summaries: bool = False,
+        summaries: Sequence[int] = (),
         raw_allowed: bool = False,
-        used: Sequence[Citation] = (),
     ) -> None:
         if not self.session.record_event(
             event,
@@ -184,11 +172,8 @@ class TurnRecorder:
             initial_prompt=initial_prompt,
             exclusion=exclusion,
             select=self.select_session,
-            automatic=automatic,
-            summaries=summaries,
+            summary_quotes=summaries,
             raw_allowed=raw_allowed,
-            used=used,
-            prediction=self._prediction if messages is not None else (),
             enqueue_at=enqueue_at,
         ):
             return

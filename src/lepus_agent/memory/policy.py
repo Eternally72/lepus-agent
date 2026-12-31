@@ -48,7 +48,6 @@ class ExtractionConfig:
 
     timeout: float = 25.0
     max_chars: int = 8000
-    max_candidates: int = 3
     economy: bool = False
     format: str = "text"
 
@@ -59,7 +58,6 @@ class ExtractionConfig:
             )
         if type(self.timeout) not in (int, float) or not 0 < self.timeout <= 120:
             raise ValueError("LEPUS_MEMORY_EXTRACTION_TIMEOUT 须大于 0 且不超过 120 秒")
-        _checked("extraction_max_candidates", self.max_candidates, 10)
         _checked("extraction_max_chars", self.max_chars, 32000)
         if type(self.economy) is not bool:
             raise ValueError("LEPUS_MEMORY_EXTRACTION_ECONOMY 应为 true 或 false")
@@ -87,21 +85,10 @@ class RetrievalConfig:
     half_life_decision: int = 365
     half_life_constraint: int = 365
     half_life_preference: int = 365
-    graph_max_sources: int = 3
     diversity_enabled: bool = False
     max_per_session: int = 2
     diversity_keep_top: int = 1
-    semantic: bool = True
     raw_recall: bool = True
-    rerank: bool = False
-    wide_recall: bool = False
-
-    def semantic_floor(self, *, advice: bool, raw: bool = False) -> float:
-        if self.wide_recall:
-            return 0.25
-        if raw:
-            return 0.40 if advice else 0.55
-        return 0.30 if advice else 0.45
 
     def __post_init__(self):
         _checked("candidate_limit", self.candidate_limit, 1000)
@@ -111,15 +98,8 @@ class RetrievalConfig:
         _checked("graph_hops", self.graph_hops, 5)
         _checked("graph_neighbors", self.graph_neighbors, 50)
         _checked("graph_timeout_ms", self.graph_timeout_ms, 5000)
-        _checked("graph_max_sources", self.graph_max_sources, 100, 0)
         _checked("max_per_session", self.max_per_session, 100)
         _checked("diversity_keep_top", self.diversity_keep_top, 100)
-        if type(self.semantic) is not bool:
-            raise ValueError("LEPUS_MEMORY_SEMANTIC 应为 true 或 false")
-        if type(self.rerank) is not bool:
-            raise ValueError("LEPUS_MEMORY_RERANK 应为 true 或 false")
-        if type(self.wide_recall) is not bool:
-            raise ValueError("LEPUS_MEMORY_WIDE_RECALL 应为 true 或 false")
         if type(self.raw_recall) is not bool:
             raise ValueError("LEPUS_MEMORY_RAW_RECALL 应为 true 或 false")
         if type(self.diversity_enabled) is not bool:
@@ -158,18 +138,12 @@ class MemoryPolicy:
     profiles: bool = True
     extraction: ExtractionConfig = ExtractionConfig()
     cache_history: bool = False
-    strategy: str = "summaries"
 
     def __post_init__(self):
         if self.read not in ("auto", "manual", "off"):
             raise ValueError("LEPUS_MEMORY_READ 应为 auto、manual 或 off")
-        if self.write not in ("auto", "explicit", "review", "off"):
-            raise ValueError("LEPUS_MEMORY_WRITE 应为 auto、explicit、review 或 off")
-        if self.strategy not in ("summaries", "cards"):
-            raise ValueError("LEPUS_MEMORY_STRATEGY 应为 summaries 或 cards")
-        # The opt-in review workflow handles individual card proposals only.
-        if self.write == "review":
-            object.__setattr__(self, "strategy", "cards")
+        if self.write not in ("auto", "explicit", "off"):
+            raise ValueError("LEPUS_MEMORY_WRITE 应为 auto、explicit 或 off")
         mode = graph_mode(self.graph)
         # Preserve the boolean contract for callers that test policy.graph.
         if mode != "auto":
@@ -187,21 +161,17 @@ class MemoryPolicy:
         return graph_mode(self.graph)
 
     @property
-    def summaries(self) -> bool:
-        return self.strategy == "summaries"
-
-    @property
     def collects_sessions(self) -> bool:
-        return self.write in ("auto", "review") and self.read != "off"
+        return self.write == "auto" and self.read != "off"
 
     def can_extract(self, permissions: Mapping[str, str]) -> bool:
-        return self.write in ("auto", "review") and all(
+        return self.write == "auto" and all(
             permissions.get(name) != "deny" for name in ("memory", "memory_write")
         )
 
     def can_index_questions(self, permissions: Mapping[str, str]) -> bool:
         return (
-            (self.read == "auto" or (self.summaries and self.read == "manual"))
+            self.read != "off"
             and self.write == "auto"
             and self.retrieval.raw_recall
             and all(
@@ -218,9 +188,11 @@ class MemoryPolicy:
             return _switch(name, values.get(name) or default)
 
         mode = (values.get("LEPUS_MEMORY_GRAPH_MODE") or "").strip().lower()
+        write = values.get("LEPUS_MEMORY_WRITE") or ("auto" if terminal else "explicit")
         return cls(
             values.get("LEPUS_MEMORY_READ") or "auto",
-            values.get("LEPUS_MEMORY_WRITE") or ("auto" if terminal else "explicit"),
+            # Never turn an old per-item approval requirement into background consent.
+            "explicit" if write == "review" else write,
             mode
             or (
                 switch("LEPUS_MEMORY_GRAPH")
@@ -232,7 +204,6 @@ class MemoryPolicy:
             profiles=switch("LEPUS_MEMORY_PROFILES"),
             extraction=ExtractionConfig.from_values(values),
             cache_history=switch("LEPUS_MEMORY_CACHE_HISTORY", "false"),
-            strategy=values.get("LEPUS_MEMORY_STRATEGY") or "summaries",
         )
 
 

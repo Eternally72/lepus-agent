@@ -13,30 +13,18 @@ from .application.schedule_history import (
     schedule_result,
 )
 from .application.scheduling import run_due_schedules
-from .application.session_memory import search_history, session_memory
+from .application.session_memory import forget_summary, search_history, session_memory
 from .application.task_lifecycle import discard_task
 from .config import Settings
 from .core.context import ContextBudget, ContextBudgetExceeded
 from .core.loop import StepLimitExceeded, ToolLoopDetected, TurnResult, run_turn
 from .events import RunEvent
-from .memory.automatic import automatic_changes, undo_automatic
-from .memory.candidates import Candidate, decide, pending
-from .memory.claims import Claim
-from .memory.conflict import Decision
-from .memory.dialogue import DialogueTurn
-from .memory.dialogue_index import DialogueIndex
 from .memory.engine import MemoryEngine
-from .memory.feedback import prediction_feedback
 from .memory.lifecycle import Signals, assess
-from .memory.network import Card, SessionGraph, SessionMemory
-from .memory.patterns import Observation, Pattern
 from .memory.policy import ExtractionConfig, MemoryPolicy, RetrievalConfig
 from .memory.privacy import session_collection
-from .memory.profiles import Profile, declare, profiles, review_profile
-from .memory.provenance import Evidence
 from .memory.retrieval import Hit, Recall, recall
-from .memory.routes import Connection, disconnect
-from .memory.session_index import SessionSummary
+from .memory.session_index import SessionMemory, SessionSummary
 from .memory.snapshot import Edge
 from .memory.store import AtomicStore, Clock, Memory
 from .memory.transcript import HistoryHit, Passage
@@ -133,19 +121,11 @@ __all__ = [
     "AssistantMessage",
     "AtomicStore",
     "BrowserPage",
-    "Candidate",
-    "Card",
     "Checkpoint",
-    "Claim",
     "Clock",
-    "Connection",
     "ContextBudget",
     "ContextBudgetExceeded",
-    "Decision",
-    "DialogueIndex",
-    "DialogueTurn",
     "Edge",
-    "Evidence",
     "ExecutionEntry",
     "ExtractionConfig",
     "HistoryHit",
@@ -157,14 +137,11 @@ __all__ = [
     "Message",
     "ModelPrice",
     "ModelProvider",
-    "Observation",
     "Observer",
     "OpenAIProvider",
     "Passage",
-    "Pattern",
     "Permission",
     "Plugin",
-    "Profile",
     "ProviderError",
     "ProviderTimeout",
     "Recall",
@@ -177,7 +154,6 @@ __all__ = [
     "Schedule",
     "ScheduleNotice",
     "ScheduleRun",
-    "SessionGraph",
     "SessionMemory",
     "SessionSummary",
     "Settings",
@@ -213,18 +189,15 @@ __all__ = [
     "WorkflowSuggestion",
     "active_workflows",
     "assess",
-    "automatic_changes",
     "cancel_schedule",
     "consolidate_memory",
     "create_schedule",
     "create_skill_draft",
-    "decide",
     "decide_skill_proposal",
-    "declare",
     "discard_task",
-    "disconnect",
     "evaluate_skill_candidate",
     "evaluate_workflow",
+    "forget_summary",
     "generate_skill_candidate",
     "install_plugin",
     "judge_skill_release",
@@ -243,11 +216,8 @@ __all__ = [
     "open_state",
     "openai_provider",
     "pause_schedule",
-    "pending",
     "pending_skill_reviews",
-    "prediction_feedback",
     "preview_skill_release",
-    "profiles",
     "propose_workflow",
     "publish_skill",
     "publish_workflow",
@@ -261,7 +231,6 @@ __all__ = [
     "resolve_task",
     "resume_schedule",
     "resume_task",
-    "review_profile",
     "review_sandbox",
     "review_workflow",
     "revoke_workflow",
@@ -281,7 +250,6 @@ __all__ = [
     "suggest_workflows",
     "token_balance",
     "tool_grants",
-    "undo_automatic",
     "usage_summary",
     "workflow_evaluation",
     "workflow_rollback_target",

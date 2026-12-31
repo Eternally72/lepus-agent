@@ -24,7 +24,12 @@ def _answer(text: str | None) -> str:
 
 
 def register(
-    db: sqlite3.Connection, source: UserSource, stated_at: float, *, searchable: bool
+    db: sqlite3.Connection,
+    source: UserSource,
+    stated_at: float,
+    *,
+    searchable: bool,
+    include_answer: bool,
 ) -> None:
     """Record consent at commit time. Only the two attributed endpoints are indexed."""
     row = db.execute(
@@ -36,9 +41,10 @@ def register(
     if not row:
         raise ValueError("会话缺少完整回答")
     key, answer = row
+    include_answer = include_answer and bool(_answer(answer))
     db.execute(
         """INSERT INTO memory_summary_inputs
-           (id,turn_id,workspace,session_id,stated_at,searchable) VALUES(?,?,?,?,?,?)""",
+           (id,turn_id,workspace,session_id,stated_at,searchable,include_answer) VALUES(?,?,?,?,?,?,?)""",
         (
             key,
             source.turn_id,
@@ -46,12 +52,17 @@ def register(
             source.session_id,
             stated_at,
             searchable,
+            include_answer,
         ),
     )
     if searchable:
         db.execute(
             "INSERT INTO memory_history_fts(rowid,question,answer) VALUES(?,?,?)",
-            (key, history_tokens(source.text), history_tokens(_answer(answer))),
+            (
+                key,
+                history_tokens(source.text),
+                history_tokens(answer if include_answer else ""),
+            ),
         )
 
 
@@ -76,7 +87,7 @@ def _passage(
     db: sqlite3.Connection, workspace: str, session: str, key: int
 ) -> Passage | None:
     row = db.execute(
-        """SELECT t.turn_id,a.stated_at,json_extract(t.messages,'$[#-1].content'),
+        """SELECT t.turn_id,a.stated_at,CASE WHEN a.include_answer THEN json_extract(t.messages,'$[#-1].content') END,
             (SELECT count(*) FROM turns p WHERE p.workspace=t.workspace
              AND p.session_id=t.session_id AND p.id<=t.id)
            FROM turns t JOIN memory_summary_inputs a ON t.id=a.id AND t.turn_id=a.turn_id

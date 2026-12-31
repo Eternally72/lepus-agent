@@ -21,10 +21,10 @@ TEACH = (
     "learn_procedure",
     {"topic": TOPIC, "steps": STEPS, "demonstrated_by": ["list_files", "read_file"]},
 )
-REVIEW = api.MemoryPolicy(
-    write="review", extraction=api.ExtractionConfig(format="json_object")
+MEMORY = api.MemoryPolicy(
+    write="auto", extraction=api.ExtractionConfig(format="json_object")
 )
-READ = api.MemoryPolicy(strategy="cards", write="off")
+READ = api.MemoryPolicy(write="off")
 
 
 class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
@@ -56,33 +56,26 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
 
     async def pair(self):
         await self.turn("morning")
-        model = await self.turn("evening", PROMPT, (*FLOW, TEACH), memory=REVIEW)
+        model = await self.turn("evening", PROMPT, (*FLOW, TEACH), memory=MEMORY)
         self.assertIn("核对流程依据", model.results[-1])
 
     async def fact(self):
         async def extract(messages, *, tools=()):
-            rows = json.loads(messages[-1].content)
+            rows = json.loads(messages[-1].content)["turns"]
             self.assertEqual([v["user"] for v in rows], [FACT])
             self.assertNotIn(PRIVATE, str(rows))
-            item = {
-                "title": "项目联系人",
-                "kind": "fact",
-                "summary": FACT,
-                "sources": [rows[0]["id"]],
-                "quotes": [FACT],
-            }
             return api.AssistantMessage(
-                json.dumps({"episodes": [item]}, ensure_ascii=False)
+                json.dumps({"title": "项目联系人", "summary": FACT})
             )
 
         await api.consolidate_memory(
-            Mock(complete=extract), policy=REVIEW, **self.scope
+            Mock(complete=extract), policy=MEMORY, **self.scope
         )
-        [fact] = api.pending(self.db, self.work, REVIEW)
+        [fact] = (await api.session_memory(**self.scope)).summaries
         return fact
 
     def inbox(self, **kw):
-        return describe_inbox(self.registry, REVIEW, AUTO, tools=self.policy, **kw)
+        return describe_inbox(self.registry, AUTO, tools=self.policy, **kw)
 
     async def test_model_identifies_a_repeat_and_each_domain_retains_its_own_consent(
         self,
@@ -108,7 +101,8 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
         full = self.inbox()
         compact = self.inbox(show_ids=False)
         for panel in (full, compact):
-            for category in ("记忆候选", "技能提案", "工作流候选"):
+            self.assertNotIn("记忆候选", panel)
+            for category in ("技能提案", "工作流候选"):
                 self.assertIn(category, panel)
             for secret in (FACT, TOPIC, "移交清单.md", PRIVATE):
                 self.assertNotIn(secret, panel)
@@ -116,7 +110,7 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("morning", compact)
         self.assertNotIn(
             "工作流候选",
-            describe_inbox(self.registry, REVIEW, AUTO, tools=api.ToolPolicy()),
+            describe_inbox(self.registry, AUTO, tools=api.ToolPolicy()),
         )
         [review] = reviews.pending(self.registry)
         reviews.decide(self.registry, review.code, "accept", policy=AUTO)
@@ -127,10 +121,9 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.list_workflows(**self.scope)[0].state, "pending")
         self.assertFalse(api.active_workflows(**self.scope))
         self.assertFalse(self.registry.list())
-        self.assertEqual([entry], api.pending(self.db, self.work, REVIEW))
-        saved = api.decide(self.db, self.work, REVIEW, entry.id, approve=True)
-        self.assertEqual(saved.content, FACT)
-        api.AtomicStore(self.db, self.work, "forget").forget(saved.id, saved.version)
+        self.assertEqual((entry,), (await api.session_memory(**self.scope)).summaries)
+        self.assertEqual(entry.summary, FACT)
+        api.forget_summary(entry.id, **self.scope)
         self.assertFalse(reviews.accepted(self.registry))
         self.assertFalse(proposals(self.registry, include_waiting=True))
         self.assertEqual(api.list_workflows(**self.scope)[0].state, "invalid")
@@ -187,7 +180,6 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
         api.publish_skill(self.registry, request, plan.confirmation, policy=policy)
         self.registry.set_enabled(plan.target, True, version=1)
         entry = await self.fact()
-        saved = api.decide(self.db, self.work, REVIEW, entry.id, approve=True)
         [suggestion] = api.suggest_workflows(**self.scope)
         proposal = api.propose_workflow(
             "inspect", suggestion.tasks, authorized=True, **self.scope
@@ -233,7 +225,7 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
             evidence, [(True, False, False), (True, True, False), (True, True, True)]
         )
         self.approve.assert_awaited_once()
-        api.AtomicStore(self.db, self.work, "forget").forget(saved.id, saved.version)
+        api.forget_summary(entry.id, **self.scope)
         self.assertFalse(api.active_workflows(**self.scope))
         final = await apply("future")
         self.assertEqual(evidence[-1], (False, False, False))
@@ -300,8 +292,7 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(step, context)
         self.assertNotIn(FACT, context)
         entry = await self.fact()
-        saved = api.decide(self.db, self.work, REVIEW, entry.id, approve=True)
-        api.AtomicStore(self.db, self.work, "forget").forget(saved.id, saved.version)
+        api.forget_summary(entry.id, **self.scope)
         self.assertFalse(self.registry.list())
         with self.assertRaises(ValueError):
             api.publish_skill(self.registry, request, plan.confirmation, policy=policy)
