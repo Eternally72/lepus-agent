@@ -58,12 +58,13 @@ from .provider.base import (
     ModelProvider,
     ProviderError,
     ProviderTimeout,
+    SubscriptionLimitExceeded,
     TextMessage,
     TokenUsage,
     TransientProviderError,
 )
 from .provider.openai import OpenAIProvider, openai_provider
-from .provider.runtime import model_provider
+from .provider.runtime import memory_evaluation_provider, model_provider
 from .provider.streaming import StreamDelta
 from .schedules.store import (
     Schedule,
@@ -180,6 +181,7 @@ __all__ = [
     "SkillReleasePolicy",
     "StepLimitExceeded",
     "StreamDelta",
+    "SubscriptionLimitExceeded",
     "Task",
     "TaskPaused",
     "TextBrowser",
@@ -228,6 +230,7 @@ __all__ = [
     "list_schedules",
     "list_tasks",
     "list_workflows",
+    "memory_evaluation_provider",
     "model_provider",
     "open_local_memory",
     "open_registry",

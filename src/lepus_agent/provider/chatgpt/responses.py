@@ -148,16 +148,27 @@ def _reply(response):
 
 
 class ChatGPTProvider:
-    def __init__(self, client: AsyncOpenAI, model: str, *, search_only: bool = False):
+    def __init__(
+        self,
+        client: AsyncOpenAI,
+        model: str,
+        *,
+        search_only: bool = False,
+        effort: str | None = None,
+    ):
         self.client = client
         self.model = model
         self._search_only = search_only
+        self._effort = effort
         # Keep encrypted reasoning and message phases inside this provider.
         # Never serialize them to chat history, other providers, or the task log.
         self._replay = deque(maxlen=16)
 
     def web_search_provider(self) -> ChatGPTProvider:
         return ChatGPTProvider(self.client, self.model, search_only=True)
+
+    def for_memory_evaluation(self, model: str, effort: str) -> ChatGPTProvider:
+        return ChatGPTProvider(self.client, model, effort=effort)
 
     async def complete(
         self, messages: Sequence[Message], *, tools: Sequence[ToolDefinition] = ()
@@ -211,7 +222,11 @@ class ChatGPTProvider:
                     else {"type": "json_object"}
                 )
             }
-        if preview:
+        if self._effort is not None:
+            # A rejected effort must fail the trial, never retry at the default.
+            preview = None
+            options["reasoning"] = {"effort": self._effort}
+        elif preview:
             options["reasoning"] = {"summary": "auto"}
         try:
             response = await self.client.responses.create(**options)

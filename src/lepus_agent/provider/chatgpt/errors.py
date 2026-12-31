@@ -1,6 +1,10 @@
 """Translate API failures without exposing a response body or credentials."""
 
-from lepus_agent.provider.base import ProviderError, TransientProviderError
+from lepus_agent.provider.base import (
+    ProviderError,
+    SubscriptionLimitExceeded,
+    TransientProviderError,
+)
 
 USAGE_URL = "https://chatgpt.com/settings/usage"
 
@@ -10,7 +14,7 @@ def plan_error(code: str | None, status: int | None = None) -> ProviderError:
         "subscription_sharing_usage_limit_exceeded",
         "subscription_sharing_workplace_individual_usage_limit_exceeded",
     ):
-        return ProviderError(
+        return SubscriptionLimitExceeded(
             f"ChatGPT 套餐或应用额度已达上限，请查看 {USAGE_URL}。未切换到 API。"
         )
     if code == "subscription_sharing_user_not_eligible":
