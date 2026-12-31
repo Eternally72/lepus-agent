@@ -634,9 +634,11 @@ class LepusApp(App[None]):
                     "按 Ctrl+K 管理技能，扫描托管目录请运行 lepus-skill scan"
                 )
                 return
-            self.status.update(
-                "正在处理技能学习请求…" if args.action == "learn" else "正在查看技能…"
-            )
+            status = {
+                "learn": "正在处理技能学习请求…",
+                "index": "正在更新本地技能索引…",
+            }
+            self.status.update(status.get(args.action, "正在查看技能…"))
             task = self._inspect_skill(prompt, args)
         elif request.route == "prompt":
             self.status.update("正在准备对话…")

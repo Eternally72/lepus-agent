@@ -222,6 +222,10 @@ async def suggest(
             from .similarity import related_lessons
 
             matches = await related_lessons(registry, prompt)
+            if not matches:
+                from .catalog import related_description
+
+                matches = await related_description(registry, prompt)
         eligible = []
         for hit in matches:
             if not (snapshot := check(hit)):

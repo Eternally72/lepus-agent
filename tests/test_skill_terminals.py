@@ -81,6 +81,19 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(main(), code, err.getvalue())
         return out.getvalue()
 
+    def test_cli_description_index_is_explicit_and_does_not_contact_the_provider(self):
+        os.environ.clear()
+        self.install()
+        with patch("lepus_agent.shared.embedding.encoder") as model:
+            model.return_value.encode.return_value = ([[1.0] + [0.0] * 383], [0])
+            self.assertIn("已索引 1 项", self.cli("/skills index"))
+            self.cli(stdin="/skills index --clear\n/exit\n")
+            self.assertIn("已清除 1 项", self.cli("/skills index --clear"))
+            self.assertIn("已清除 0 项", self.cli("/skills index --clear"))
+            model.return_value.encode.assert_called_once()
+        self.assertTrue(self.registry.get(GUIDE.name).enabled)
+        self.connect.assert_not_called()
+
     def test_cli_maintenance_respects_denied_tools_and_blocks_piped_changes(self):
         os.environ.clear()
         self.install(
@@ -112,6 +125,7 @@ class SkillTerminalTests(unittest.IsolatedAsyncioTestCase):
             for prompt, expected in (
                 ("/learn inbox", "暂无可见的待审项"),
                 ("/skills check", "已检查 1 项"),
+                ("/skills index --clear", "已清除 0 项"),
                 ("/skills pin project/project-guide v1", "已固定"),
                 ("/skills unpin project/project-guide v1", "已启用"),
                 ("/skills archive project/project-guide v1", "已归档"),

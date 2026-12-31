@@ -138,6 +138,7 @@ MIGRATIONS = (
               AND t.workspace=active_sessions.workspace AND t.data_only=1)""",
     ),
     schedules.ISOLATE_FILE_REPORTS,
+    skills.SKILL_DESCRIPTION_INDEX,
 )
 
 
