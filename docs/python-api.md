@@ -491,6 +491,17 @@ Python 默认 `MemoryPolicy(read="auto", write="explicit")`。收集新轮次时
 2. 在适配器内部管理授权、续期、注销和模型列表。账户列表只返回不含凭据的标识、脱敏名称和授权状态。`connect` 按账户、模型和前后台用途创建 `ModelProvider`。登录地址必须匹配该服务声明的 HTTPS 端点。
 3. 在 `_builtins()` 注册受信任的适配器，登录菜单、命令补全、模型切换和用量入口会使用同一份列表。可用[双服务回归测试](../tests/test_subscriptions.py)检查同名模型、相同账户编号、跨终端切换和旧连接失效。
 
+## 本地技能简介索引
+
+安装[本地 MiniLM](skills.md#本地-minilm)后，可在当前项目中建立[自写技能的简介索引](skills.md#自写技能的简介索引)。
+
+```python
+with api.open_registry(home, workspace=workspace) as registry:
+    count = await api.index_skill_descriptions(registry)
+```
+
+返回已索引的技能总数。传入 `clear=True` 删除本项目的简介向量，返回删除数量。建索引须在事务外执行，编码期间若技能清单发生变化会放弃本次写入。在 `api.run_agent` 中使用 `skill_policy=api.SkillPolicy(activation="auto")` 才会尝试自动推荐。
+
 ## 从已选轮次审核技能
 
 在 `with api.open_registry(home, workspace=workspace) as registry` 内，用
