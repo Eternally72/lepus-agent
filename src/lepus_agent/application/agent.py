@@ -101,13 +101,21 @@ async def run_agent(
     policy = tool_policy if tool_policy is not None else policy
     if type(resumable) is not bool:
         raise ValueError("resumable 必须为布尔值")
-    if policy and policy.data_only:
-        if resumable or resume_number is not None or policy.file_scope:
-            raise ValueError("独立资料分析不使用任务暂存或工作区文件")
+    isolated = policy is not None and (
+        policy.data_only or policy.file_scope is not None
+    )
+    if isolated:
+        if (
+            resumable
+            or resume_number is not None
+            or (policy.data_only and policy.file_scope)
+        ):
+            raise ValueError("独立分析不能使用任务暂存或混合资料来源")
         select_session = False
         memory_policy = replace(memory_policy, read="off", write="off")
         skill_policy = replace(skill_policy, activation="off", learning="off")
-        max_steps = 1
+        if policy.data_only:
+            max_steps = 1
     if resume_number is not None:
         if prompt:
             raise ValueError("恢复任务使用原问题，不能同时传入新问题")
@@ -130,7 +138,7 @@ async def run_agent(
             session, release_writer = stack.enter_context(
                 open_turn_session(home, session_id, workspace)
             )
-            if policy and policy.data_only:
+            if isolated:
                 session.isolate()
             if resume_number is not None:
                 journal = Journal.restore(

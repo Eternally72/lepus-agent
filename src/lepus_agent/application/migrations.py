@@ -137,6 +137,7 @@ MIGRATIONS = (
               SELECT 1 FROM turns t WHERE t.session_id=active_sessions.session_id
               AND t.workspace=active_sessions.workspace AND t.data_only=1)""",
     ),
+    schedules.ISOLATE_FILE_REPORTS,
 )
 
 

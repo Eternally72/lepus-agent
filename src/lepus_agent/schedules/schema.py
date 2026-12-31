@@ -133,3 +133,20 @@ EVENTS = (
     """CREATE INDEX event_backlog ON incoming_events(schedule_number,number)
        WHERE body IS NOT NULL""",
 )
+
+
+# A watch used to be an ordinary selectable session. Leave any subsequent
+# user conversation intact, including its original turn numbering.
+ISOLATE_FILE_REPORTS = (
+    """UPDATE turns AS t SET data_only=1 WHERE (t.workspace,t.session_id,t.turn_id) IN (
+          SELECT s.workspace,r.session_id,(SELECT e.turn_id FROM run_events e
+             WHERE e.session_id=r.session_id
+               AND e.kind='turn.started' ORDER BY e.id LIMIT 1)
+          FROM schedule_runs r JOIN schedules s ON s.number=r.schedule_number
+          WHERE s.kind='file_task')
+        AND NOT EXISTS (SELECT 1 FROM turns p WHERE p.session_id=t.session_id
+             AND (p.workspace=t.workspace OR p.workspace IS NULL) AND p.id!=t.id)""",
+    """DELETE FROM active_sessions WHERE EXISTS (
+          SELECT 1 FROM turns t WHERE t.session_id=active_sessions.session_id
+          AND t.workspace=active_sessions.workspace AND t.data_only=1)""",
+)

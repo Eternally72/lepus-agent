@@ -134,8 +134,8 @@ async def run_due_schedules(
                 elif item.file:
                     policies = (
                         ToolPolicy(file_scope=item.file),
-                        replace(memory_policy, read="off"),
-                        replace(skill_policy, activation="off"),
+                        memory_policy,
+                        skill_policy,
                     )
                 elif access is not None:
                     policies = restrict_followup(access, workspace, *policies)
