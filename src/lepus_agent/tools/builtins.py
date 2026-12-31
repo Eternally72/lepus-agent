@@ -48,7 +48,7 @@ def build_tools(
         or engine.policy.write == "explicit"
         or (engine.policy.write == "auto" and engine.policy.collects_sessions)
     ):
-        tools.append(memory_tool(memory))
+        tools.append(memory_tool(memory, engine))
     if engine is not None:
         tools.extend(summary_tools(engine))
     if policy and policy.overrides:

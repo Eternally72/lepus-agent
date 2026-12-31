@@ -1,15 +1,82 @@
+"""Bind memory tools and keep their receipts out of later model requests."""
+
+import json
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from lepus_agent.memory.session_index import headings, outline, related
+from lepus_agent.provider.base import AssistantMessage, Message
 
-from .base import Permission, Tool, ToolDefinition
+from .base import Permission, Tool, ToolCall, ToolDefinition, ToolResult
 
 if TYPE_CHECKING:
     from lepus_agent.memory.engine import MemoryEngine
     from lepus_agent.memory.notes import MemoryStore
 
 
-def memory_tool(store: MemoryStore) -> Tool:
+def chat_history(messages: Sequence[Message]) -> list[Message]:
+    """Memory tool receipts are turn-scoped. Keep full pairs for other tools."""
+    visible = []
+    hidden = set()
+    for message in messages:
+        if isinstance(message, AssistantMessage):
+            # Providers can reuse call ids in different replies.
+            hidden = {
+                c.id
+                for c in message.tool_calls
+                if c.name in {"memory_search", "memory", "memory_write"}
+            }
+            if hidden:
+                kept = tuple(c for c in message.tool_calls if c.id not in hidden)
+                if not kept:
+                    continue
+                message = replace(message, tool_calls=kept)
+        elif isinstance(message, ToolResult) and message.tool_call_id in hidden:
+            continue
+        visible.append(message)
+    return visible
+
+
+def _edit_receipt(call: ToolCall) -> ToolCall:
+    if call.name != "memory":
+        return call
+    try:
+        args = json.loads(call.arguments)
+    except ValueError, RecursionError:
+        return replace(call, arguments="{}")
+    if not isinstance(args, dict):
+        return replace(call, arguments="{}")
+    return replace(
+        call,
+        arguments=json.dumps({k: args[k] for k in ("target", "action") if k in args}),
+    )
+
+
+def after_note_edit(
+    messages: Sequence[Message], expired: set[str]
+) -> Sequence[Message]:
+    """Do not resend an obsolete note as a lookup result or edit argument."""
+    if not expired:
+        return messages
+    visible = []
+    lookups = set()
+    for message in messages:
+        if (
+            isinstance(message, ToolResult)
+            and message.tool_call_id in lookups
+            and message.content in expired
+        ):
+            message = replace(message, content="笔记已更新。")
+        elif isinstance(message, AssistantMessage) and message.tool_calls:
+            lookups = {c.id for c in message.tool_calls if c.name == "memory_search"}
+            calls = tuple(_edit_receipt(c) for c in message.tool_calls)
+            message = replace(message, tool_calls=calls)
+        visible.append(message)
+    return visible
+
+
+def memory_tool(store: MemoryStore, engine: MemoryEngine | None = None) -> Tool:
     return Tool(
         ToolDefinition(
             name="memory",
@@ -32,7 +99,7 @@ def memory_tool(store: MemoryStore) -> Tool:
                 "additionalProperties": False,
             },
         ),
-        store.update,
+        engine.edit_note if engine else store.update,
         effect="write",
     )
 

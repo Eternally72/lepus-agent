@@ -108,6 +108,85 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("拒绝", result[1].args[0][-1].content)
         approve.assert_not_awaited()
 
+    async def test_memory_tool_details_are_local_after_the_turn_even_when_resuming_chat(
+        self,
+    ):
+        note = MemoryStore(self.home / "memories")
+        note.update("user", "add", "活动地点是南塔会馆")
+        lookup = ToolCall("private", "memory_search", '{"query":"USER.md"}')
+        echo = ToolCall("echo", "echo", '{"text":"public-receipt"}')
+        calls = await self.send(
+            AssistantMessage(tool_calls=(lookup, echo)), session_id="replay"
+        )
+        self.assertIn("南塔会馆", str(calls[1].args[0]))
+        note.update("user", "remove", old_text="活动地点是南塔会馆")
+        replay = await self.send(
+            session_id="replay", memory_policy=MemoryPolicy(read="off")
+        )
+        messages = replay[0].args[0]
+        self.assertNotIn("南塔会馆", str(messages))
+        self.assertNotIn("memory_search", str(messages))
+        self.assertIn("public-receipt", str(messages))
+        with open_session(self.home, "replay", self.workspace) as session:
+            self.assertIn("南塔会馆", str(session.load()))
+
+    async def test_read_then_approved_note_edit_completes_without_replaying_old_note(
+        self,
+    ):
+        note = MemoryStore(self.home / "memories")
+        note.update("user", "add", "回答首选 AsterTXT")
+        approve = AsyncMock(return_value=True)
+        calls = await self.send(
+            request("memory_search", query="USER.md"),
+            AssistantMessage(
+                tool_calls=(
+                    ToolCall(
+                        "edit",
+                        "memory",
+                        json.dumps(
+                            {
+                                "target": "user",
+                                "action": "replace",
+                                "old_text": "回答首选 AsterTXT",
+                                "content": "回答首选 FrostPDF",
+                            }
+                        ),
+                    ),
+                )
+            ),
+            memory_policy=MemoryPolicy(read="manual"),
+            tool_policy=ToolPolicy(confirm=approve),
+            session_id="edit",
+        )
+        self.assertEqual(note.read("user"), "回答首选 FrostPDF")
+        self.assertEqual(approve.await_count, 2)
+        self.assertIn("AsterTXT", str(calls[1].args[0]))
+        self.assertNotIn("AsterTXT", str(calls[2].args[0]))
+        replay = await self.send(session_id="edit")
+        self.assertNotIn("AsterTXT", str(replay[0].args[0]))
+        self.assertIn("FrostPDF", str(replay[0].args[0]))
+
+    async def test_external_write_during_approval_is_not_mistaken_for_our_edit(self):
+        note = MemoryStore(self.home / "memories")
+        note.update("user", "add", "保留这一项")
+
+        async def approve(call):
+            if call.name == "memory":
+                # Another editor appends an entry but leaves old_text intact.
+                note.update("user", "add", "在审批期间补充")
+            return True
+
+        with self.assertRaisesRegex(ValueError, "记忆发生变化"):
+            await self.send(
+                request("memory_search", query="USER.md"),
+                request(
+                    "memory", action="remove", target="user", old_text="保留这一项"
+                ),
+                memory_policy=MemoryPolicy(read="manual"),
+                tool_policy=ToolPolicy(confirm=approve),
+            )
+        self.assertEqual(note.read("user"), "保留这一项\n§\n在审批期间补充")
+
     def test_optional_memory_cannot_displace_recent_exchange(self):
         system = TextMessage("system", "policy")
         history = [TextMessage("user", "question"), AssistantMessage("answer")]

@@ -35,6 +35,7 @@ from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.tasks.snapshots import MAX_BYTES, Journal, task_target
 from lepus_agent.tools import ToolPolicy, build_tools
 from lepus_agent.tools.base import Permission, ToolResultSink
+from lepus_agent.tools.memory import after_note_edit
 from lepus_agent.tools.search import AUTO_SEARCH
 from lepus_agent.tracing import Observer, Trace
 
@@ -295,6 +296,9 @@ async def run_agent(
                 cache_history=memory_policy.cache_history,
                 planned_references=memory.planned,
                 on_injected=memory.track_injected,
+                request_view=lambda messages: after_note_edit(
+                    messages, memory.superseded_notes
+                ),
                 summary=recorder.summary,
                 budget=budget,
                 events=events,

@@ -450,6 +450,50 @@ class SessionIndexTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("潮白河", both[0].content)
         self.assertIn("嘉兴", both[0].content)
 
+    async def test_lookup_can_follow_two_new_clues_without_access_to_transcripts(self):
+        rows = (
+            ("项目归档", "结绳项目邀请了归途剧团。"),
+            ("节目单", "归途剧团正在复排《鹤声》。"),
+            ("首演消息", "《鹤声》的首演地是丹阳。"),
+        )
+        for sid, (title, text) in enumerate(rows):
+            await self.ask("原文编号" + str(sid) + "：" + text, sid=f"source-{sid}")
+            await self.organize(paragraph(title, text, ""))
+
+        requests = []
+
+        async def lookup(messages, *, tools):
+            body = "\n".join(m.content or "" for m in messages)
+            self.assertNotIn("原文编号", body)
+            requests.append(body)
+            if len(requests) == 1:
+                self.assertNotIn("鹤声", body)
+                self.assertNotIn("丹阳", body)
+                query = body.split("结绳项目邀请了")[1].split("。")[0]
+            elif len(requests) == 2:
+                self.assertNotIn("丹阳", body)
+                query = messages[-1].content.split("复排《")[1].split("》")[0]
+            else:
+                self.assertFalse(tools)
+                return api.AssistantMessage(
+                    messages[-1].content.split("首演地是")[1].split("。")[0]
+                )
+            call = ToolCall(
+                str(len(requests)), "memory_search", json.dumps({"query": query})
+            )
+            return api.AssistantMessage(tool_calls=(call,))
+
+        answer = await api.run_agent(
+            "结绳邀请的团队演的那部戏，最初在哪儿上演？",
+            Mock(complete=lookup),
+            session_id="query",
+            memory_policy=api.MemoryPolicy(write="off"),
+            max_steps=3,
+            **self.scope,
+        )
+        self.assertEqual(answer, "丹阳")
+        self.assertEqual(len(requests), 3)
+
     async def test_withdrawn_search_result_cannot_reenter_the_next_request(self):
         await self.ask("天文台预约在周六。")
         await self.organize()

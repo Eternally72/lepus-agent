@@ -66,8 +66,6 @@ class AgentMemoryTests(unittest.IsolatedAsyncioTestCase):
             messages[1:],
             [
                 TextMessage("user", "记住偏好"),
-                request,
-                result,
                 final,
                 TextMessage("user", "继续"),
             ],

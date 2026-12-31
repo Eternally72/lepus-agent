@@ -22,6 +22,7 @@ from lepus_agent.sessions.summary import summarize_prefix
 from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tasks.history import current_verification
 from lepus_agent.tasks.verification import Verification
+from lepus_agent.tools.memory import chat_history
 
 from .session import AgentSession
 
@@ -100,14 +101,14 @@ class TurnRecorder:
         """Read history and sources from the same snapshot before the model await."""
         session = self.session
         if not self.track_sources:
-            return session.load()
+            return chat_history(session.load())
         with new_transaction(session.db, write=False):
             messages = session.load()
             if messages:
                 self._sources = capture_replay(
                     session.db, session.session_id, session.workspace, REPLAY_TURNS
                 )
-            return messages
+            return chat_history(messages)
 
     def summary(self, count: int) -> str:
         return summarize_prefix(self.session, count)

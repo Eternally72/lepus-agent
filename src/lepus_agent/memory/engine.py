@@ -39,6 +39,7 @@ class MemoryEngine:
         self.lookups: set[int] = set()
         self.note_reads: dict[str, str] = {}
         self.quotes: set[tuple[int, str]] = set()
+        self.superseded_notes: set[str] = set()
 
     def prepare(self, prompt: str) -> None:
         self.fixed.clear()
@@ -46,6 +47,7 @@ class MemoryEngine:
         self.quotes.clear()
         self.lookups.clear()
         self.note_reads.clear()
+        self.superseded_notes.clear()
         self.index = IndexPlan()
         if self.policy.read != "auto":
             return
@@ -82,9 +84,21 @@ class MemoryEngine:
 
     def read_note(self, target: str) -> str:
         text = self.notes.read(target, bounded=True)
-        if text:
-            self.note_reads.setdefault(target, text)
+        self.note_reads.setdefault(target, text)
         return text
+
+    def edit_note(
+        self, target: str, action: str, content: str = "", old_text: str = ""
+    ) -> str:
+        """Consume the prior read only after our approved edit succeeded under the lock."""
+        expected = self.note_reads.get(target, self.fixed.get(target))
+        result = self.notes.update(target, action, content, old_text, expected=expected)
+        if previous := self.note_reads.pop(target, None):
+            self.superseded_notes.add(previous)
+        if old_text:
+            self.superseded_notes.add(old_text)
+        self.fixed.pop(target, None)
+        return result
 
     def track_search(self, items: Sequence[SessionSummary]) -> None:
         for item in items:
