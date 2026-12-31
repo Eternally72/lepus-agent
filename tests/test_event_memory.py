@@ -226,6 +226,32 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s.quote for s in card.evidence], [first, update])
         self.assertEqual(set(card.entities), {("project", "织云"), ("place", "南馆")})
 
+    async def test_project_marker_in_subject_keeps_one_event_across_updates(self):
+        texts = [
+            "帆桥项目的展览设在南馆，目前正在筹备。",
+            "继续上次的帆桥项目展览，纸票已印好。",
+            "帆桥项目的这次展览已经完成。",
+        ]
+        for i, subject in enumerate(["展览", "帆桥项目展览", "帆桥项目的这次展览"]):
+            await self.say(texts[i])
+            await self.organize(
+                {
+                    "title": "帆桥展览",
+                    "kind": "event",
+                    "summary": texts[i],
+                    "sources": list(range(1, i + 2)),
+                    "continues": list(range(1, i + 1)),
+                    "state": "completed" if i == 2 else "ongoing",
+                    "subject": subject,
+                    "entities": [{"type": "project", "name": "帆桥项目"}],
+                }
+            )
+            self.now += 3600
+        [card] = (await self.view()).sessions[0].cards
+        self.assertEqual((card.revision, card.state), (3, "completed"))
+        self.assertEqual([s.quote for s in card.evidence], texts)
+        self.assertEqual(card.entities, (("project", "帆桥"),))
+
     async def test_a_completed_step_is_not_the_end_of_the_parent_event(self):
         base = {
             "title": "鹿港展览",
@@ -929,6 +955,7 @@ class EventMemoryTests(unittest.IsolatedAsyncioTestCase):
     ):
         for sid, second, subject in [
             ("scope", "云塔项目的发布会正在筹备。", "发布会"),
+            ("full-name", "云塔项目的本次展览正在筹备。", "云塔项目的本次展览"),
             ("time", "2026年4月8日云塔项目的培训正在筹备。", "培训"),
         ]:
             first = "2026年4月1日云塔项目的培训正在筹备。"
