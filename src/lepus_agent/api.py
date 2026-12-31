@@ -20,6 +20,10 @@ from .config import Settings
 from .core.context import ContextBudget, ContextBudgetExceeded
 from .core.loop import StepLimitExceeded, ToolLoopDetected, TurnResult, run_turn
 from .events import RunEvent
+from .learning.impact import (
+    TaskLearningImpact,
+    task_learning_impact,
+)
 from .memory.engine import MemoryEngine
 from .memory.lifecycle import Signals, assess
 from .memory.policy import ExtractionConfig, MemoryPolicy, RetrievalConfig
@@ -193,6 +197,7 @@ __all__ = [
     "StreamDelta",
     "SubscriptionLimitExceeded",
     "Task",
+    "TaskLearningImpact",
     "TaskPaused",
     "TextBrowser",
     "TextMessage",
@@ -290,6 +295,7 @@ __all__ = [
     "sleep_runtime",
     "stop_runtime",
     "suggest_workflows",
+    "task_learning_impact",
     "token_balance",
     "tool_grants",
     "usage_summary",

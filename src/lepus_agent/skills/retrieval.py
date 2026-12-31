@@ -110,9 +110,9 @@ def unique_label(registry: SkillRegistry, query: str) -> SkillMatch | None:
         return None
     expression = " OR ".join(f'"{word}"' for word in sorted(tokens))
     rows = registry.db.execute(
-        """SELECT s.id FROM skill_fts JOIN skills s ON s.id=skill_fts.rowid
+        f"""SELECT s.id FROM skill_fts JOIN skills s ON s.id=skill_fts.rowid
            WHERE skill_fts MATCH ? AND s.workspace IN ('',?)
-             AND s.enabled=1 AND s.status='ready' LIMIT ?""",
+             AND s.enabled=1 AND s.status='ready' AND NOT {registry.hold_expression} LIMIT ?""",
         (
             "{name aliases} : (" + expression + ")",
             registry.workspace,
@@ -148,11 +148,11 @@ def search_skills(
     expression = " OR ".join(f'"{word}"' for word in sorted(words))
     prefix = normalize(category or "").strip("/")
     rows = registry.db.execute(
-        """SELECT s.id, skill_fts.conditions, skill_fts.body
+        f"""SELECT s.id, skill_fts.conditions, skill_fts.body
            FROM skill_fts JOIN skills s ON s.id=skill_fts.rowid
            JOIN skill_versions v ON v.skill_id=s.id AND v.version=s.version
            WHERE skill_fts MATCH :expression AND s.workspace IN ('',:workspace) AND s.enabled=1
-             AND s.status='ready'
+             AND s.status='ready' AND NOT {registry.hold_expression}
              AND (:prefix='' OR EXISTS (
                 SELECT 1 FROM json_each(v.categories)
                 WHERE instr(lower(trim(value,'/')) || '/', :prefix || '/')=1))

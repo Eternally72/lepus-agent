@@ -126,6 +126,7 @@ MIGRATIONS = (
     schedules.RUN_LIMITS,
     schedules.ALERTS,
     schedules.EVENTS,
+    lineage.FEEDBACK_HOLDS,
 )
 
 

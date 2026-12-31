@@ -7,6 +7,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
 
+from lepus_agent import api
 from lepus_agent.application import migrations
 from lepus_agent.core.agent import run_agent
 from lepus_agent.memory.store import AtomicStore
@@ -462,6 +463,30 @@ class RolloutTests(CandidateFixture, unittest.IsolatedAsyncioTestCase):
         self.registry.set_enabled(REF, True, version=2)
         self.assertIsNone(check_feedback(self.registry, last, self.policy.skills))
         self.assertTrue(self.registry.get(REF).enabled)
+
+    async def test_task_feedback_follows_loaded_ancestors_but_not_restored_base(self):
+        await self.ready()
+        self.publish()
+        await self.send("$checklist 归档材料", session="report")
+        await create_draft(
+            self.registry, from_turns(self.registry, "report", "last"), name="handoff"
+        )
+        proposal = preview_release(self.registry, "draft/1")
+        publish_release(self.registry, "draft/1", proposal.confirmation)
+        self.registry.set_enabled("project/handoff", True, version=1)
+        scope = {"home": self.home, "workspace": self.root}
+        api.record_task_feedback(1, "unhelpful", **scope)
+        self.assertFalse(self.registry.list())
+        with self.assertRaisesRegex(ValueError, "示范"):
+            from_turns(self.registry, "report", "last")
+        self.registry.rollback(REF, 1, version=2)
+        self.registry.set_enabled(REF, True, version=3)
+        self.assertEqual(self.registry.resolve(REF).version, 3)
+        self.assertTrue(self.registry.get("project/handoff").held)
+        with self.assertRaisesRegex(ValueError, "示范"):
+            self.registry.rollback(REF, 2, version=3)
+        api.record_task_feedback(1, None, **scope)
+        self.assertEqual(len(self.registry.list()), 2)
 
     async def test_feedback_after_manual_rollback_cannot_disable_a_newer_version(self):
         await self.ready()

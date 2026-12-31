@@ -326,6 +326,10 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.complete.reset_mock()
         self.assertIn("无帮助", self.cli("/task feedback 1 unhelpful")[1])
         self.assertIn("评价无帮助", self.cli("/tasks 1")[1])
+        impact = self.cli("/task impact #1")[1]
+        self.assertIn("示范已暂停", impact)
+        self.assertIn("会话摘要", impact)
+        self.assertNotIn("今天读什么", impact)
         self.assertEqual(self.cli("/task feedback #1 clear")[0], 0)
         self.assertNotIn("评价无帮助", self.cli("/tasks")[1])
         self.assertNotEqual(self.cli("/task feedback 1 ok")[0], 0)
@@ -339,6 +343,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await api.run_agent("private", Scenario(), home=self.home, workspace=Path.cwd())
         menu = Menu("tui", self.home)
         for prefix, expected in [
+            ("/task impact ", ["1"]),
             ("/task feedback ", ["1"]),
             ("/task feedback #1 ", ["helpful", "unhelpful", "clear"]),
             ("/task feedback 1 un", ["unhelpful"]),
@@ -352,6 +357,14 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await pilot.pause()
             self.assertIn("有帮助", app.screen.text)
+            await pilot.press("escape")
+            app.editor.load_text("/task impact 1")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("会话摘要", app.screen.text)
+            self.assertIn("技能", app.screen.text)
+            self.assertIn("工作流", app.screen.text)
+            self.assertNotIn("private", app.screen.text)
             self.assertEqual(app.chat.history, [])
         self.assertEqual(
             api.read_task(number=1, home=self.home, workspace=Path.cwd()).feedback,
@@ -645,7 +658,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(menu.key("space"), ("/task ", 6))
         self.assertEqual(
             [item.value for item in menu.items],
-            ["start", "feedback", "pause", "resume", "resolve", "discard"],
+            ["start", "impact", "feedback", "pause", "resume", "resolve", "discard"],
         )
         menu.update("/task res", 9)
         self.assertEqual(menu.key("tab"), ("/task resume", 12))

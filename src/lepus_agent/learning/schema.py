@@ -130,3 +130,49 @@ TASK_FEEDBACK = (
        WHERE t.feedback='unhelpful' AND NOT EXISTS (
          SELECT 1 FROM skill_invalid_turns i WHERE i.turn_id IN (o.turn_id,o.anchor_turn_id))""",
 )
+
+# Reversible holds are distinct from deletion and user-controlled enablement.
+# Materialize the immutable draft provenance once at publication. Normal skill
+# selection must not walk every draft or reparse its JSON on each model step.
+FEEDBACK_HOLDS = (
+    # A rating is reversible until explicitly cleared. Permanent withdrawal
+    # has independent checks and must never revive a sibling demonstration.
+    "DROP VIEW learning_rejected_tasks",
+    """CREATE VIEW learning_rejected_tasks AS
+       SELECT t.number,o.workspace,o.session_id,o.task_id FROM task_checkpoints t
+       JOIN skill_observed_turns o USING(turn_id,workspace)
+       WHERE t.feedback='unhelpful'""",
+    """CREATE TABLE learning_release_inputs (
+         release_id INTEGER NOT NULL REFERENCES skill_releases(id) ON DELETE CASCADE,
+         turn_id TEXT NOT NULL, PRIMARY KEY(release_id,turn_id)
+       ) WITHOUT ROWID""",
+    "CREATE INDEX learning_inputs_by_turn ON learning_release_inputs(turn_id)",
+    """INSERT INTO learning_release_inputs
+       SELECT r.id,d.turn_id FROM skill_releases r JOIN skill_draft_turns d USING(draft_id)
+       WHERE d.turn_id IS NOT NULL""",
+    """CREATE TRIGGER learning_release_sources AFTER INSERT ON skill_releases
+       WHEN new.draft_id IS NOT NULL
+       BEGIN
+         INSERT INTO learning_release_inputs
+         SELECT new.id,turn_id FROM skill_draft_turns
+         WHERE draft_id=new.draft_id AND turn_id IS NOT NULL;
+       END""",
+    """CREATE VIEW learning_skill_sources AS
+       SELECT r.skill_id,v.version,i.turn_id FROM learning_release_inputs i
+       JOIN skill_releases r ON r.id=i.release_id
+       JOIN skill_versions v ON v.skill_id=r.skill_id AND v.version>=r.version
+       UNION ALL SELECT skill_id,version,turn_id FROM skill_rollout_inputs""",
+    # Also cover explicitly selected turns whose author opted out of automatic
+    # observation. Only observed retries of that same task share its rating.
+    """CREATE VIEW learning_rejected_turns AS
+       SELECT workspace,number,turn_id FROM task_checkpoints WHERE feedback='unhelpful'
+       UNION ALL SELECT r.workspace,r.number,o.turn_id FROM learning_rejected_tasks r
+       JOIN skill_observed_turns o USING(workspace,session_id,task_id)""",
+    """CREATE VIEW learning_held_versions AS
+       SELECT skill_id,version FROM learning_skill_sources
+       WHERE turn_id IN (SELECT turn_id FROM learning_rejected_turns)""",
+    """CREATE VIEW learning_held_turns AS
+       SELECT turn_id FROM learning_rejected_turns
+       UNION ALL SELECT turn_id FROM skill_usage WHERE loaded_step IS NOT NULL
+         AND (skill_id,skill_version) IN (SELECT skill_id,version FROM learning_held_versions)""",
+)

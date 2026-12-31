@@ -46,6 +46,7 @@ _GROUPS = {
     },
     "/task": {
         "start": "开始可恢复任务 问题",
+        "impact": "查看关联的摘要、技能和工作流 编号",
         "feedback": "评价任务结果 编号 helpful|unhelpful|clear",
         "pause": "暂停任务 编号",
         "resume": "恢复任务 编号",

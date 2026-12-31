@@ -182,14 +182,18 @@ def bind_summary_quotes(
             )
 
 
-def rejected_demonstrations(db: sqlite3.Connection, workspace: str) -> set[str]:
+def rejected_demonstrations(
+    db: sqlite3.Connection, workspace: str
+) -> set[tuple[str, str]]:
     """A retry shares the same observed task. Never infer a rating for its skill."""
-    if schema_version(db) < 73:
+    version = schema_version(db)
+    if version < 73:
         return set()
-    return {
-        key
-        for (key,) in db.execute(
-            "SELECT task_id FROM learning_rejected_tasks WHERE workspace=?",
-            (workspace,),
+    source = "learning_rejected_tasks"
+    if version >= 77:
+        source = "skill_observed_turns JOIN learning_held_turns USING(turn_id)"
+    return set(
+        db.execute(
+            f"SELECT session_id,task_id FROM {source} WHERE workspace=?", (workspace,)
         )
-    }
+    )

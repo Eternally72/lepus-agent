@@ -29,6 +29,10 @@ def matches(item: SkillInfo, query: str) -> bool:
 
 def state_label(item: SkillInfo) -> str:
     state = "已归档" if item.archived else "已启用" if item.enabled else "未启用"
+    if item.held:
+        state = "来源示范收到负面评价，已暂停" + (
+            " · 已停用" if not item.enabled else ""
+        )
     if item.pinned:
         state += " · 已固定"
     if item.importance is not None:
@@ -72,6 +76,9 @@ def show(registry: SkillRegistry, ref: str, version: int | None = None) -> str:
         f"维护者   {item.owner}  ·  本版 {snap.author} · {snap.reason}",
         f"SKILL.md SHA-256   {snap.document.content_hash}",
     ]
+    if item.held:
+        for task in registry.feedback_sources(item.id):
+            lines.append(f"示范收到负面评价   /task impact {task}")
     if registry.db.execute(
         "SELECT 1 FROM skill_overrides WHERE skill_id=? AND version=?",
         (item.id, snap.version),
