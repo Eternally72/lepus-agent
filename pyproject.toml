@@ -25,6 +25,7 @@ dependencies = [
     "pyyaml>=6.0.3,<7",
     "rich>=15,<16",
     "textual>=8.2.8,<9",
+    "tzdata>=2025.2 ; sys_platform == 'win32'",
 ]
 
 [project.urls]

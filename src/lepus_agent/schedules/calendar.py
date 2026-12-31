@@ -7,6 +7,15 @@ from datetime import UTC, datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
+def local_stamp(at: datetime) -> str:
+    """Near year boundaries an otherwise valid UTC instant can overflow locally."""
+    try:
+        at = at.astimezone()
+    except OverflowError, OSError, ValueError:
+        pass
+    return at.isoformat(sep=" ", timespec="seconds")
+
+
 @dataclass(frozen=True)
 class Daily:
     clock: str
@@ -48,10 +57,10 @@ class Daily:
     ) -> float:
         """The first fold wins. Skip a missing local time instead of firing early."""
         zone = self._zone()
-        day = datetime.fromtimestamp(stamp, UTC).astimezone(zone).date()
         direction = -1 if previous else 1
         clock = time.fromisoformat(self.clock)
         try:
+            day = datetime.fromtimestamp(stamp, UTC).astimezone(zone).date()
             for step in range(8):
                 date = day + timedelta(days=direction * step)
                 if self.weekdays and date.weekday() >= 5:

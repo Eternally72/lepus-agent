@@ -125,7 +125,7 @@ def claims_release(text: str, *, creation: bool = False) -> bool:
 # Only direct requests to change a file activate the extra guard. Instructions,
 # quoted examples and questions about an existing file are normal conversation.
 _ARTIFACT = re.compile(
-    r"文件|目录|工作区|文件夹|[\w-]+\.[a-z0-9]{1,12}(?![a-z0-9])|\b(?:file|folder|directory|workspace)\b",
+    r"文件|目录|工作区|文件夹|[\w-]+\.[a-z][a-z0-9]{0,11}(?![a-z0-9])|\b(?:file|folder|directory|workspace)\b",
     re.IGNORECASE,
 )
 _CHANGE = re.compile(

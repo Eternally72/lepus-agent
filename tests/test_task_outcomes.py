@@ -82,6 +82,8 @@ class OutcomeTests(unittest.IsolatedAsyncioTestCase):
             ("清单.md 以前改过吗？", "清单.md 已经更新过了。"),
             ("写一个保存文件的示例", 'print("已写入日志.txt")'),
             ("哪些测试失败了？", "部分测试失败了。"),
+            ("把估计更新到 2.5 倍", "已更新为 2.5 倍。"),
+            ("Update the budget from 1.5 to 2.25", "Done"),
         ):
             answer = await api.run_agent(prompt, Report(text), **self.options)
             self.assertEqual(answer, text)

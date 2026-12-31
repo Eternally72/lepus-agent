@@ -13,6 +13,7 @@ from time import time
 from uuid import uuid4
 
 from lepus_agent.application.migrations import validate_home
+from lepus_agent.schedules.calendar import local_stamp
 from lepus_agent.schedules.requests import parse_interval
 from lepus_agent.schedules.runtime import (
     RuntimeStatus,
@@ -44,15 +45,11 @@ def describe(status: RuntimeStatus) -> str:
     if status.busy and status.state != "busy":
         parts.append("本次任务结束后生效")
     if status.wake_at:
-        parts.append(
-            "唤醒时间 " + status.wake_at.astimezone().isoformat(timespec="seconds")
-        )
+        parts.append("唤醒时间 " + local_stamp(status.wake_at))
     if status.active_plans or status.paused_plans:
         parts.extend([f"已启用 {status.active_plans}", f"暂停 {status.paused_plans}"])
     if status.next_at:
-        parts.append(
-            "下次 " + status.next_at.astimezone().isoformat(timespec="seconds")
-        )
+        parts.append("下次 " + local_stamp(status.next_at))
     if status.unread:
         parts.append(f"未读 {status.unread} · /inbox")
     return " · ".join(parts)

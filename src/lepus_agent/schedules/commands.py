@@ -1,7 +1,6 @@
 """Local command parsing and presentation shared by both terminals."""
 
 import re
-from datetime import datetime
 from pathlib import Path
 
 from lepus_agent.application.schedule_history import (
@@ -14,6 +13,7 @@ from lepus_agent.application.schedule_history import (
 )
 from lepus_agent.tools import ToolPolicy
 
+from .calendar import local_stamp
 from .requests import parse_request
 from .store import (
     Schedule,
@@ -81,16 +81,8 @@ def _number(token: str) -> int:
     return int(token.removeprefix("#"))
 
 
-def _stamp(at: datetime) -> str:
-    try:
-        local = at.astimezone()
-    except OverflowError, OSError, ValueError:
-        local = at
-    return local.isoformat(sep=" ", timespec="seconds")
-
-
 def _summary(plan: Schedule) -> str:
-    when = f" · 下次 {_stamp(plan.next_at)}" if plan.next_at else ""
+    when = f" · 下次 {local_stamp(plan.next_at)}" if plan.next_at else ""
     interval = "单次只读跟进" if plan.followup and plan.kind != "reminder" else "单次"
     if seconds := plan.interval_seconds:
         for scale, label in [(86400, "天"), (3600, "小时"), (60, "分钟"), (1, "秒")]:
@@ -126,7 +118,7 @@ def run_summary(run: ScheduleRun) -> str:
     if run.status == "review" and run.task_number:
         task = f" · /task resume {run.task_number} 核对 · /task discard {run.task_number} 放弃"
     status = _OUTCOMES.get(run.outcome, _RUNS[run.status])
-    return f"计划 #{run.schedule_number} · {_stamp(run.due_at)} · {status}{task}"
+    return f"计划 #{run.schedule_number} · {local_stamp(run.due_at)} · {status}{task}"
 
 
 def open_notice(home: Path, workspace: Path, token: str) -> tuple[ScheduleNotice, str]:

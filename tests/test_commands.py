@@ -94,6 +94,34 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         )
         self.complete.assert_not_awaited()
 
+    def test_plan_flags_do_not_hide_terminal_permissions(self):
+        Path("notes.txt").write_text("v1")
+        deny = ["--tool-permission", "read_file=deny"]
+        watch = ["schedule", "on-change", "15m", "notes.txt", "--then", "整理"]
+        for argv in [deny + watch, watch + deny]:
+            with self.assertLogs("lepus", level="ERROR") as errors:
+                code, _, _ = self.cli(*argv)
+            self.assertNotEqual(code, 0)
+            self.assertIn("只读权限", errors.output[0])
+        self.assertIn("暂无计划", self.cli("schedule", "list")[1])
+        code, _, _ = self.cli(
+            "--tools",
+            "none",
+            "/remind",
+            "daily",
+            "08:00",
+            "--tz",
+            "UTC",
+            "--runs",
+            "2",
+            "检查 --tool-permission 参数",
+        )
+        self.assertEqual(code, 0)
+        detail = self.cli("schedule", "show", "1")[1]
+        self.assertIn("检查 --tool-permission 参数", detail)
+        self.assertIn("08:00 UTC", detail)
+        self.complete.assert_not_awaited()
+
     def test_deferred_schedule_is_explicit_and_only_resumes_interactively(self):
         from lepus_agent.api import ToolCall
 

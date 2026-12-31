@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import json
 import logging
@@ -329,24 +330,30 @@ def _interactive(chat: Conversation, trace: bool, runner: asyncio.Runner) -> int
                 transcript.clear()
 
 
-def main() -> int:
-    parser = terminal_parser("lepus", "输入问题获取一次回答，省略问题进入交互模式。")
+def _arguments(parser: argparse.ArgumentParser) -> argparse.Namespace:
+    parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
+    argv = sys.argv[1:]
+    plans = {"schedule", "/schedule", "remind", "/remind"}
+    if plans.intersection(argv):
+        # Extract terminal options on either side of a plan before joining the
+        # remaining tokens. Quoted text and schedule flags belong to the plan.
+        options, words = parser.parse_known_args(argv)
+        if words and words[0] in plans:
+            options.prompt = "/" + " ".join(words).removeprefix("/")
+            options.arguments = []
+            return options
     parser.add_argument(
         "prompt",
         nargs="?",
         help="问题、login 登录订阅、model 切换模型、logout 退出、setup 配置、runtime 管理运行或 info 查看路径",
     )
-    parser.add_argument("arguments", nargs="*", help="login、logout、model 的可选参数")
-    parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
-    argv = sys.argv[1:]
-    # Keep --tz, --at and --then as schedule syntax for unquoted one-shot commands.
-    if (
-        argv
-        and argv[0].lstrip("/") in {"remind", "schedule"}
-        and argv[0].count("/") <= 1
-    ):
-        argv = ["/" + " ".join(argv).removeprefix("/")]
-    args = parser.parse_args(argv)
+    parser.add_argument("arguments", nargs="*", help="本地命令的可选参数")
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    parser = terminal_parser("lepus", "输入问题获取一次回答，省略问题进入交互模式。")
+    args = _arguments(parser)
     if args.prompt is not None and not args.prompt.strip():
         parser.error("请输入非空问题")
     logging.basicConfig(format="%(name)s: %(message)s")
