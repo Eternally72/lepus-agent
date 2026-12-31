@@ -16,7 +16,7 @@ from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.observability.limits import TokenLimitExceeded, TokenLimits
 from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.provider.base import ModelProvider, ProviderError
-from lepus_agent.schedules.dispatch import claim, due_plans
+from lepus_agent.schedules.dispatch import WorkMode, claim, due_plans
 from lepus_agent.schedules.watch import inspect_change
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.locks import try_exclusive_lock
@@ -61,6 +61,7 @@ async def run_due_schedules(
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
     price: ModelPrice | None = None,
     runtime_id: str | None = None,
+    include_local: bool = True,
 ) -> list[ScheduleRun]:
     """Claim each due task once and local events in small batches. Never prompt."""
     if (
@@ -68,6 +69,8 @@ async def run_due_schedules(
         or max_steps < 1
         or type(detect_loops) is not bool
         or type(record_runs) is not bool
+        or type(include_local) is not bool
+        or (not include_local and provider is None)
     ):
         raise ValueError("调度执行参数无效")
     host = policy or ToolPolicy()
@@ -98,7 +101,10 @@ async def run_due_schedules(
             return []
         recover(db, project)
         results = []
-        for number, kind in due_plans(db, project, cutoff, local_only=provider is None):
+        mode: WorkMode = "all" if include_local else "model"
+        if provider is None:
+            mode = "local"
+        for number, kind in due_plans(db, project, cutoff, mode):
             change = (
                 inspect_change(db, number, workspace, home, unattended)
                 if kind in ("file_task", "file_notice")

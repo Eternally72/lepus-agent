@@ -29,7 +29,8 @@ def _read(stream: TextIO | None) -> str:
 def manage(
     home: Path, workspace: Path, line: str, *, stdin: TextIO | None = None
 ) -> str:
-    match line.split(maxsplit=4):
+    tokens = line.split(maxsplit=4)
+    match tokens:
         case ["/event"]:
             return HELP
         case ["/event", "status", raw] if (
@@ -58,6 +59,11 @@ def manage(
         parts.append("未重复入队")
     if item.notice_number:
         parts.append(f"/inbox {item.notice_number}")
+    elif item.paused:
+        parts.append(f"来源已暂停 · /schedule resume {item.schedule_number}")
     elif item.status == "queued":
-        parts.append(f"/event status {item.number}")
+        if tokens[1] == "status":
+            parts.append("用 /runtime status 检查调度，或 /schedule run 处理队列")
+        else:
+            parts.append(f"/event status {item.number}")
     return " · ".join(parts)

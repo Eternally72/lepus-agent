@@ -136,3 +136,38 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         self.time += 100
         await self.run_once()
         self.notify.assert_awaited_once()
+
+    async def test_missing_time_zone_silences_alerts_without_losing_local_delivery(
+        self,
+    ):
+        from unittest.mock import patch
+        from zoneinfo import ZoneInfoNotFoundError
+
+        api.set_notifications(True, **self.scope)
+        api.set_quiet_hours("19:00", "07:00", zone="Asia/Shanghai", **self.scope)
+        self.remind("不会丢")
+        with patch(
+            "lepus_agent.schedules.calendar.ZoneInfo",
+            side_effect=ZoneInfoNotFoundError(),
+        ):
+            await self.run_once()
+            self.notify.assert_not_awaited()
+            status = api.notification_status(**self.scope)
+            self.assertFalse(status.quiet_zone_available)
+            self.assertEqual(status.pending, 1)
+        self.assertEqual(api.read_schedule_notice(1, **self.scope).answer, "不会丢")
+        await self.run_once()
+        self.notify.assert_awaited_once_with(api.DesktopNotice(1, 0))
+
+    async def test_cancelled_desktop_callback_is_not_worker_cancellation(self):
+        import asyncio
+
+        api.set_notifications(True, **self.scope)
+        self.notify.side_effect = asyncio.CancelledError()
+        self.remind("回执不明")
+        await self.run_once()
+        status = api.notification_status(**self.scope)
+        self.assertEqual((status.last_result, status.pending), ("unknown", 0))
+        await self.run_once()
+        self.notify.assert_awaited_once()
+        self.assertEqual(api.read_schedule_notice(1, **self.scope).answer, "回执不明")

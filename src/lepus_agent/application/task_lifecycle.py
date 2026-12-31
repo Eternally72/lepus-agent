@@ -45,20 +45,25 @@ def discard_task(
         _close(db, session, str(workspace.resolve()), journal.turn_id, "discarded")
 
 
-def expire_tasks(db: sqlite3.Connection, home: Path) -> None:
+def expire_tasks(
+    db: sqlite3.Connection, home: Path, *, workspace: str | None = None
+) -> None:
     if schema_version(db) < 33:
         return
     cutoff = time()
     if not db.execute(
-        "SELECT 1 FROM task_snapshots WHERE expires<=? LIMIT 1", (cutoff,)
+        """SELECT 1 FROM task_snapshots s JOIN task_checkpoints t USING(turn_id)
+        WHERE s.expires<=? AND (? IS NULL OR t.workspace=?) LIMIT 1""",
+        (cutoff, workspace, workspace),
     ).fetchone():
         return
     with new_transaction(db, write=True):
         rows = db.execute(
             """SELECT t.workspace,t.lock_name,t.status,t.turn_id,e.session_id
                FROM task_snapshots s JOIN task_checkpoints t USING(turn_id)
-               JOIN run_events e ON e.id=t.last_event WHERE s.expires<=?""",
-            (cutoff,),
+               JOIN run_events e ON e.id=t.last_event WHERE s.expires<=?
+               AND (? IS NULL OR t.workspace=?)""",
+            (cutoff, workspace, workspace),
         ).fetchall()
         for project, lock, status, turn, session in rows:
             if status in {"running", "waiting"} and lock_held(home, lock):

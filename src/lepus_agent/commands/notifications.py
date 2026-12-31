@@ -41,7 +41,11 @@ async def manage(home: Path, workspace: Path, args: list[str]) -> str:
         lines.append("无免打扰时段")
     if status.enabled:
         lines += [f"待提示 {status.pending} 条 · 仅显示数量，内容见 /inbox"]
-        if status.suspended:
+        if not status.quiet_zone_available:
+            lines.append(
+                "无法读取免打扰时区，已暂停桌面提示。请用 /notify quiet 重设时区。"
+            )
+        elif status.suspended:
             lines.append("桌面暂不可用，已暂停提示。检查系统通知后用 /notify on 重试")
         elif status.last_result == "unavailable":
             lines.append("桌面暂不可用，稍后重试")

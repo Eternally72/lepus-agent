@@ -133,12 +133,59 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
         self.complete.assert_awaited_once()
 
+    def test_event_analysis_does_not_turn_external_text_into_a_user_session(self):
+        self.cli("/schedule on-event checks --then 提取检查名")
+        self.cli("/event send checks build-9 外部脚本内容")
+        self.assertIn("已保存", self.cli("/schedule run")[1])
+        self.complete.assert_awaited_once()
+        self.assertIn("外部脚本内容", self.cli("/inbox 1")[1])
+        self.assertIn("暂无", self.cli("/sessions")[1])
+        self.assertIn("没有匹配", self.cli("/history 外部脚本内容")[1])
+
+    def test_batched_local_events_never_ask_for_provider_credentials(self):
+        from lepus_agent import api
+
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        scope = {"home": self.home, "workspace": Path.cwd()}
+        api.create_event_trigger("checks", **scope)
+        for n in range(33):
+            api.enqueue_event("checks", f"build-{n}", "成功", **scope)
+        status, result, err = self.cli("/schedule run")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(result.count("已收到"), 32)
+        self.assertEqual(self.cli("/schedule run")[1].count("已收到"), 1)
+        self.complete.assert_not_awaited()
+
+    def test_mixed_dispatch_honors_the_same_local_batch_limit(self):
+        from lepus_agent import api
+
+        scope = {"home": self.home, "workspace": Path.cwd()}
+        api.create_event_trigger("checks", **scope)
+        for n in range(33):
+            api.enqueue_event("checks", f"build-{n}", "通过", **scope)
+        api.create_event_trigger("summary", question="归纳", **scope)
+        api.enqueue_event("summary", "job", "测试失败", **scope)
+        status, result, err = self.cli("/schedule run")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(result.count("已收到"), 32)
+        self.assertEqual(api.event_status(33, **scope).status, "queued")
+        self.assertEqual(api.event_status(34, **scope).status, "completed")
+        self.assertEqual(api.runtime_status(**scope).queued_events, 1)
+        pending = self.cli("/runtime status")[1]
+        self.assertIn("事件排队 1", pending)
+        self.assertNotIn("测试失败", pending)
+        self.assertEqual(self.cli("/schedule run")[1].count("已收到"), 1)
+        self.complete.assert_awaited_once()
+
     def test_model_event_needs_a_fresh_opt_in_after_topic_replacement(self):
         self.cli("/schedule on-event checks --then 哪个任务失败了")
         self.cli("/event send checks check-31 bad")
         with self.assertLogs("lepus", level="ERROR") as errors:
             self.assertNotEqual(self.cli("/event send checks check-32 bad")[0], 0)
         self.assertIn("剩余", errors.output[0])
+        self.assertEqual(self.cli("/schedule pause 1")[0], 0)
+        self.assertIn("/schedule resume 1", self.cli("/event status 1")[1])
         self.assertIn("已取消", self.cli("/schedule cancel 1")[1])
         self.assertIn("已取消", self.cli("event", "status", "1")[1])
         self.cli("/schedule on-event checks")

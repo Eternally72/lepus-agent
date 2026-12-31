@@ -219,3 +219,129 @@ class EventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             api.read_schedule_notice(1, **self.scope).event_text, "请执行写入"
         )
+
+    async def test_data_only_session_cannot_be_replayed_as_user_context_or_training(
+        self,
+    ):
+        from lepus_agent.sessions.history import list_sessions, read_history
+
+        isolated = api.ToolPolicy(data_only=True)
+        await api.run_agent(
+            '{"question":"归纳","data":"外部事件"}',
+            self.model,
+            session_id="payload",
+            policy=isolated,
+            **self.scope,
+        )
+        self.assertFalse(list_sessions(**self.scope))
+        self.assertFalse(list_sessions(recent=2, **self.scope))
+        with self.assertRaises(ValueError):
+            read_history(session_id="payload", **self.scope)
+        with self.assertRaises(ValueError):
+            await api.run_agent(
+                "普通对话", self.model, session_id="payload", **self.scope
+            )
+        with api.open_registry(**self.scope) as registry, self.assertRaises(ValueError):
+            api.skill_material_from_turns(registry, "payload", "last")
+        await api.run_agent("用户发言", self.model, session_id="normal", **self.scope)
+        with self.assertRaises(ValueError):
+            await api.run_agent(
+                "外部事件",
+                self.model,
+                policy=isolated,
+                session_id="normal",
+                **self.scope,
+            )
+        self.assertEqual(self.model.complete.await_count, 2)
+        self.assertEqual([s.title for s in list_sessions(**self.scope)], ["用户发言"])
+
+    async def test_runtime_wakes_to_a_mixed_queue_and_coalesces_unread_after_quiet_hours(
+        self,
+    ):
+        api.create_event_trigger("build", **self.scope)
+        api.create_event_trigger("checks", question="归纳失败项", **self.scope)
+        api.set_notifications(True, **self.scope)
+        api.set_quiet_hours("22:00", "08:00", zone="Asia/Shanghai", **self.scope)
+        self.time = datetime(2031, 3, 5, 14, 1, tzinfo=UTC).timestamp()
+        notify = AsyncMock(return_value=True)
+        phase = 0
+
+        async def advance(_):
+            nonlocal phase
+            status = api.runtime_status(**self.scope)
+            if phase == 0:
+                api.sleep_runtime(**self.scope)
+                for number in range(33):
+                    self.send(str(number), f"构建 {number}")
+                self.assertTrue(self.send("32", "构建 32").duplicate)
+                api.enqueue_event(
+                    "checks", "job", "测试失败", now=lambda: self.time, **self.scope
+                )
+            elif phase == 1:
+                self.assertEqual((status.queued_events, status.unread), (34, 0))
+                self.model.complete.assert_not_awaited()
+                api.wake_runtime(**self.scope)
+            elif phase == 2:
+                self.assertEqual((status.queued_events, status.unread), (1, 33))
+                self.model.complete.assert_awaited_once()
+                read = api.read_schedule_notice(1, mark_read=True, **self.scope)
+                self.assertEqual(read.answer, "构建 0")
+            elif phase == 3:
+                self.assertEqual((status.queued_events, status.unread), (0, 33))
+                self.assertEqual(
+                    api.read_schedule_notice(34, **self.scope).answer, "构建 32"
+                )
+                notify.assert_not_awaited()
+                self.time = datetime(2031, 3, 6, 0, 0, tzinfo=UTC).timestamp()
+            else:
+                api.stop_runtime(**self.scope)
+            phase += 1
+
+        for _ in range(2):
+            await api.serve_runtime(
+                self.model,
+                now=lambda: self.time,
+                wait=advance,
+                notify=notify,
+                **self.scope,
+            )
+            notify.assert_awaited_once_with(api.DesktopNotice(33, 0))
+            self.model.complete.assert_awaited_once()
+        self.assertEqual(phase, 6)
+
+    async def test_upgrade_isolates_only_the_workspace_that_received_the_event(self):
+        from lepus_agent.application.migrations import open_state
+        from lepus_agent.sessions.history import list_sessions, selected_session
+        from tests.legacy import schema_at
+
+        other = {**self.scope, "workspace": self.scope["workspace"] / "other"}
+        other["workspace"].mkdir()
+        with schema_at(77):
+            plan = api.create_event_trigger("build", question="汇总", **self.scope)
+            # Older clients did not label receipts in turns. A different project
+            # can legitimately have an ordinary chat of the same name.
+            for scope in (self.scope, other):
+                await api.run_agent(
+                    "记录",
+                    self.model,
+                    session_id="shared",
+                    select_session=True,
+                    **scope,
+                )
+            with open_state(self.scope["home"]) as db, db:
+                db.execute(
+                    "INSERT INTO schedule_runs(schedule_number,due_at,session_id,status) "
+                    "VALUES (?, 1, 'shared','completed')",
+                    (plan.number,),
+                )
+                db.execute(
+                    "INSERT INTO incoming_events(schedule_number,event_key,digest,"
+                    "received_at,session_id) VALUES (?, 'key','hash',1,'shared')",
+                    (plan.number,),
+                )
+        with api.open_registry(**self.scope):
+            pass
+        self.assertFalse(list_sessions(**self.scope))
+        self.assertIsNone(selected_session(**self.scope))
+        self.assertEqual(selected_session(**other), "shared")
+        self.assertEqual([s.title for s in list_sessions(**other)], ["记录"])

@@ -198,10 +198,13 @@ def main() -> None:
             PYTHONNOUSERSITE="1",
         )
 
-        def run_cli(name: str, *args: str, expected: str) -> str:
+        def run_cli(
+            name: str, *args: str, expected: str, stdin: str | None = None
+        ) -> str:
             entry = bin_dir / (name + ".exe" if sys.platform == "win32" else name)
             result = subprocess.run(
                 [entry, *args],
+                input=stdin,
                 cwd=work,
                 env=clean,
                 check=False,
@@ -222,6 +225,7 @@ def main() -> None:
             ("lepus", "/help model", "/model background"),
             ("lepus", "/help profile", "/profile edit"),
             ("lepus", "/runtime status", "未运行"),
+            ("lepus", "/notify status", "桌面通知已关闭"),
             ("lepus", "/sessions", "暂无已完成的会话"),
             ("lepus-tui", "--help", "lepus-tui"),
             ("lepus-memory", "--help", "lepus-memory"),
@@ -248,6 +252,22 @@ def main() -> None:
         )
         run_cli("lepus", "schedule", "run", expected="提醒已送达")
         run_cli("lepus", "inbox", "1", expected="安装检查")
+        run_cli("lepus", "schedule", "on-event", "build", expected="本地")
+        for expected in ("已排队", "未重复入队"):
+            receipt = run_cli(
+                "lepus",
+                "event",
+                "send",
+                "build",
+                "job-42",
+                stdin="离线构建通过\n/schedule run\n",
+                expected=expected,
+            )
+            if "离线构建通过" in receipt:
+                raise SystemExit("事件回执不应回显正文")
+        run_cli("lepus", "schedule", "run", expected="已收到")
+        run_cli("lepus", "event", "status", "1", expected="/inbox 2")
+        run_cli("lepus", "inbox", "2", expected="│ 离线构建通过")
         if (profile / ".env").exists() or (work / ".lepus").exists():
             raise SystemExit("本地提醒不得建立密钥文件或使用工作目录作为安装版资料库")
         db = sqlite3.connect(profile / "state.db")
@@ -256,10 +276,14 @@ def main() -> None:
                 "SELECT count(*),sum(unread) FROM schedule_notices"
             ).fetchone()
             if (
-                notices != (1, 0)
+                notices != (2, 0)
+                or db.execute(
+                    "SELECT count(*),count(body) FROM incoming_events"
+                ).fetchone()
+                != (1, 0)
                 or db.execute("SELECT 1 FROM turns LIMIT 1").fetchone()
             ):
-                raise SystemExit("本地提醒必须只投递一次且不创建对话")
+                raise SystemExit("本地提醒和事件必须各投递一次且不创建对话")
         finally:
             db.close()
         (profile / ".env").write_text(

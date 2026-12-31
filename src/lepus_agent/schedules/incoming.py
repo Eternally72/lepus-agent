@@ -27,6 +27,7 @@ class EventReceipt:
     status: str
     notice_number: int | None = None
     duplicate: bool = False
+    paused: bool = False
 
 
 def validate_topic(topic: str) -> None:
@@ -41,7 +42,8 @@ def _receipt(
 ) -> EventReceipt:
     row = db.execute(
         """SELECT i.schedule_number,coalesce(r.status,CASE WHEN i.body IS NULL THEN 'cancelled' ELSE 'queued' END),
-               CASE WHEN r.status!='running' THEN n.number END
+               CASE WHEN r.status!='running' THEN n.number END,
+               s.status='paused' AND i.body IS NOT NULL
         FROM incoming_events i JOIN schedules s ON i.schedule_number=s.number
         LEFT JOIN schedule_runs r ON r.session_id=i.session_id
         LEFT JOIN schedule_notices n ON n.session_id=i.session_id
@@ -50,7 +52,7 @@ def _receipt(
     ).fetchone()
     if not row:
         raise ValueError("本项目没有该事件")
-    return EventReceipt(number, *row, duplicate=duplicate)
+    return EventReceipt(number, *row[:3], duplicate=duplicate, paused=bool(row[3]))
 
 
 def event_status(number: int, *, home: Path, workspace: Path) -> EventReceipt:

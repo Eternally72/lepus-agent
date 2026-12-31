@@ -8,6 +8,7 @@ from pathlib import Path
 from time import time
 
 from lepus_agent.learning.sources import sensitive
+from lepus_agent.sessions.history import require_chat_session
 from lepus_agent.shared.lexical import normalize, query_terms, terms
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import write_transaction
@@ -50,6 +51,7 @@ _TURNS = """WITH scoped AS (
 
 
 def turn_list(registry: SkillRegistry, session_id: str) -> str:
+    require_chat_session(registry.db, session_id, Path(registry.workspace))
     rows = registry.db.execute(
         _TURNS + " FROM scoped JOIN turns USING(id) ORDER BY n DESC LIMIT 20",
         (registry.workspace, session_id),
@@ -83,6 +85,7 @@ def _numbers(selector: str, total: int) -> list[int]:
 
 
 def from_turns(registry: SkillRegistry, session_id: str, selector: str) -> Material:
+    require_chat_session(registry.db, session_id, Path(registry.workspace))
     scope = (registry.workspace, session_id)
     total = registry.db.execute(
         "SELECT count(*) FROM turns WHERE workspace=? AND session_id=?", scope

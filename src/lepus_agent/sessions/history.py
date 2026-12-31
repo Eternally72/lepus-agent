@@ -14,6 +14,7 @@ from lepus_agent.provider.base import (
     replay_fields,
 )
 from lepus_agent.storage.database import open_readonly
+from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import write_transaction
 from lepus_agent.tools.base import ToolCall, ToolResult
 
@@ -71,6 +72,8 @@ def list_sessions(
             timestamp = """(SELECT e.timestamp FROM turns AS last
                 JOIN run_events AS e ON e.turn_id=last.turn_id
                 WHERE last.id=s.last_id AND e.kind='turn.completed' LIMIT 1)"""
+        if schema_version(db) >= 78:
+            scope += " AND data_only=0"
         rows = db.execute(
             f"""
             SELECT s.session_id, substr(json_extract(t.messages, '$[0].content'), 1, 80),
@@ -89,9 +92,24 @@ def list_sessions(
         ]
 
 
+def require_chat_session(
+    db: sqlite3.Connection, session_id: str, workspace: Path | None
+) -> None:
+    if schema_version(db) < 78:
+        return
+    project = str(workspace.resolve()) if workspace is not None else None
+    if db.execute(
+        """SELECT 1 FROM turns WHERE session_id=? AND data_only=1
+        AND (? IS NULL OR workspace IS NULL OR workspace=?) LIMIT 1""",
+        (session_id, project, project),
+    ).fetchone():
+        raise ValueError("独立资料分析不能作为对话继续。请在 /inbox 查看结果。")
+
+
 def _load(
     db: sqlite3.Connection, session_id: str, workspace: Path | None
 ) -> list[Message]:
+    require_chat_session(db, session_id, workspace)
     scope, params = _scope(db, workspace)
     rows = db.execute(
         f"SELECT messages FROM turns WHERE session_id = ? {scope} ORDER BY id DESC LIMIT ?",
@@ -159,6 +177,16 @@ class SessionHistory:
         self.db = db
         self.session_id = session_id
         self.workspace = workspace.resolve() if workspace else None
+        self.data_only = False
+
+    def isolate(self) -> None:
+        """The caller holds the session lock. Never attach external data to a chat."""
+        if self.db.execute(
+            "SELECT 1 FROM turns WHERE session_id=? AND (workspace IS NULL OR workspace=?) LIMIT 1",
+            (self.session_id, str(self.workspace)),
+        ).fetchone():
+            raise ValueError("独立资料分析需要空会话")
+        self.data_only = True
 
     def load(self) -> list[Message]:
         return _load(self.db, self.session_id, self.workspace)
@@ -170,7 +198,7 @@ class SessionHistory:
             [encode_message(message) for message in messages], ensure_ascii=False
         )
         with write_transaction(self.db):
-            self.db.execute(
+            cursor = self.db.execute(
                 "INSERT INTO turns(session_id, messages, turn_id, workspace) VALUES (?, ?, ?, ?)",
                 (
                     self.session_id,
@@ -179,6 +207,10 @@ class SessionHistory:
                     str(self.workspace) if self.workspace else None,
                 ),
             )
+            if self.data_only:
+                self.db.execute(
+                    "UPDATE turns SET data_only=1 WHERE id=?", (cursor.lastrowid,)
+                )
 
 
 def selected_session(home: Path, workspace: Path) -> str | None:
@@ -200,6 +232,7 @@ def selected_session(home: Path, workspace: Path) -> str | None:
 
 def select_session(db: sqlite3.Connection, workspace: Path, session_id: str) -> None:
     with write_transaction(db):
+        require_chat_session(db, session_id, workspace)
         db.execute(
             """INSERT INTO active_sessions(workspace,session_id) VALUES(?,?)
             ON CONFLICT(workspace) DO UPDATE SET session_id=excluded.session_id""",

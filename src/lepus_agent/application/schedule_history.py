@@ -7,6 +7,7 @@ from pathlib import Path
 from time import time
 
 from lepus_agent.observability.scope import scope_key
+from lepus_agent.schedules.dispatch import WorkMode, eligibility
 from lepus_agent.schedules.store import validate_number
 from lepus_agent.schedules.watch import acknowledge
 from lepus_agent.sessions.history import read_answer
@@ -285,26 +286,30 @@ def schedule_result(
 
 
 def has_work(
-    home: Path, workspace: Path, cutoff: float, *, local_only: bool = False
+    home: Path,
+    workspace: Path,
+    cutoff: float,
+    *,
+    mode: WorkMode = "all",
 ) -> bool:
     """Do not construct an SDK client or create a profile while idle."""
     project = str(workspace.resolve())
     with open_readonly(home) as db:
         if db is None or schema_version(db) < 34:
             return False
-        eligible = ""
-        if local_only:
-            eligible = (
-                " AND kind IN ('reminder','file_notice','event_notice')"
-                if schema_version(db) >= 70
-                else " AND 0"
-            )
+        eligible = eligibility(mode) if schema_version(db) >= 70 else ""
+        due = db.execute(
+            f"""SELECT 1 FROM schedules WHERE workspace=? AND status='active'
+                 AND next_at<=?{eligible} LIMIT 1""",
+            (project, cutoff),
+        ).fetchone()
+        if due or mode == "model":
+            return bool(due)
         return (
             db.execute(
-                f"""SELECT 1 FROM schedules WHERE workspace=? AND status='active' AND next_at<=?{eligible}
-                UNION ALL SELECT 1 FROM schedule_runs r JOIN schedules s ON r.schedule_number=s.number
-                    WHERE s.workspace=? AND r.status='running' LIMIT 1""",
-                (project, cutoff, project),
+                """SELECT 1 FROM schedule_runs r JOIN schedules s ON r.schedule_number=s.number
+               WHERE s.workspace=? AND r.status='running' LIMIT 1""",
+                (project,),
             ).fetchone()
             is not None
         )

@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from dataclasses import dataclass, field
+from typing import Literal
 from uuid import uuid4
 
 from lepus_agent.storage.transaction import new_transaction
@@ -12,6 +13,20 @@ from . import incoming
 from .calendar import Daily
 from .runtime import may_claim
 from .watch import Change
+
+type WorkMode = Literal["all", "local", "model"]
+
+
+def eligibility(mode: WorkMode, *, inspect_files: bool = False) -> str:
+    """Keep readiness checks and batch selection on the same schedule kinds."""
+    if mode == "model":
+        return " AND kind IN ('agent','review','file_task','event_task')"
+    if mode == "local":
+        # A changed file needs a model, but an unchanged poll can advance locally.
+        if inspect_files:
+            return " AND kind IN ('reminder','file_notice','event_notice','file_task')"
+        return " AND kind IN ('reminder','file_notice','event_notice')"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -24,13 +39,13 @@ class Occurrence:
 
 
 def due_plans(
-    db: sqlite3.Connection, project: str, cutoff: float, *, local_only: bool = False
+    db: sqlite3.Connection, project: str, cutoff: float, mode: WorkMode
 ) -> list[tuple[int, str]]:
     """Never leave a cursor open over a model call."""
     rows = db.execute(
-        """SELECT number,kind FROM schedules WHERE workspace=? AND status='active'
-            AND next_at<=? AND (NOT ? OR kind NOT IN ('agent','review','event_task')) ORDER BY next_at,number""",
-        (project, cutoff, local_only),
+        f"""SELECT number,kind FROM schedules WHERE workspace=? AND status='active'
+            AND next_at<=?{eligibility(mode, inspect_files=True)} ORDER BY next_at,number""",
+        (project, cutoff),
     ).fetchall()
     return _expand_events(db, rows)
 

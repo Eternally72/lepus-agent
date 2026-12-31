@@ -54,3 +54,9 @@ EXECUTION = (
     )""",
     "CREATE INDEX execution_by_turn ON execution_evidence(turn_id,id)",
 )
+
+# A data-only turn is a receipt, never the start of a human conversation.
+DATA_ONLY = (
+    "ALTER TABLE turns ADD COLUMN data_only INTEGER NOT NULL DEFAULT 0 CHECK(data_only IN (0,1))",
+    "CREATE INDEX isolated_turns ON turns(session_id,workspace) WHERE data_only=1",
+)

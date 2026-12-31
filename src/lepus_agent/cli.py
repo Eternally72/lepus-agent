@@ -100,7 +100,7 @@ async def scheduled_turns(
     local = await run_due_schedules(
         home=home, workspace=workspace, policy=policy, runtime_id=runtime_id
     )
-    if not has_work(home, workspace, time()):
+    if not has_work(home, workspace, time(), mode="model"):
         return local
     settings = settings_for_request().for_background()
     if settings is None:
@@ -111,6 +111,7 @@ async def scheduled_turns(
         runs = await run_due_schedules(
             provider,
             runtime_id=runtime_id,
+            include_local=False,
             **_turn_options(settings, policy, detect_loops),
         )
     return local + runs

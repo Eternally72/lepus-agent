@@ -19,6 +19,7 @@ from lepus_agent.storage.locks import exclusive_lock
 from .migrations import open_state, validate_home
 from .schedule_history import has_work
 from .scheduling import _timestamp, run_due_schedules
+from .task_lifecycle import expire_tasks
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 5.0
@@ -122,20 +123,29 @@ async def serve(
                 report(db, project, instance, state, stamp)
                 phase, last = state, stamp
 
+        def update_inbox(stamp: float) -> None:
+            # Expiry uses the snapshot's real retention clock, even when an
+            # embedded host uses a synthetic calendar for dispatch. Never touch
+            # another workspace's approval or send a stale approval count.
+            expire_tasks(db, home, workspace=project)
+            alerts.tick(stamp)
+
         def pulse() -> None:
             stamp = _timestamp(now)
             try:
                 mark(phase, stamp)
                 if instruction(db, project, instance, stamp)[0] == "run":
                     deliver_local(db, project, instance, stamp)
-                    alerts.tick(stamp)
+                    update_inbox(stamp)
             except sqlite3.Error as exc:
                 # A busy database must not cancel or retry a running agent.
                 logger.warning("稍后再检查本地提醒（%s）", type(exc).__name__)
 
         def due(stamp: float) -> bool:
             with read_timeout.set(0.1):
-                return has_work(home, workspace, stamp, local_only=local_only)
+                return has_work(
+                    home, workspace, stamp, mode="local" if local_only else "all"
+                )
 
         try:
             while True:
@@ -173,7 +183,7 @@ async def serve(
                     else:
                         mark("idle", stamp)
                     if desired == "run":
-                        alerts.tick(_timestamp(now))
+                        update_inbox(_timestamp(now))
                 await wait(delay)
         finally:
             with _skip_busy_check():

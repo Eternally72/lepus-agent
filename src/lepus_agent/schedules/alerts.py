@@ -39,6 +39,15 @@ class NotificationStatus:
     last_result: str | None = None
 
     @property
+    def quiet_zone_available(self) -> bool:
+        if self.quiet:
+            try:
+                resolve_zone(self.quiet[2])
+            except ValueError:
+                return False
+        return True
+
+    @property
     def suspended(self) -> bool:
         return self.failures > len(_RETRY)
 
@@ -122,11 +131,16 @@ def set_quiet_hours(
 def _quiet(stamp: float, start: str | None, end: str | None, zone: str | None) -> bool:
     if start is None:
         return False
-    wall = (
-        datetime.fromtimestamp(stamp, UTC)
-        .astimezone(resolve_zone(zone))
-        .strftime("%H:%M")
-    )
+    # If a profile moves to a machine without that zone, stay quiet until
+    # its clock can be evaluated again. Inbox delivery is independent.
+    try:
+        wall = (
+            datetime.fromtimestamp(stamp, UTC)
+            .astimezone(resolve_zone(zone))
+            .strftime("%H:%M")
+        )
+    except ValueError, OverflowError, OSError:
+        return True
     if start < end:
         return start <= wall < end
     return wall >= start or wall < end
@@ -207,6 +221,11 @@ class Alerts:
                 if response is False
                 else "unknown"
             )
+        except asyncio.CancelledError:
+            # A cancelled operation inside the callback need not cancel this task.
+            if asyncio.current_task().cancelling():
+                raise
+            result = "unknown"
         except Exception:  # noqa: BLE001 - an optional OS callback cannot stop the worker
             result = "unknown"
         retry = result == "unavailable"

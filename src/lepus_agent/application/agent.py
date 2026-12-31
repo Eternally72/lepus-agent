@@ -130,6 +130,8 @@ async def run_agent(
             session, release_writer = stack.enter_context(
                 open_turn_session(home, session_id, workspace)
             )
+            if policy and policy.data_only:
+                session.isolate()
             if resume_number is not None:
                 journal = Journal.restore(
                     session.db, workspace, session_id, resume_number
