@@ -46,6 +46,40 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             status = main()
         return status, out.getvalue(), err.getvalue()
 
+    def test_notification_controls_are_project_local_without_model(self):
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        self.assertIn("桌面通知已关闭", self.cli("notify", "status")[1])
+        self.assertFalse(self.home.exists())
+        self.assertIn("/runtime start", self.cli("/notify on")[1])
+        self.assertIn(
+            "22:00", self.cli("notify", "quiet", "22:00", "08:00", "Asia/Shanghai")[1]
+        )
+        self.assertIn("Asia/Shanghai", self.cli("/notify")[1])
+        self.assertNotEqual(0, self.cli("/notify quiet 08:00 08:00")[0])
+        self.assertIn("无免打扰", self.cli("/notify quiet off")[1])
+        self.assertIn("桌面通知已关闭", self.cli("notify", "off")[1])
+        self.complete.assert_not_awaited()
+
+    def test_desktop_probe_is_explicit_and_never_inherits_secrets(self):
+        import subprocess
+
+        with patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess([], 0)
+        ) as launch:
+            code, output, _ = self.cli("notify", "test")
+        self.assertEqual(code, 0)
+        self.assertIn("已提交", output)
+        called = launch.call_args
+        self.assertTrue(Path(called.args[0][0]).is_absolute())
+        self.assertFalse(called.kwargs.get("shell"))
+        self.assertNotIn("LEPUS_API_KEY", called.kwargs["env"])
+        self.assertNotIn("LEPUS_HOME", called.kwargs["env"])
+        self.assertNotEqual(Path(called.kwargs["cwd"]), Path.cwd())
+        self.assertLessEqual(called.kwargs["timeout"], 10)
+        self.assertIn("已关闭", self.cli("/notify")[1])
+        self.complete.assert_not_awaited()
+
     def test_runtime_controls_are_local_and_need_no_model(self):
         os.environ.clear()
         os.environ["LEPUS_HOME"] = str(self.home)
@@ -257,6 +291,22 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             api.read_task(number=1, home=self.home, workspace=Path.cwd()).feedback,
             "helpful",
         )
+        self.complete.assert_not_awaited()
+
+    async def test_tui_notification_settings_keep_the_conversation_untouched(self):
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            for command, message in [
+                ("/notify on", "桌面通知已开启"),
+                ("/notify quiet 23:30 07:00 UTC", "23:30–07:00 · UTC"),
+                ("/notify off", "桌面通知已关闭"),
+            ]:
+                app.editor.load_text(command)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn(message, app.screen.text)
+                await pilot.press("escape")
+                await pilot.pause()
         self.complete.assert_not_awaited()
 
     async def test_tui_runtime_status_is_local(self):

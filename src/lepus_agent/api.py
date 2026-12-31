@@ -57,6 +57,13 @@ from .provider.base import (
 from .provider.openai import OpenAIProvider, openai_provider
 from .provider.runtime import memory_evaluation_provider, model_provider
 from .provider.streaming import StreamDelta
+from .schedules.alerts import (
+    DesktopNotice,
+    NotificationStatus,
+    notification_status,
+    set_notifications,
+    set_quiet_hours,
+)
 from .schedules.calendar import Daily
 from .schedules.runtime import (
     RuntimeStatus,
@@ -137,6 +144,7 @@ __all__ = [
     "ContextBudget",
     "ContextBudgetExceeded",
     "Daily",
+    "DesktopNotice",
     "Edge",
     "ExecutionEntry",
     "ExtractionConfig",
@@ -149,6 +157,7 @@ __all__ = [
     "Message",
     "ModelPrice",
     "ModelProvider",
+    "NotificationStatus",
     "Observer",
     "OpenAIProvider",
     "Passage",
@@ -225,6 +234,7 @@ __all__ = [
     "list_workflows",
     "memory_evaluation_provider",
     "model_provider",
+    "notification_status",
     "open_local_memory",
     "open_registry",
     "open_session",
@@ -262,7 +272,9 @@ __all__ = [
     "serve_runtime",
     "session_collection",
     "session_memory",
+    "set_notifications",
     "set_plugin_enabled",
+    "set_quiet_hours",
     "skill_material_from_turns",
     "skill_proposals",
     "sleep_runtime",

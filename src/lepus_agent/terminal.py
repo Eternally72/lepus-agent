@@ -29,7 +29,7 @@ from lepus_agent.cli import (
     edit_from_model,
     scheduled_turns,
 )
-from lepus_agent.commands import runtime
+from lepus_agent.commands import desktop_notifications, notifications, runtime
 from lepus_agent.commands.links import Answer
 from lepus_agent.commands.maintenance import MemoryMaintenance
 from lepus_agent.commands.receipts import Receipt, receipt
@@ -381,6 +381,8 @@ class Conversation:
     async def schedule_command(self, line: str, progress: Callable[[str], None]) -> str:
         project = Path.cwd()
         tokens = line.split()
+        if tokens[0] == "/notify":
+            return await notifications.manage(self.home, project, tokens[1:])
         if tokens[0] == "/runtime" and tokens[1:] != ["serve"]:
             if tokens[1:] == ["start"]:
                 return await runtime.launch(
@@ -420,7 +422,7 @@ class Conversation:
                 progress(run_summary(result))
 
         progress("前台调度已启动 · 每 5 秒检查一次")
-        await serve(self.home, project, dispatch)
+        await serve(self.home, project, dispatch, notify=desktop_notifications.send)
         return "已停止调度"
 
     @property

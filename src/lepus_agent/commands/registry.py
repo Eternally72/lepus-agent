@@ -78,6 +78,7 @@ COMMANDS = (
     Command("/consolidate", "整理一批已授权对话，更新会话摘要", route="consolidate"),
     Command("/profile", "查看手写笔记，edit 编辑个人偏好", "[edit]"),
     Command("/runtime", "管理后台运行、休眠和唤醒", "[操作 …]", "schedule"),
+    Command("/notify", "开关桌面通知或设置免打扰", "[操作 …]", "schedule"),
     Command("/remind", "设置本地提醒，无需模型", "时间 内容", "schedule"),
     Command("/schedule", "管理定时计划与执行结果", "[操作 …]", "schedule"),
     Command(

@@ -23,6 +23,19 @@ def local_stamp(at: datetime) -> str:
     return at.isoformat(sep=" ", timespec="seconds")
 
 
+def resolve_zone(zone: str) -> tzinfo | None:
+    if zone == "local":
+        return None
+    if zone == "UTC":
+        return UTC
+    try:
+        if not isinstance(zone, str) or not 1 <= len(zone) <= 128:
+            raise ValueError
+        return ZoneInfo(zone)
+    except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
+        raise ValueError("找不到该时区，请使用本机时区、UTC 或有效的时区名") from exc
+
+
 @dataclass(frozen=True)
 class Daily:
     clock: str
@@ -36,21 +49,7 @@ class Daily:
             raise ValueError("请用 HH:MM 表示时刻，例如 08:30")
         if type(self.weekdays) is not bool:
             raise ValueError("weekdays 应为布尔值")
-        self._zone()
-
-    def _zone(self) -> tzinfo | None:
-        if self.zone == "local":
-            return None
-        if self.zone == "UTC":
-            return UTC
-        try:
-            if not isinstance(self.zone, str) or not 1 <= len(self.zone) <= 128:
-                raise ValueError
-            return ZoneInfo(self.zone)
-        except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
-            raise ValueError(
-                "找不到该时区，请使用本机时区、UTC 或有效的时区名"
-            ) from exc
+        resolve_zone(self.zone)
 
     def label(self) -> str:
         days = "周一至周五" if self.weekdays else "每天"
@@ -72,7 +71,7 @@ class Daily:
         self, stamp: float, *, previous: bool = False, inclusive: bool = True
     ) -> float:
         """The first fold wins. Skip a missing local time instead of firing early."""
-        zone = self._zone()
+        zone = resolve_zone(self.zone)
         direction = -1 if previous else 1
         clock = time.fromisoformat(self.clock)
         try:

@@ -97,3 +97,19 @@ RUN_LIMITS = (
     """ALTER TABLE schedules ADD COLUMN remaining INTEGER
        CHECK((remaining IS NULL)=(max_runs IS NULL) AND remaining BETWEEN 0 AND max_runs)""",
 )
+
+
+# Desktop delivery is optional. Opening a notice and announcing it are independent.
+ALERTS = (
+    "ALTER TABLE schedule_notices ADD COLUMN announced INTEGER NOT NULL DEFAULT 0",
+    """CREATE INDEX unseen_alerts ON schedule_notices(workspace,number)
+       WHERE unread=1 AND announced=0""",
+    """CREATE TABLE notification_settings(
+        workspace TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        since INTEGER NOT NULL DEFAULT 0,
+        quiet_from TEXT, quiet_until TEXT, zone TEXT,
+        failures INTEGER NOT NULL DEFAULT 0,
+        retry_at REAL, last_result TEXT
+    )""",
+)

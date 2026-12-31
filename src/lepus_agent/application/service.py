@@ -10,6 +10,7 @@ from time import time
 from uuid import uuid4
 
 from lepus_agent.provider.base import ModelProvider, ProviderError
+from lepus_agent.schedules.alerts import Alerts, NotificationSink
 from lepus_agent.schedules.dispatch import deliver_reminders
 from lepus_agent.schedules.runtime import instruction, register, report, worker_lock
 from lepus_agent.storage.database import read_timeout
@@ -60,6 +61,7 @@ async def serve_runtime(
     workspace: Path,
     now: Callable[[], float] = time,
     wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    notify: NotificationSink | None = None,
     **options,
 ) -> None:
     """Run until stop/cancellation. Caller owns the provider and the event loop."""
@@ -76,7 +78,13 @@ async def serve_runtime(
         )
 
     await serve(
-        home, workspace, dispatch, now=now, wait=wait, local_only=provider is None
+        home,
+        workspace,
+        dispatch,
+        now=now,
+        wait=wait,
+        local_only=provider is None,
+        notify=notify,
     )
 
 
@@ -89,6 +97,7 @@ async def serve(
     wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
     instance: str | None = None,
     local_only: bool = False,
+    notify: NotificationSink | None = None,
 ) -> None:
     """Never hold a transaction across a wait or create a provider during an idle tick."""
     home, workspace = home.absolute(), workspace.resolve()
@@ -103,6 +112,7 @@ async def serve(
         register(db, project, instance, last)
         # Keep this control connection responsive during a concurrent writer.
         db.execute("PRAGMA busy_timeout=100")
+        alerts = Alerts(db, project, instance, notify)
         phase = "idle"
         retry_at = None
 
@@ -118,6 +128,7 @@ async def serve(
                 mark(phase, stamp)
                 if instruction(db, project, instance, stamp)[0] == "run":
                     deliver_reminders(db, project, instance, stamp)
+                    alerts.tick(stamp)
             except sqlite3.Error as exc:
                 # A busy database must not cancel or retry a running agent.
                 logger.warning("稍后再检查本地提醒（%s）", type(exc).__name__)
@@ -161,7 +172,10 @@ async def serve(
                             continue
                     else:
                         mark("idle", stamp)
+                    if desired == "run":
+                        alerts.tick(_timestamp(now))
                 await wait(delay)
         finally:
             with _skip_busy_check():
                 mark("stopped", last)
+            await alerts.finish()

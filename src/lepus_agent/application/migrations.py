@@ -124,6 +124,7 @@ MIGRATIONS = (
     schedules.REVIEWS,
     tasks.FEEDBACK + lineage.TASK_FEEDBACK,
     schedules.RUN_LIMITS,
+    schedules.ALERTS,
 )
 
 

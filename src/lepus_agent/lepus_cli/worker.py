@@ -9,6 +9,7 @@ from time import time
 
 from lepus_agent.application.service import serve
 from lepus_agent.cli import scheduled_turns
+from lepus_agent.commands import desktop_notifications
 from lepus_agent.commands.runtime import LAUNCH
 from lepus_agent.config import Settings, profile_home
 from lepus_agent.terminal import tool_overrides
@@ -75,7 +76,13 @@ async def main() -> None:
             runtime_id=instance,
         )
 
-    await serve(home, project, dispatch, instance=launch["instance"])
+    await serve(
+        home,
+        project,
+        dispatch,
+        instance=launch["instance"],
+        notify=desktop_notifications.send,
+    )
 
 
 if __name__ == "__main__":
