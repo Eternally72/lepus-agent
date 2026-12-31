@@ -50,6 +50,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         self.events = []
 
     async def ask(self, provider, prompt="青禾决定使用蓝图", **options):
+        options.setdefault("memory_policy", api.MemoryPolicy(strategy="cards"))
         return await api.run_agent(
             prompt,
             provider,
@@ -73,7 +74,9 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
                     store.record(f"图纸 {label} 第{n}版")
             provider = Scripted(ANSWER)
             events = []
-            memory = api.MemoryPolicy(retrieval=api.RetrievalConfig(recall_limit=limit))
+            memory = api.MemoryPolicy(
+                strategy="cards", retrieval=api.RetrievalConfig(recall_limit=limit)
+            )
             await api.run_agent(
                 "图纸",
                 provider,
@@ -230,6 +233,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
     async def budgeted_request(self, prompt, allowance):
         full = Scripted(ANSWER)
         options = {
+            "memory_policy": api.MemoryPolicy(strategy="cards"),
             "home": self.home,
             "workspace": self.workspace,
             "on_trace": self.events.append,
@@ -325,6 +329,7 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         await api.run_agent(
             "白鹭",
             provider,
+            memory_policy=api.MemoryPolicy(strategy="cards"),
             home=self.home,
             workspace=self.workspace,
             budget=api.ContextBudget(fixed + 300, 100),
@@ -339,7 +344,9 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
         self.events.clear()
         call = api.ToolCall("search", "memory_search", '{"query":"白鹭"}')
         manual = api.MemoryPolicy(
-            read="manual", retrieval=api.RetrievalConfig(recall_limit=1)
+            strategy="cards",
+            read="manual",
+            retrieval=api.RetrievalConfig(recall_limit=1),
         )
         provider = Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER)
 
@@ -531,6 +538,8 @@ class AgentTracingTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(data(batch, "memory.extraction").get("count", 0), 0)
         self.assertEqual(batch[-1].status, "error")
-        state = await api.session_memory(home=self.home, workspace=self.workspace)
+        state = await api.session_memory(
+            policy=REVIEW, home=self.home, workspace=self.workspace
+        )
         self.assertEqual(state.unprocessed, 1)
         self.assertFalse(state.sessions or state.profiles)

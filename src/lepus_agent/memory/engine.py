@@ -24,6 +24,7 @@ from .retrieval import Recall
 from .routes import Connection
 from .selection import period
 from .semantic import build, candidates
+from .session_index import IndexPlan
 from .store import AtomicStore, Clock, Memory, system_time
 from .timeline import literal_pattern
 
@@ -51,6 +52,7 @@ class MemoryEngine:
         self.notes = MemoryStore(home / "memories")
         self.fixed: dict[str, str] = {}
         self._plan = ReadPlan(policy)
+        self.index = IndexPlan()
         self._details: frozenset[str] = frozenset()
         self._searched = False
         self._search_mismatch = False
@@ -100,16 +102,24 @@ class MemoryEngine:
         return cited_versions(*texts, retrieved=retrieved, replay=replay)
 
     async def build_index(self, *, limit: int = 64) -> int:
+        if self.policy.summaries:
+            return 0
         return await build(self.store, self.home, self.policy, limit=limit)
 
     async def semantic_scores(self, query, *, include_raw=False):
+        if self.policy.summaries:
+            return {}
         return await candidates(
             self.store, self.home, query, self.policy, include_raw=include_raw
         )
 
     def question_evidence(self, query: str, dense=None):
         """Resolve focused tool questions without changing the turn's own read plan."""
-        if self.policy.read == "off" or not 0 < len(query) <= 4000:
+        if (
+            self.policy.summaries
+            or self.policy.read == "off"
+            or not 0 < len(query) <= 4000
+        ):
             return None
         text = normalize(query)
         if not (
@@ -143,7 +153,7 @@ class MemoryEngine:
     ) -> None:
         dense = {}
         scores = {}
-        if self.policy.read == "auto" and not dialogue:
+        if not self.policy.summaries and self.policy.read == "auto" and not dialogue:
             dense = await self.semantic_scores(prompt, include_raw=True)
             config = self.policy.retrieval
             if (
@@ -185,6 +195,19 @@ class MemoryEngine:
                 if text:
                     self.fixed[target] = text
         try:
+            if self.policy.summaries:
+                self.index = IndexPlan.prepare(
+                    self.store.db,
+                    self.store.workspace,
+                    prompt,
+                    self.session_id,
+                    self.policy.retrieval.max_sources,
+                    profiles=self.policy.profiles,
+                )
+                self.planned.extend(
+                    ref.metadata() for ref in self._summary_references()
+                )
+                return
             self._plan = plan_read(
                 self.store,
                 self.policy,
@@ -231,6 +254,7 @@ class MemoryEngine:
         """Discard the current question, preserving earlier tool citations and notes."""
         self.planned.clear()  # The loop may still hold this list.
         self._plan = ReadPlan(self.policy)
+        self.index = IndexPlan()
         self._details = frozenset()
         self._searched = False
         self._search_mismatch = False
@@ -238,6 +262,11 @@ class MemoryEngine:
     def references(self) -> list[str]:
         """Legacy plain-text interface."""
         return [ref.content for ref in self.context_references()]
+
+    def _summary_references(self) -> list[MemoryReference]:
+        return self.index.references(
+            self.store.db, self.store.workspace, profiles=self.policy.profiles
+        )
 
     def context_references(self) -> list[MemoryReference]:
         if self.policy.read != "auto":
@@ -249,8 +278,19 @@ class MemoryEngine:
                     f"## {self.notes.targets[key][0]}\n{text}", "fixed", key=key
                 )
                 for key, text in self.fixed.items()
-                if key != "user" or text == user
+                if text
+                == (user if key == "user" else self.notes.read(key, bounded=True))
             ]
+            if self.policy.summaries:
+                try:
+                    result.extend(self._summary_references())
+                except sqlite3.OperationalError:
+                    info["fallback"] = "unavailable"
+                    logger.warning("会话摘要暂不可用，跳过本轮摘要")
+                if self.trace:
+                    info["strategy"] = "summaries"
+                    info["selected"] = [ref.metadata() for ref in result]
+                return result
             if self._plan.needs_review:
                 try:
                     current = assemble(

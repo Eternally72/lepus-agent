@@ -37,6 +37,7 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def send(self, *replies, **kwargs):
+        kwargs.setdefault("memory_policy", MemoryPolicy(strategy="cards"))
         complete = AsyncMock(side_effect=[*replies, AssistantMessage("ok")])
         await run_agent(
             "青禾构建",
@@ -53,7 +54,7 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.reason.content, plain[0].args[0][0].content)
         calls = await self.send(
             request("memory_search", query="青禾"),
-            memory_policy=MemoryPolicy(graph=True),
+            memory_policy=MemoryPolicy(strategy="cards", graph=True),
             session_id="project",
         )
         self.assertIn(self.reason.content, calls[0].args[0][0].content)
@@ -70,7 +71,7 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
     async def test_dynamic_block_is_not_persisted_or_replayed_after_removal(self):
         opts = {
             "session_id": "stable",
-            "memory_policy": MemoryPolicy(cache_history=True),
+            "memory_policy": MemoryPolicy(strategy="cards", cache_history=True),
         }
         await self.send(**opts)
         events = []
@@ -116,6 +117,7 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
             await run_agent(
                 question,
                 Mock(complete=mock),
+                memory_policy=MemoryPolicy(strategy="cards"),
                 home=self.home,
                 workspace=self.workspace,
                 on_trace=events.append,
@@ -137,7 +139,9 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
             for query in ("青禾", self.reason.id):
                 calls = await self.send(
                     request("memory_search", query=query),
-                    memory_policy=MemoryPolicy(graph=True, lifecycle=enabled),
+                    memory_policy=MemoryPolicy(
+                        strategy="cards", graph=True, lifecycle=enabled
+                    ),
                 )
                 prompt = calls[0].args[0][0].content
                 tool_result = calls[1].args[0][-1].content
@@ -171,7 +175,7 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
         MemoryStore(self.home / "memories").update("user", "add", "hidden marker")
         calls = await self.send(
             request("memory_write", action="add", content="unexpected"),
-            memory_policy=MemoryPolicy("off", "off"),
+            memory_policy=MemoryPolicy("off", "off", strategy="cards"),
             policy=ToolPolicy({"memory_write": Permission.ALLOW}),
         )
         names = {tool.name for tool in calls[0].kwargs["tools"]}
@@ -186,7 +190,7 @@ class AgentRecallTests(unittest.IsolatedAsyncioTestCase):
     async def test_manual_mode_requires_per_query_confirmation(self):
         approve = AsyncMock(return_value=False)
         policy = ToolPolicy({"memory_search": Permission.ALLOW}, approve)
-        mode = MemoryPolicy("manual", "off")
+        mode = MemoryPolicy("manual", "off", strategy="cards")
         query = request("memory_search", query="青禾")
         blocked = await self.send(query, policy=policy, memory_policy=mode)
         approve.assert_awaited_once()

@@ -116,6 +116,7 @@ MIGRATIONS = (
     skills.TEACHING_SELECTION,
     schedules.NOTICES,
     schedules.FOLLOWUPS,
+    memory.SESSION_INDEX,
 )
 
 

@@ -2002,6 +2002,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(app.chat.history), 2)
 
     async def test_tui_shows_profile_evidence_and_rechecks_it_on_approval(self):
+        os.environ["LEPUS_MEMORY_STRATEGY"] = "cards"
         chat = Conversation("start", {}, {})
         with open_session(self.home, "fixture") as session:
             for name in ("Cedar", "Olive"):
@@ -2030,6 +2031,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.complete.assert_not_awaited()
 
     async def test_stale_panel_is_read_only_and_respects_read_policy(self):
+        os.environ["LEPUS_MEMORY_STRATEGY"] = "cards"
         with open_session(self.home, "fixture") as session:
             store = AtomicStore(session.db, Path.cwd(), "test")
             store.record("临时约定", confidence=0.1)
@@ -2048,6 +2050,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.complete.assert_not_awaited()
 
     def test_piped_cli_cannot_declare_preferences(self):
+        os.environ["LEPUS_MEMORY_STRATEGY"] = "cards"
         with (
             patch("sys.argv", ["lepus"]),
             patch(

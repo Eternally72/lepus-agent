@@ -113,7 +113,7 @@ async def prepare(folder: Path, model):
         return clock
 
     scope = {"home": folder / "home", "workspace": folder, "now": now}
-    policy = api.MemoryPolicy(write="auto")
+    policy = api.MemoryPolicy(strategy="cards", write="auto")
     for i, (text, *entities) in enumerate(CARDS):
         clock += 60
         model.complete.return_value = api.AssistantMessage("好")
@@ -160,7 +160,9 @@ async def measure(folder: Path):
     model.complete.return_value = api.AssistantMessage("好")
     for limit in (1, 8):
         read = api.MemoryPolicy(
-            write="off", retrieval=api.RetrievalConfig(recall_limit=limit)
+            strategy="cards",
+            write="off",
+            retrieval=api.RetrievalConfig(recall_limit=limit),
         )
         coverage = noise = clean = 0
         print(f"直接候选上限 {limit}，共 {len(QUESTIONS)} 题")

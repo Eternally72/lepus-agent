@@ -15,7 +15,9 @@ from tests.test_taught_procedures import AUTO, REQUEST, STEPS, TOPIC, teach
 FIRST = "青崖项目使用 uv 管理依赖。"
 LAST = "顾海的办公室在金松楼。"
 MEMORY = api.MemoryPolicy(
-    write="auto", extraction=api.ExtractionConfig(format="json_object")
+    strategy="cards",
+    write="auto",
+    extraction=api.ExtractionConfig(format="json_object"),
 )
 
 

@@ -85,7 +85,11 @@ class LifecycleTests(unittest.TestCase):
             [hit.memory for hit in recall(self.store, query).hits], [manual, supplier]
         )
         engine = MemoryEngine(
-            self.db, self.home, self.root, "query", MemoryPolicy(graph=True)
+            self.db,
+            self.home,
+            self.root,
+            "query",
+            MemoryPolicy(strategy="cards", graph=True),
         )
         engine.prepare(query)
         self.assertEqual(engine.references(), [])
@@ -173,7 +177,9 @@ class LifecycleTests(unittest.TestCase):
     def test_stale_markers_in_groups_and_live_snapshot_revalidation(self):
         old = self.record_old("旧场地", 120, kind="plan", aliases=["青禾"])
         self.store.record("新场地", aliases=["青禾"])
-        engine = MemoryEngine(self.db, self.home, self.root, "query", MemoryPolicy())
+        engine = MemoryEngine(
+            self.db, self.home, self.root, "query", MemoryPolicy(strategy="cards")
+        )
         engine.prepare("青禾")
         self.assertIn("长期未确认", str(engine.references()))
         self.store.rate(old.id, 1, confirm=True)

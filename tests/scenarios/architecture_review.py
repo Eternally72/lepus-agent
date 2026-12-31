@@ -129,7 +129,9 @@ async def interrupt(root):
             saved = read_history(chat.home, "daily", root)
             assert saved[-1].content == "已完成核对"
             assert len(app.query(".assistant")) == 1 and len(chat.history) == 2
-            state = await session_memory(home=chat.home, workspace=root)
+            state = await session_memory(
+                policy=MemoryPolicy(strategy="cards"), home=chat.home, workspace=root
+            )
             assert state.unprocessed == 1 and not state.sessions
             return {
                 "events": [e.kind for e in chat.events],

@@ -66,9 +66,25 @@ def _project_instructions(home: Path, workspace: Path) -> str:
 
 
 def build_system_prompt(
-    home: Path, workspace: Path, *, automatic_memory: bool = False
+    home: Path,
+    workspace: Path,
+    *,
+    automatic_memory: bool = False,
+    summary_memory: bool = False,
 ) -> str:
-    if automatic_memory:
+    if summary_memory:
+        memory = (
+            (
+                "允许记录的会话会在整理后更新摘要，不要提前宣称已保存。"
+                if automatic_memory
+                else ""
+            )
+            + "其他会话只参考长期索引和会话摘要。必要时用可用的 memory_search 查相关摘要。"
+            "摘要可能有遗漏或已过时，不能充当原话。需要核对原话时可请用户在本地运行 /history 关键词。"
+            "优先遵循本轮要求和手写笔记，勿将助手的建议当作用户事实。"
+            "仅在用户要求并授权时使用 memory 修改手写笔记。尊重拒绝记录的要求，跳过密钥。"
+        )
+    elif automatic_memory:
         memory = (
             "允许的会话由系统后台整理，无需逐条询问或调用工具保存。未核实前不要声称已保存。"
             "尊重用户拒绝记录的要求，跳过密钥和猜测。仅在用户明确要求时使用工具修改手写笔记、更正或遗忘记忆。"

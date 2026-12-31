@@ -39,7 +39,9 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         self.model.complete.assert_awaited_once()
         self.assertFalse(self.pending())
-        self.assertEqual((await api.session_memory(**self.scope)).unprocessed, 1)
+        self.assertEqual(
+            (await api.session_memory(policy=self.policy, **self.scope)).unprocessed, 1
+        )
 
     def pending(self):
         return api.pending(self.db, self.work, self.policy)
@@ -104,7 +106,9 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         await self.process()
         [item] = self.pending()
         self.assertEqual(item.evidence, self.prompt)
-        self.assertFalse((await api.session_memory(**self.scope)).sessions)
+        self.assertFalse(
+            (await api.session_memory(policy=self.policy, **self.scope)).sessions
+        )
         self.db.execute("""CREATE TRIGGER fail_publish BEFORE INSERT ON memory_cards
             BEGIN SELECT RAISE(ABORT,'test'); END""")
         with self.assertRaises(sqlite3.IntegrityError):
@@ -123,7 +127,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
                 ).fetchone(),
                 ("daily", "依赖管理", self.prompt, item.turn_id),
             )
-        view = await api.session_memory(**self.scope)
+        view = await api.session_memory(policy=self.policy, **self.scope)
         [session] = view.sessions
         [card] = session.cards
         self.assertEqual(card.memory.id, memory.id)
@@ -146,7 +150,9 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             ).fetchone(),
             ("rejected", None, None, None, None),
         )
-        self.assertFalse((await api.session_memory(**self.scope)).sessions)
+        self.assertFalse(
+            (await api.session_memory(policy=self.policy, **self.scope)).sessions
+        )
 
     async def test_superseded_proposals_cannot_queue_jump_or_promote(self):
         await self.enqueue()
@@ -166,7 +172,9 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             api.decide(self.db, self.work, self.policy, "unused-1", approve=True)
         self.decide(item)
         self.assertFalse(self.pending())
-        self.assertFalse((await api.session_memory(**self.scope)).notes)
+        self.assertFalse(
+            (await api.session_memory(policy=self.policy, **self.scope)).notes
+        )
 
     async def test_missing_digest_cannot_become_approved_evidence(self):
         await self.enqueue()
@@ -193,4 +201,6 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             await self.process('result: {"episodes":[]}')
         self.assertEqual(self.model.complete.await_count, 2)
         self.assertFalse(self.pending())
-        self.assertEqual((await api.session_memory(**self.scope)).unprocessed, 1)
+        self.assertEqual(
+            (await api.session_memory(policy=self.policy, **self.scope)).unprocessed, 1
+        )

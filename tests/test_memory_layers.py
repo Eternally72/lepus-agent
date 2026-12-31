@@ -111,7 +111,9 @@ class MemoryLayerTests(unittest.TestCase):
 
     def test_context_requires_confirmation_two_sources_and_current_versions(self):
         def prepare(limit=2):
-            policy = api.MemoryPolicy(retrieval=api.RetrievalConfig(max_sources=limit))
+            policy = api.MemoryPolicy(
+                strategy="cards", retrieval=api.RetrievalConfig(max_sources=limit)
+            )
             engine = api.MemoryEngine(self.db, self.home, self.root, "read", policy)
             engine.prepare("依赖管理工具怎么选")
             return engine
@@ -144,7 +146,10 @@ class MemoryLayerTests(unittest.TestCase):
     def test_async_inspection_is_scoped_read_only_and_never_a_write_source(self):
         async def snapshot(at):
             return await api.session_memory(
-                home=self.home, workspace=self.root, now=lambda: at
+                policy=api.MemoryPolicy(strategy="cards"),
+                home=self.home,
+                workspace=self.root,
+                now=lambda: at,
             )
 
         for i, name in enumerate(("白鹭", "青禾")):

@@ -32,7 +32,7 @@ class MemoryFlowTests(unittest.IsolatedAsyncioTestCase):
             home=self.home,
             workspace=self.work,
             now=self.now,
-            memory_policy=api.MemoryPolicy(write="off", **policy),
+            memory_policy=api.MemoryPolicy(strategy="cards", write="off", **policy),
         )
         self.assertEqual(provider.complete.await_count, 1)
         return "\n".join(
@@ -188,11 +188,15 @@ class MemoryFlowTests(unittest.IsolatedAsyncioTestCase):
             stored = api.AtomicStore(db, self.work, "manual").record(
                 "云杉的展位是七号。", aliases=["云杉"]
             )
-        before = await api.session_memory(home=old, workspace=self.work)
+        before = await api.session_memory(
+            policy=api.MemoryPolicy(strategy="cards"), home=old, workspace=self.work
+        )
         with api.open_state(old) as db:
             upgraded = api.AtomicStore(db, self.work, "manual")
             self.assertEqual(upgraded.get(stored.id), stored)
-        state = await api.session_memory(home=old, workspace=self.work)
+        state = await api.session_memory(
+            policy=api.MemoryPolicy(strategy="cards"), home=old, workspace=self.work
+        )
         self.assertFalse(before.sessions)
         self.assertEqual(state.notes, (stored,))
         self.assertFalse(state.sessions or state.connections)

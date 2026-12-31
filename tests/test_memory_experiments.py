@@ -105,7 +105,7 @@ class MemoryExperiments(unittest.TestCase):
             self.home,
             self.workspace,
             "turn",
-            api.MemoryPolicy(**options),
+            api.MemoryPolicy(strategy="cards", **options),
             now=self.now,
             on_trace=self.observe,
         )
@@ -421,7 +421,7 @@ class MemoryExperiments(unittest.TestCase):
                 text, aliases=["青禾"], signal="配色=蓝色"
             )
         (profile,) = api.profiles(self.store)
-        policy = api.MemoryPolicy(profiles=False)
+        policy = api.MemoryPolicy(strategy="cards", profiles=False)
         api.review_profile(self.store, policy, profile.id, approve=False)
         engine = self.engine(profiles=False)
         engine.prepare("青禾")

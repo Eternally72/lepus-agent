@@ -380,7 +380,7 @@ class TimelineTests(SessionCase):
             self.model,
             session_id="ask",
             now=self.clock,
-            memory_policy=api.MemoryPolicy(write="off"),
+            memory_policy=api.MemoryPolicy(strategy="cards", write="off"),
             on_trace=events.append,
             **self.scope,
         )

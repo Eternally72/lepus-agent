@@ -105,6 +105,20 @@ def _matches(keys: set[str], text: str) -> bool:
 
 def _withdraw_raw(db: sqlite3.Connection, request: UserSource, subject: str) -> None:
     """Remove only the search projection across sessions, never the transcript."""
+    # A paragraph may combine multiple turns. Only revoke its inputs on an
+    # explicit match, never because of a loose keyword overlap.
+    matches = db.execute(
+        """SELECT a.id, json_extract(t.messages,'$[0].content')
+        FROM memory_summary_inputs a JOIN turns t ON a.id=t.id
+        WHERE a.workspace=? AND a.id < (SELECT id FROM turns WHERE turn_id=?)""",
+        (request.workspace, request.turn_id),
+    )
+    revoke = [
+        (key,)
+        for key, text in matches
+        if isinstance(text, str) and subject in normalize(text)
+    ]
+    db.executemany("DELETE FROM memory_summary_inputs WHERE id=?", revoke)
     keys = _anchors(subject)
     rows = db.execute(
         """SELECT t.turn_id, json_extract(t.messages,'$[0].content') FROM turns t
@@ -199,6 +213,7 @@ def _suppress(
 ) -> None:
     # Removing the lease invalidates a late write. Reviewed or subsequently
     # edited versions need the normal explicit tool and its approval.
+    db.execute("DELETE FROM memory_summary_inputs WHERE turn_id=?", (key,))
     db.execute("DELETE FROM memory_inbox WHERE turn_id=? AND automatic=1", (key,))
     db.execute("DELETE FROM memory_raw WHERE turn_id=?", (key,))
     rows = db.execute(

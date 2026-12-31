@@ -13,7 +13,7 @@ from .application.schedule_history import (
     schedule_result,
 )
 from .application.scheduling import run_due_schedules
-from .application.session_memory import session_memory
+from .application.session_memory import search_history, session_memory
 from .application.task_lifecycle import discard_task
 from .config import Settings
 from .core.context import ContextBudget, ContextBudgetExceeded
@@ -36,8 +36,10 @@ from .memory.profiles import Profile, declare, profiles, review_profile
 from .memory.provenance import Evidence
 from .memory.retrieval import Hit, Recall, recall
 from .memory.routes import Connection, disconnect
+from .memory.session_index import SessionSummary
 from .memory.snapshot import Edge
 from .memory.store import AtomicStore, Clock, Memory
+from .memory.transcript import HistoryHit, Passage
 from .observability.history import (
     RunSummary,
     UsageSummary,
@@ -146,6 +148,7 @@ __all__ = [
     "Evidence",
     "ExecutionEntry",
     "ExtractionConfig",
+    "HistoryHit",
     "Hit",
     "Memory",
     "MemoryEngine",
@@ -157,6 +160,7 @@ __all__ = [
     "Observation",
     "Observer",
     "OpenAIProvider",
+    "Passage",
     "Pattern",
     "Permission",
     "Plugin",
@@ -175,6 +179,7 @@ __all__ = [
     "ScheduleRun",
     "SessionGraph",
     "SessionMemory",
+    "SessionSummary",
     "Settings",
     "Signals",
     "SkillPolicy",
@@ -267,6 +272,7 @@ __all__ = [
     "run_turn",
     "sandbox_status",
     "schedule_result",
+    "search_history",
     "session_collection",
     "session_memory",
     "set_plugin_enabled",

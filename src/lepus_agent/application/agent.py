@@ -242,7 +242,12 @@ async def run_agent(
             )
             prompt = binding.prompt
             with trace.span("memory.prepare"):
-                await memory.prepare_turn(prompt, dialogue=dialogue)
+                if (
+                    not memory_policy.summaries
+                    or tool_policy.overrides.get("memory_search", Permission.ALLOW)
+                    == Permission.ALLOW
+                ):
+                    await memory.prepare_turn(prompt, dialogue=dialogue)
                 if not journal and len(memory.paths) > 1:
                     await review(
                         memory, prompt, binding.policy, provider, budget, trace
@@ -254,6 +259,7 @@ async def run_agent(
             system = build_system_prompt(
                 home,
                 workspace,
+                summary_memory=memory_policy.summaries and memory_policy.read != "off",
                 automatic_memory=memory_policy.write == "auto"
                 and memory_policy.read != "off"
                 and allow_recent,

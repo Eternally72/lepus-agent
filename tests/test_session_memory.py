@@ -193,7 +193,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         return self.accept(item)
 
     async def test_explicit_name_types_and_field_roles_share_the_source_boundary(self):
-        self.policy = api.MemoryPolicy(write="auto", graph="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto", graph="auto")
         text = "我在杭州给青禾项目办了《望海》读书会，使用 AtlasTools。"
         await self.say(text)
         await self.process(
@@ -230,8 +230,9 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
             ("book", "我读了《青禾》的序言。", "work"),
         ):
             await self.save_card(sid, text, text, entity="青禾", tag=kind)
-        graph = api.MemoryPolicy(graph="auto")
+        graph = api.MemoryPolicy(strategy="cards", graph="auto")
         narrow = api.MemoryPolicy(
+            strategy="cards",
             graph="auto",
             retrieval=api.RetrievalConfig(recall_limit=1),
         )
@@ -261,10 +262,13 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((route.kind, route.name), ("project", "lepus"))
         self.assertEqual(set(route.sessions), {"a", "b"})
         isolated = await api.session_memory(
-            home=self.home, workspace=self.work / "other", now=self.now
+            policy=self.policy,
+            home=self.home,
+            workspace=self.work / "other",
+            now=self.now,
         )
         self.assertFalse(isolated.connections)
-        graph = api.MemoryPolicy(graph="auto")
+        graph = api.MemoryPolicy(strategy="cards", graph="auto")
         await self.say("总结 Lepus 进度", "review", graph)
         context = str(self.model.complete.await_args.args[0])
         self.assertIn("已完成回归", context)
@@ -355,7 +359,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.view()).unprocessed, 1)
 
     async def test_explicit_memory_write_is_scoped_and_versioned(self):
-        policy = api.MemoryPolicy()
+        policy = api.MemoryPolicy(strategy="cards")
         for sid in ("first", "second"):
             request = api.ToolCall(
                 "remember",
@@ -537,11 +541,15 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         home = self.work / "legacy"
         with schema_at(40), api.open_state(home) as db:
             item = api.AtomicStore(db, self.work, "old").record("甲版旧记录")
-        before = await api.session_memory(home=home, workspace=self.work)
+        before = await api.session_memory(
+            policy=self.policy, home=home, workspace=self.work
+        )
         self.assertEqual(before.notes, (item,))
         with api.open_state(home):
             pass
-        after = await api.session_memory(home=home, workspace=self.work)
+        after = await api.session_memory(
+            policy=self.policy, home=home, workspace=self.work
+        )
         self.assertEqual(before.notes, after.notes)
         self.assertFalse(after.sessions)
         self.assertEqual(after.unprocessed, 0)
@@ -1178,7 +1186,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card.evidence[0].quote, item.evidence)
 
     async def test_automatic_save_is_immediately_retrievable_without_a_candidate(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         await self.say("周末去星野书店。")
         card = {
             "kind": "plan",
@@ -1198,7 +1206,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.model.complete.await_count, 2)
 
     async def test_independent_auto_preferences_are_supported_and_retractable(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         for sid, text in (
             ("a", "我偏好深色主题，写代码更舒服。"),
             ("b", "我一直喜欢深色主题，配置开发环境时用它。"),
@@ -1235,7 +1243,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.view()).profiles[0].status, "rejected")
 
     async def test_new_conflicting_preference_pauses_auto_personalization(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
 
         async def prefer(sid, text, color):
             await self.say(text, sid)
@@ -1259,7 +1267,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.pending())
 
     async def test_automatic_plan_change_is_scoped_and_historical(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         project = {"type": "project", "name": "东屿项目"}
 
         async def event(sid, kind, text):
@@ -1292,7 +1300,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(restored.cards[0].memory.valid_until)
 
     async def test_cancellation_keeps_the_negated_reschedule_separate(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         tag = {"type": "project", "name": "东屿项目"}
         await self.say("东屿项目周日演示。")
         await self.process(
@@ -1324,7 +1332,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("没同意", remaining.cards[0].memory.content)
 
     async def test_automatic_correction_is_reversible_and_keeps_other_projects(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         for s, project in (("a", "青禾"), ("b", "星野")):
             text = f"我在{project}选择 uv 作为依赖管理工具。"
             await self.say(text, s)
@@ -1352,7 +1360,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_auto_policy_explains_background_work_and_honors_exclusions(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         await self.say("不要记录这次出行。")
         await self.say("密码是测试占位内容。")
         api.session_collection(self.db, self.work, "a", "skip")
@@ -1375,7 +1383,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("这次出行", inputs)
 
     async def test_auto_card_displays_original_words_only_once(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         await self.say("公司团建去云窗书店。")
         await self.process(
             {
@@ -1390,7 +1398,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail.count("公司团建去云窗书店。"), 1)
 
     async def test_auto_undo_preserves_the_entire_batch_after_human_intervention(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         await self.say("上周去影院看电影。")
         await self.say("我养了一只猫。")
         await self.process(
@@ -1421,7 +1429,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         )
         [old] = self.pending()
         self.accept(old)
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         self.clock += 10
         await self.say("更正，青禾使用 uv 是团队规定。", "b")
         await self.process()
@@ -1437,7 +1445,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_a_second_project_in_the_same_turn_does_not_cancel_the_first(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         tag = {"type": "project", "name": "青禾项目"}
         for sid, kind, text in (
             ("a", "plan", "青禾项目周日有演示。"),
@@ -1458,7 +1466,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.pending()), 1)
 
     async def test_selection_question_is_scoped_to_corrected_or_original_choice(self):
-        self.policy = api.MemoryPolicy(write="auto", graph="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto", graph="auto")
         for project in ("青禾", "星野", "初夏"):
             text = f"我在{project}选择 uv 作为依赖管理工具。"
             await self.say(text, project)
@@ -1493,7 +1501,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
                     (self.clock,),
                 )
                 db.commit()
-        automatic = api.MemoryPolicy(write="auto")
+        automatic = api.MemoryPolicy(strategy="cards", write="auto")
         self.model.complete.return_value = api.AssistantMessage(
             json.dumps(
                 {
@@ -1523,7 +1531,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     async def test_automatic_verbatim_details_keep_explicitly_named_subjects(self):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         await self.say("我开了一间叫湖畔的咖啡店。")
         await self.say("昨晚店里的冰箱坏了。")
         await self.process(
@@ -1541,7 +1549,7 @@ class SessionMemoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_automatic_verbatim_english_does_not_match_only_auxiliary_or_generic_verbs(
         self,
     ):
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         await self.say("I've been going hiking. I want to try pottery.")
         await self.process(
             {

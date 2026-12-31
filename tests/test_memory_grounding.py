@@ -21,7 +21,7 @@ class GroundingTests(unittest.TestCase):
             self.home,
             self.root,
             "read",
-            api.MemoryPolicy(graph=graph),
+            api.MemoryPolicy(strategy="cards", graph=graph),
             on_trace=self.events.append,
         )
 
@@ -133,7 +133,9 @@ class GroundingTests(unittest.TestCase):
         ):
             with self.subTest(options=options):
                 policy = api.MemoryPolicy(
-                    graph="auto", retrieval=api.RetrievalConfig(**options)
+                    strategy="cards",
+                    graph="auto",
+                    retrieval=api.RetrievalConfig(**options),
                 )
                 engine = api.MemoryEngine(self.db, self.home, self.root, "read", policy)
                 engine.prepare("南港社的供应商的工程部门的电话号码是多少？")

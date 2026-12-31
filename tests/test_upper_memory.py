@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 
 from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.engine import MemoryEngine
-from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
+from lepus_agent.memory.policy import MemoryPolicy
 from lepus_agent.memory.profiles import (
     declare,
     describe_profiles,
@@ -25,7 +25,7 @@ class UpperMemoryTests(unittest.TestCase):
         self.a = AtomicStore(self.db, self.root, "one")
         self.b = AtomicStore(self.db, self.root, "two")
         self.other = AtomicStore(self.db, self.root / "other", "three")
-        self.policy = MemoryPolicy()
+        self.policy = MemoryPolicy(strategy="cards")
 
     def pair(self, signal=SIGNAL, **kwargs):
         return (
@@ -117,8 +117,10 @@ class UpperMemoryTests(unittest.TestCase):
         review_profile(self.a, self.policy, conflicts[0].id, approve=False)
         self.assertEqual(sum(p.active for p in profiles(self.a)), 1)
 
-    def engine(self, query, policy=DEFAULT_POLICY):
-        engine = MemoryEngine(self.db, self.home, self.root, "new", policy)
+    def engine(self, query, policy=None):
+        engine = MemoryEngine(
+            self.db, self.home, self.root, "new", policy or self.policy
+        )
         engine.prepare(query)
         return engine
 
@@ -157,7 +159,7 @@ class UpperMemoryTests(unittest.TestCase):
 
     def test_manual_search_excludes_pending_or_revoked_inference(self):
         self.pair(domain="开发")
-        engine = self.engine("开发", MemoryPolicy(read="manual"))
+        engine = self.engine("开发", MemoryPolicy(strategy="cards", read="manual"))
         self.assertEqual(engine.references(), [])
         [search, write] = atomic_tools(engine)
         self.assertNotIn(SIGNAL, search.handler("profile:"))
@@ -170,6 +172,6 @@ class UpperMemoryTests(unittest.TestCase):
         review_profile(self.a, self.policy, confirmed.id, approve=False)
         self.assertNotIn(SIGNAL, search.handler("profile:"))
         self.assertNotIn("declared", write.definition.parameters["properties"])
-        off = self.engine("开发", MemoryPolicy("off", "off"))
+        off = self.engine("开发", MemoryPolicy("off", "off", strategy="cards"))
         self.assertFalse(off.references())
         self.assertFalse(atomic_tools(off))

@@ -158,12 +158,18 @@ class MemoryPolicy:
     profiles: bool = True
     extraction: ExtractionConfig = ExtractionConfig()
     cache_history: bool = False
+    strategy: str = "summaries"
 
     def __post_init__(self):
         if self.read not in ("auto", "manual", "off"):
             raise ValueError("LEPUS_MEMORY_READ 应为 auto、manual 或 off")
         if self.write not in ("auto", "explicit", "review", "off"):
             raise ValueError("LEPUS_MEMORY_WRITE 应为 auto、explicit、review 或 off")
+        if self.strategy not in ("summaries", "cards"):
+            raise ValueError("LEPUS_MEMORY_STRATEGY 应为 summaries 或 cards")
+        # The opt-in review workflow handles individual card proposals only.
+        if self.write == "review":
+            object.__setattr__(self, "strategy", "cards")
         mode = graph_mode(self.graph)
         # Preserve the boolean contract for callers that test policy.graph.
         if mode != "auto":
@@ -181,6 +187,10 @@ class MemoryPolicy:
         return graph_mode(self.graph)
 
     @property
+    def summaries(self) -> bool:
+        return self.strategy == "summaries"
+
+    @property
     def collects_sessions(self) -> bool:
         return self.write in ("auto", "review") and self.read != "off"
 
@@ -191,7 +201,7 @@ class MemoryPolicy:
 
     def can_index_questions(self, permissions: Mapping[str, str]) -> bool:
         return (
-            self.read == "auto"
+            (self.read == "auto" or (self.summaries and self.read == "manual"))
             and self.write == "auto"
             and self.retrieval.raw_recall
             and all(
@@ -222,6 +232,7 @@ class MemoryPolicy:
             profiles=switch("LEPUS_MEMORY_PROFILES"),
             extraction=ExtractionConfig.from_values(values),
             cache_history=switch("LEPUS_MEMORY_CACHE_HISTORY", "false"),
+            strategy=values.get("LEPUS_MEMORY_STRATEGY") or "summaries",
         )
 
 

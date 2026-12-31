@@ -42,6 +42,10 @@ def session_collection(
         if mode == "off":
             # Removing a leased turn also prevents the returning worker from publishing.
             db.execute(
+                "DELETE FROM memory_summary_inputs WHERE workspace=? AND session_id=?",
+                key,
+            )
+            db.execute(
                 """DELETE FROM memory_inbox WHERE turn_id IN (
                 SELECT turn_id FROM turns WHERE workspace=? AND session_id=?)""",
                 key,

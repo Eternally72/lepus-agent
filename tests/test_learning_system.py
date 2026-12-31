@@ -24,7 +24,7 @@ TEACH = (
 REVIEW = api.MemoryPolicy(
     write="review", extraction=api.ExtractionConfig(format="json_object")
 )
-READ = api.MemoryPolicy(write="off")
+READ = api.MemoryPolicy(strategy="cards", write="off")
 
 
 class LearningSystemTests(unittest.IsolatedAsyncioTestCase):

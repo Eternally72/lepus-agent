@@ -15,7 +15,7 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
         self.home = self.root / "home"
         self.scope = {"home": self.home, "workspace": self.root}
         self.model = Mock(complete=AsyncMock())
-        self.policy = api.MemoryPolicy(write="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto")
         self.now = 1800000000.0
 
     def clock(self):
@@ -62,6 +62,9 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
 
     async def ask(self, text, *, graph="auto", **options):
         policy = api.MemoryPolicy(
-            write="off", graph=graph, retrieval=api.RetrievalConfig(**options)
+            strategy="cards",
+            write="off",
+            graph=graph,
+            retrieval=api.RetrievalConfig(**options),
         )
         return await self.say(text, f"query-{self.model.complete.await_count}", policy)

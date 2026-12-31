@@ -9,6 +9,7 @@ from .inbox import pending_count
 from .profiles import Profile, resolve_profiles
 from .provenance import Evidence, approved_spans, unverified_automatic
 from .routes import Connection, connections
+from .session_index import SessionSummary
 from .store import COLUMNS, TABLES, AtomicStore, Memory
 from .temporal import time_label
 
@@ -55,6 +56,9 @@ class SessionMemory:
     notes: tuple[Memory, ...] = ()
     profiles: tuple[Profile, ...] = ()
     user: str = ""
+    summaries: tuple[SessionSummary, ...] = ()
+    index: str | None = None
+    memory: str = ""
 
     def supporting_cards(self, profile: Profile) -> tuple[Card, ...]:
         """Use exact versions from this snapshot, never another card with similar words."""
@@ -72,6 +76,23 @@ class SessionMemory:
         )
 
     def describe(self, view: str = "overview", *, show_ids: bool = True) -> str:
+        if self.index is not None:
+            if view == "notes":
+                return (
+                    f"USER.md\n{self.user or '尚未填写'}\n\n"
+                    f"MEMORY.md\n{self.memory or '尚未填写'}"
+                )
+            if view == "episodes":
+                return "\n\n".join(d.render() for d in self.summaries) or "暂无会话摘要"
+            title = f"会话记忆 · 待整理 {self.unprocessed} 轮"
+            return (
+                title
+                + "\n\n"
+                + (self.index or "暂无会话索引")
+                + "\n\n/summary 查看当前会话 · /summary 编号 查看指定摘要"
+                + "\n/history 关键词 仅在本地查原话 · /consolidate 整理"
+                + "\n/memory forget 编号 移除该摘要及所含轮次的原文索引"
+            )
         labels = {s.session_id: i for i, s in enumerate(self.sessions, 1)}
         if view == "episodes":
             lines = [f"L0 · 会话情境 · 待整理 {self.unprocessed} 轮"]

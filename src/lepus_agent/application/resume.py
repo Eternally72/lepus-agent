@@ -51,6 +51,8 @@ async def bind_context(
             for s in candidates
         ],
     }
+    if memory.policy.summaries:
+        stamps["会话索引"] = _fingerprint([memory.index.headings, memory.index.details])
 
     def capture():
         notes = {}

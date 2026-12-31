@@ -37,7 +37,9 @@ async def exercise(root: Path) -> None:
 
         async def inspect(versions: set[int]) -> None:
             for _ in range(60):
-                state = await api.session_memory(home=home, workspace=root)
+                state = await api.session_memory(
+                    policy=api.MemoryPolicy(strategy="cards"), home=home, workspace=root
+                )
                 atom = next(m for m in state.notes if m.id == target.id)
                 versions.add(atom.version)
                 assert len(state.notes) == 2

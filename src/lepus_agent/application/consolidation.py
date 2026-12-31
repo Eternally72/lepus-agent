@@ -9,7 +9,14 @@ from uuid import uuid4
 
 from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
 from lepus_agent.core.loop import run_turn
-from lepus_agent.memory import behavior, inbox, retention, semantic
+from lepus_agent.memory import (
+    behavior,
+    digest,
+    inbox,
+    retention,
+    semantic,
+    session_index,
+)
 from lepus_agent.memory.cards import (
     INSTRUCTION,
     output_schema,
@@ -53,12 +60,14 @@ async def consolidate_memory(
     min_age: float = 0,
     note_turn_ids: AbstractSet[str] = frozenset(),
 ) -> int:
-    """Organize one batch. Only opted-in automatic turns can become verbatim notes."""
+    """Update one session. The archive is never an input to a consolidation job."""
     if not isinstance(note_turn_ids, AbstractSet) or not all(
         isinstance(key, str) and key for key in note_turn_ids
     ):
         raise ValueError("原文笔记需提供发言 ID 集合")
     note_turn_ids = frozenset(note_turn_ids)
+    if policy.summaries and note_turn_ids:
+        raise ValueError("会话摘要不接受原文笔记，请使用显式历史搜索")
     if stats is not None:
         stats.update(saved=0, pending=0)
     if not policy.collects_sessions or not policy.can_extract(permissions or {}):
@@ -67,31 +76,50 @@ async def consolidate_memory(
     workspace = workspace.resolve()
     cfg = policy.extraction
     instruction = (
-        INSTRUCTION
-        + f"\n按最后一条来源归属，每条新发言最多 {cfg.max_candidates} 个情境。"
+        digest.INSTRUCTION
+        if policy.summaries
+        else (
+            INSTRUCTION
+            + f"\n按最后一条来源归属，每条新发言最多 {cfg.max_candidates} 个情境。"
+        )
     )
     can_read = (
         policy.read == "auto"
         and (permissions or {}).get("memory_search", "allow") == "allow"
     )
     agent = (
-        policy.write == "auto"
+        not policy.summaries
+        and policy.write == "auto"
         and can_read
         and cfg.format == "text"
         and budget.window - budget.output > 15000
     )
-    patterns = policy.write == "auto" and can_read and policy.profiles
+    patterns = (
+        not policy.summaries and policy.write == "auto" and can_read and policy.profiles
+    )
     if patterns:
         instruction += behavior.INSTRUCTION
     if agent:
         instruction += ROLE
     lease = uuid4().hex
     with open_state(home) as db:
-        if policy.write == "auto" and policy.lifecycle and can_read:
+        if (
+            not policy.summaries
+            and policy.write == "auto"
+            and policy.lifecycle
+            and can_read
+        ):
             count = retention.archive_idle(db, workspace, now())
             if count and stats is not None:
                 stats["archived"] = count
-        # Local lifecycle and index work can proceed without leasing a model job.
+        prior = None
+
+        def reserve_previous(sid: str) -> int:
+            nonlocal prior
+            prior = session_index.current(db, str(workspace), sid)
+            return len(digest.request(prior, []).encode())
+
+        # The previous revision and lease are selected in the same transaction.
         turns = (
             []
             if provider is None
@@ -108,12 +136,14 @@ async def consolidate_memory(
                     - len(instruction.encode())
                     - (7500 if agent else 128),
                 ),
-                include_prior=can_read,
+                include_prior=can_read and not policy.summaries,
                 min_age=min_age,
+                summaries=policy.summaries,
+                reserve=reserve_previous if policy.summaries else None,
             )
         )
         if not turns:
-            if can_read:
+            if can_read and not policy.summaries:
                 await semantic.build(
                     AtomicStore(db, workspace, lease, now=now), home, policy
                 )
@@ -133,20 +163,26 @@ async def consolidate_memory(
                 if agent
                 else None
             )
-            data = (
-                organizer.data()
-                if organizer
-                else json.dumps(
-                    [t.render(i) for i, t in enumerate(turns, 1)], ensure_ascii=False
+            if policy.summaries:
+                data = digest.request(prior, turns)
+                schema = digest.schema(cfg.format)
+            else:
+                data = (
+                    organizer.data()
+                    if organizer
+                    else json.dumps(
+                        [t.render(i) for i, t in enumerate(turns, 1)],
+                        ensure_ascii=False,
+                    )
                 )
-            )
+                schema = output_schema(cfg.format, patterns=patterns)
             with (
                 trace.span("agent.total", committed=False) as total,
                 trace.span("memory.extraction") as info,
             ):
                 with (
                     economy_request.set(cfg.economy),
-                    response_schema.set(output_schema(cfg.format, patterns=patterns)),
+                    response_schema.set(schema),
                 ):
                     async with asyncio.timeout(cfg.timeout):
                         if organizer:
@@ -162,18 +198,35 @@ async def consolidate_memory(
                             )
                             content = result.answer
                         else:
+                            messages = [
+                                TextMessage("system", instruction),
+                                TextMessage("user", data),
+                            ]
+                            if (
+                                budget.input_size(messages, ())
+                                > budget.window - budget.output
+                            ):
+                                raise ValueError("记忆整理超出请求窗口")
                             reply = await observed(
                                 provider, trace, "memory_extraction"
-                            ).complete(
-                                [
-                                    TextMessage("system", instruction),
-                                    TextMessage("user", data),
-                                ],
-                                tools=(),
-                            )
+                            ).complete(messages, tools=())
                             content = None if reply.tool_calls else reply.content
                 if not content or len(content) > cfg.max_chars:
-                    raise ValueError("情境提取需要有效的纯文本响应")
+                    raise ValueError("记忆整理需要有效的纯文本响应")
+                if policy.summaries:
+                    draft = digest.parse(content, turns)
+                    saved = digest.publish(db, lease, turns, prior, draft)
+                    info.update(
+                        strategy="summaries",
+                        outcome="saved" if saved else "empty",
+                        count=saved,
+                        saved=saved,
+                        pending=0,
+                    )
+                    total["committed"] = True
+                    if stats is not None:
+                        stats["saved"] = saved
+                    return saved
                 decisions = inbox.Decisions(turns)
                 drafts = parse_cards(
                     content,

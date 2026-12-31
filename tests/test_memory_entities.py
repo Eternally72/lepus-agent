@@ -461,7 +461,9 @@ class EntityTests(SessionCase):
             "team", "田溪在船厂路办公。", lead, ("place", "船厂路"), sources=[2]
         )
         query = "浦湾项目负责人的办公地点在哪里？"
-        policy = api.MemoryPolicy(retrieval=api.RetrievalConfig(recall_limit=1))
+        policy = api.MemoryPolicy(
+            strategy="cards", retrieval=api.RetrievalConfig(recall_limit=1)
+        )
         with api.open_state(self.home) as db:
             engine = api.MemoryEngine(
                 db, self.home, self.root, "read", policy, now=self.clock

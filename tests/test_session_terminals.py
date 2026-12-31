@@ -47,6 +47,7 @@ class TerminalMemoryTests(unittest.IsolatedAsyncioTestCase):
                     "LEPUS_BASE_URL": "https://offline.invalid",
                     "LEPUS_MODEL": "test",
                     "LEPUS_HOME": "profile",
+                    "LEPUS_MEMORY_STRATEGY": "cards",
                 },
                 clear=True,
             )
@@ -512,7 +513,7 @@ class TerminalMemoryTests(unittest.IsolatedAsyncioTestCase):
                 home=self.home,
                 workspace=self.work,
                 session_id="waiting",
-                memory_policy=api.MemoryPolicy(write="auto"),
+                memory_policy=api.MemoryPolicy(strategy="cards", write="auto"),
                 now=lambda offset=offset: at + offset,
             )
         with patch("lepus_agent.cli.openai_provider", side_effect=AssertionError):

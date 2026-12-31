@@ -25,7 +25,10 @@ class DialogueTests(unittest.TestCase):
 
     def prepare(self, question, *, graph="auto", read="auto", index=None, **options):
         policy = api.MemoryPolicy(
-            graph=graph, read=read, retrieval=api.RetrievalConfig(**options)
+            strategy="cards",
+            graph=graph,
+            read=read,
+            retrieval=api.RetrievalConfig(**options),
         )
         self.engine = api.MemoryEngine(
             self.db,
@@ -590,7 +593,9 @@ class DialogueTests(unittest.TestCase):
         )
         index = api.DialogueIndex(self.entries)
         policy = api.MemoryPolicy(
-            graph="auto", retrieval=api.RetrievalConfig(half_life_fact=1)
+            strategy="cards",
+            graph="auto",
+            retrieval=api.RetrievalConfig(half_life_fact=1),
         )
         history = index.recall(
             recent_store, "List all observatories Mia visited", policy

@@ -506,6 +506,7 @@ class MemoryPanel(ModalScreen[None]):
     def __init__(self, chat: Conversation):
         super().__init__()
         self.chat = chat
+        self.summaries = chat.memory_policy().summaries
         self.page = 1
         self.index = 0
         self.candidate_id: str | None = None
@@ -519,7 +520,9 @@ class MemoryPanel(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="panel"):
             yield Static(
-                "1待处理 2情境 3摘要 4关联 5画像 6复核 7总览",
+                "1 长期索引   2 会话摘要   3 当前会话   4 手写笔记"
+                if self.summaries
+                else "1待处理 2情境 3摘要 4关联 5画像 6复核 7总览",
                 classes="tabs",
             )
             yield self.caption
@@ -534,6 +537,9 @@ class MemoryPanel(ModalScreen[None]):
         await self.action_page(1, initial=True)
 
     async def action_page(self, page: int, *, initial: bool = False) -> None:
+        if self.summaries:
+            await self._summary_page(page)
+            return
         if self.page != page:
             self.index = 0
         self.page = page
@@ -629,8 +635,32 @@ class MemoryPanel(ModalScreen[None]):
         scroll.scroll_home(animate=False)
         scroll.focus()
 
+    async def _summary_page(self, page: int) -> None:
+        if not 1 <= page <= 4:
+            return
+        self.page = page
+        self.actions.display = False
+        self.caption.update(("长期索引", "近期摘要", "当前会话", "手写笔记")[page - 1])
+        try:
+            if page == 3:
+                text = await asyncio.to_thread(self.chat.summary)
+            else:
+                text = await asyncio.to_thread(
+                    self.chat.session_details,
+                    {1: "index", 2: "episodes", 4: "notes"}[page],
+                    show_ids=False,
+                )
+        except TURN_ERRORS as exc:
+            text = str(exc)
+        self.body.update(text)
+        scroll = self.query_one(VerticalScroll)
+        scroll.scroll_home(animate=False)
+        scroll.focus()
+
     async def action_move(self, step: int) -> None:
-        if self.page in (1, 5):
+        if self.summaries:
+            await self.action_page(1 + (self.page + step - 1) % 4)
+        elif self.page in (1, 5):
             self.index += step
             await self.action_page(self.page)
 
@@ -654,6 +684,8 @@ class MemoryPanel(ModalScreen[None]):
             self._show_target()
 
     def action_choose(self, action: str) -> None:
+        if self.summaries:
+            return
         if action == "align":
             if self.can_align:
                 self.choice = None if self.choice == "align" else "align"

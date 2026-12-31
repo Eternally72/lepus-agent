@@ -431,7 +431,9 @@ class Conversation:
             return ""
         mode = self.settings.memory
         graph = ""
-        if mode.read != "off" and mode.graph_mode != "off":
+        if mode.read != "off" and mode.summaries:
+            graph = " + 会话摘要"
+        elif mode.read != "off" and mode.graph_mode != "off":
             graph = " + 跨会话线索"
         return f"记忆 {mode.read}/{mode.write}{graph} · 会话仍保存"
 
@@ -577,7 +579,7 @@ class Conversation:
             )
         return {
             "on": "本会话允许自动整理，仍受全局读写策略限制。",
-            "off": "本会话自动整理已关闭，未处理的队列已撤销。已有候选和普通聊天历史保留。",
+            "off": "本会话自动整理已关闭，已撤销队列、会话摘要和原文索引。已有候选和普通聊天历史保留。",
             "skip": "下一轮成功对话将跳过自动整理，普通聊天历史仍保存。",
         }[status]
 
@@ -624,11 +626,18 @@ class Conversation:
     def session_details(self, view: str, *, show_ids: bool = True) -> str:
         from .application.session_memory import read_sessions
 
-        if self.memory_policy().read == "off":
-            raise ValueError("已关闭长期记忆读取")
-        return read_sessions(self.home, Path.cwd(), time()).describe(
-            view, show_ids=show_ids
-        )
+        return read_sessions(
+            self.home, Path.cwd(), time(), self.memory_policy()
+        ).describe(view, show_ids=show_ids)
+
+    def forget_summary(self, number: int) -> str:
+        from .memory.session_index import forget
+
+        with self._inspect() as (store, policy):
+            if policy.read == "off" or policy.write == "off":
+                raise ValueError("移除摘要需要开启记忆读写")
+            count = forget(store.db, store.workspace, number)
+        return f"已移除摘要 #{number} 和 {count} 轮原文索引。普通聊天历史仍保留。"
 
     def stale_details(self, *, show_ids: bool = True) -> str:
         with self._inspect() as (store, policy):
@@ -663,7 +672,17 @@ class Conversation:
             item = declare(store, signal)
             return f"已保存项目声明 {item.signal} · {item.id} v{item.version}"
 
-    def summary(self) -> str:
+    def summary(self, number: int | None = None) -> str:
+        from .application.session_memory import read_summary
+
+        policy = self.memory_policy()
+        if number is not None or policy.summaries:
+            item = read_summary(self.home, Path.cwd(), self.session_id, policy, number)
+            if item:
+                return item.render()
+            if number is not None:
+                return "摘要不存在或已更新，请重新查看 /memory index"
+            return "本会话尚无会话摘要。可用 /consolidate 整理已授权的对话。"
         digest = read_digest(self.home, Path.cwd(), self.session_id)
         return digest.render() or "本会话尚无压缩摘要"
 

@@ -6,6 +6,7 @@ from lepus_agent.memory.profiles import profiles
 from lepus_agent.memory.provenance import statement_times, unverified_automatic
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.routes import routes
+from lepus_agent.memory.session_index import headings, outline, related
 from lepus_agent.memory.store import KINDS, RELATIONS
 
 from .base import Permission, Tool, ToolDefinition
@@ -41,6 +42,56 @@ def memory_tool(store: MemoryStore) -> Tool:
         store.update,
         effect="write",
     )
+
+
+def summary_tools(engine: MemoryEngine) -> list[Tool]:
+    policy = engine.policy
+    if policy.read == "off":
+        return []
+
+    def search(query: str) -> str:
+        if not isinstance(query, str) or not 0 < len(query.strip()) <= 4000:
+            raise ValueError("请提供有效检索词")
+        db, workspace = engine.store.db, engine.store.workspace
+        query = query.strip()
+        with engine.trace.span("memory.search") as info:
+            if query in ("USER.md", "MEMORY.md"):
+                info["level"] = "fixed"
+                target = "user" if query == "USER.md" else "memory"
+                return engine.notes.read(target, bounded=True) or "暂无内容"
+            if query == "index":
+                info["level"] = "index"
+                return (
+                    outline(
+                        headings(db, workspace, profiles=policy.profiles),
+                        profiles=policy.profiles,
+                    )
+                    or "暂无会话索引"
+                )
+            items = related(
+                db, workspace, query, limit=min(5, policy.retrieval.max_sources)
+            )
+            info.update(level="summary", count=len(items))
+            return "\n\n".join(s.render() for s in items) or "没有匹配的会话摘要"
+
+    return [
+        Tool(
+            ToolDefinition(
+                "memory_search",
+                "按关键词或 #编号查会话摘要。index 查长期索引，USER.md 和 MEMORY.md 查手写笔记。不能读取原始对话。",
+                {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            ),
+            search,
+            Permission.ASK if policy.read == "manual" else Permission.ALLOW,
+            final_answer_on_limit=True,
+            effect="read",
+        )
+    ]
 
 
 def atomic_tools(engine: MemoryEngine) -> list[Tool]:

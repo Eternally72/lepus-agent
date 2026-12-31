@@ -138,7 +138,13 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
             item = store.record("青禾合同用蓝图")
         call = api.ToolCall("private-tool-id", "echo", '{"text":"private-content"}')
         runner = Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER)
-        await api.run_agent("青禾合同", runner, **self.scope, record_runs=True)
+        await api.run_agent(
+            "青禾合同",
+            runner,
+            memory_policy=api.MemoryPolicy(strategy="cards"),
+            **self.scope,
+            record_runs=True,
+        )
         spans = api.read_run(**self.scope, number=1)
         first, second = [s.data for s in spans if s.kind == "context.prepare"]
         self.assertEqual(first["injected_count"], 1)
@@ -199,7 +205,14 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(provider.calls), 1)
         self.assertTrue(api.list_runs(**self.scope)[0].committed)
         self.assertEqual(api.usage_summary(**self.scope)[0].requests, 1)
-        self.assertEqual((await api.session_memory(**self.scope)).unprocessed, 1)
+        self.assertEqual(
+            (
+                await api.session_memory(
+                    policy=api.MemoryPolicy(write="review"), **self.scope
+                )
+            ).unprocessed,
+            1,
+        )
         with self.assertRaises(api.TokenLimitExceeded):
             await api.consolidate_memory(
                 provider,
@@ -209,7 +222,14 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
                 limits=api.TokenLimits(run=1),
             )
         self.assertEqual(len(provider.calls), 1)
-        self.assertEqual((await api.session_memory(**self.scope)).unprocessed, 1)
+        self.assertEqual(
+            (
+                await api.session_memory(
+                    policy=api.MemoryPolicy(write="review"), **self.scope
+                )
+            ).unprocessed,
+            1,
+        )
         self.assertFalse(api.list_runs(**self.scope)[0].committed)
 
     async def test_failed_request_preserves_pending_and_blocks_next_session_call(self):

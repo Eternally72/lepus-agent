@@ -50,6 +50,7 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         await run_agent(
             prompt,
             Mock(complete=self.complete),
+            memory_policy=api.MemoryPolicy(strategy="cards"),
             home=home or self.home,
             workspace=workspace or self.root,
             session_id=session,

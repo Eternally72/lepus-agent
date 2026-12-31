@@ -7,8 +7,11 @@ import sqlite3
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from time import time
 
 from lepus_agent.application.runtime import open_local_memory
+from lepus_agent.application.session_memory import read_sessions, read_summary
+from lepus_agent.commands.history import search as search_history
 from lepus_agent.config import Settings, environment, profile_home
 from lepus_agent.memory.candidates import pending
 from lepus_agent.memory.display import (
@@ -69,11 +72,15 @@ def parser() -> argparse.ArgumentParser:
             action="store_true",
             help="包含用户明确声明，导入与导出的选项须一致",
         )
-    summary = commands.add_parser("summary", help="查看已压缩的会话摘要")
+    commands.add_parser("index", help="查看当前项目的长期索引")
+    commands.add_parser("history", help="在本地检索已授权的对话原文").add_argument(
+        "query"
+    )
+    summary = commands.add_parser("summary", help="按会话名称查看摘要")
     summary.add_argument("session")
-    commands.add_parser("episodes", help="查看会话情境与来源")
+    commands.add_parser("episodes", help="查看旧版会话情境与独立记录")
     commands.add_parser("connections", help="查看跨会话同名线索")
-    commands.add_parser("overview", help="查看三层记忆概览和当前画像")
+    commands.add_parser("overview", help="查看当前记忆概览")
     remove = commands.add_parser("disconnect", help="移除当前版本的实体关联，保留情境")
     remove.add_argument("id")
     remove.add_argument("version", type=int)
@@ -374,11 +381,22 @@ def main() -> int:
                 else report.describe()
             )
             return 0 if report.isolated else 1
+        policy = MemoryPolicy.from_values(environment(), terminal=True)
+        if args.command == "history":
+            print(search_history(profile_home(), args.query, policy))
+            return 0
+        if args.command == "index" or (args.command == "overview" and policy.summaries):
+            view = read_sessions(profile_home(), Path.cwd(), time(), policy)
+            print(view.describe(args.command))
+            return 0
+        if args.command == "summary" and policy.summaries:
+            item = read_summary(profile_home(), Path.cwd(), args.session, policy)
+            print(item.render() if item else "该会话尚无会话摘要")
+            return 0
         if args.command == "summary":
             digest = read_digest(profile_home(), Path.cwd(), args.session)
             print(digest.render() or "该会话尚无压缩摘要")
             return 0
-        policy = MemoryPolicy.from_values(environment(), terminal=True)
         with open_local_memory(profile_home()) as store:
             print(execute(store, args, policy))
     except (ValueError, OSError, sqlite3.Error, ProviderError) as exc:

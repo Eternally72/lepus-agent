@@ -275,12 +275,15 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         provider.complete.assert_not_awaited()
 
     async def test_correction_invalidates_explicit_memory_result(self):
+        policy = api.MemoryPolicy(strategy="cards")
         with api.open_local_memory(**self.scope) as store:
             note = store.record("Archive destination: North hall")
         call = api.ToolCall("a", "memory_search", '{"query":"' + note.id + '"}')
         with self.assertRaises(api.TaskPaused):
             await self.start(
-                model(batch(call)), on_event=self.pause_after("tool.succeeded")
+                model(batch(call)),
+                on_event=self.pause_after("tool.succeeded"),
+                memory_policy=policy,
             )
         with api.open_local_memory(**self.scope) as store:
             store.revise(
@@ -291,7 +294,7 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             )
         provider = model(api.AssistantMessage("wrong"))
         with self.assertRaisesRegex(ValueError, "记忆"):
-            await api.resume_task(1, provider, **self.scope)
+            await api.resume_task(1, provider, **self.scope, memory_policy=policy)
         provider.complete.assert_not_awaited()
 
     async def test_resume_checks_origin_history_instructions_permissions_and_file(self):

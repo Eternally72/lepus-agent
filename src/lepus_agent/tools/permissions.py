@@ -169,6 +169,8 @@ class ToolPolicy:
                     overrides.pop(name, None)
         elif overrides.get("memory") == Permission.DENY:
             overrides.setdefault("memory_write", Permission.DENY)
+        if policy.summaries and overrides.get("memory_write") != Permission.DENY:
+            overrides.pop("memory_write", None)
         if policy.read == "off":
             overrides.pop("memory_search", None)
         elif (

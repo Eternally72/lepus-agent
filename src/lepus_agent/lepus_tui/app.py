@@ -562,6 +562,8 @@ class LepusApp(App[None]):
         else:
             if request.name in (
                 "/memory",
+                "/summary",
+                "/history",
                 "/episodes",
                 "/profile",
                 "/connections",

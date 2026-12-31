@@ -43,7 +43,7 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
             self.home,
             self.workspace,
             "q",
-            api.MemoryPolicy(),
+            api.MemoryPolicy(strategy="cards"),
             now=self.now,
         )
         engine.prepare("银杏流水线的主分支是什么？")

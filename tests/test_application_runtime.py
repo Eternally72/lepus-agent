@@ -91,6 +91,7 @@ class ApplicationRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(list_sessions(self.home))
 
     def test_browsing_summaries_never_needs_a_memory_job_or_creates_a_profile(self):
+        os.environ["LEPUS_MEMORY_STRATEGY"] = "cards"
         chat = Conversation("daily", {})
 
         def cli():

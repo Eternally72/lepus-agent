@@ -14,7 +14,7 @@ class ContextualTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.work = Path(self.enterContext(TemporaryDirectory()))
         self.scope = {"workspace": self.work, "home": self.work / "home"}
-        self.policy = api.MemoryPolicy(write="auto", graph="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", write="auto", graph="auto")
         self.provider = Mock(
             complete=AsyncMock(return_value=api.AssistantMessage("收到。"))
         )

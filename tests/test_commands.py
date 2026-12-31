@@ -59,6 +59,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
     def test_help_and_memory_index_respect_the_terminal(self):
         del os.environ["LEPUS_API_KEY"]
+        os.environ["LEPUS_MEMORY_STRATEGY"] = "cards"
         status, index, _ = self.cli("/memory")
         self.assertEqual(status, 0)
         self.assertIn("/episodes", index)
@@ -161,7 +162,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 offsets.add(cell_len(row.split(command.description)[0]))
             self.assertEqual(len(offsets), 1)
             await pilot.press("down", "down")
-            self.assertIn("/memory [changes|undo|dismiss|restore]", self.rendered(app))
+            self.assertIn("/memory [index|notes|forget 编号]", self.rendered(app))
             await pilot.press("enter")
             self.assertIn("/memory undo", self.rendered(app))
             await pilot.press("escape")

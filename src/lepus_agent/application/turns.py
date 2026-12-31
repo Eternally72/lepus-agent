@@ -116,7 +116,11 @@ class TurnRecorder:
         self, count: int, prompt: str, memory: MemoryEngine, *, allow_recent: bool
     ) -> str:
         digest = summarize_prefix(self.session, count)
-        if allow_recent and memory.policy.read == "auto":
+        if (
+            allow_recent
+            and not memory.policy.summaries
+            and memory.policy.read == "auto"
+        ):
             return recent(memory.store, self.session.session_id, prompt, count, digest)
         return digest
 
@@ -149,6 +153,7 @@ class TurnRecorder:
             exclusion=exclusion,
             enqueue_at=enqueue_at,
             automatic=memory.policy.write == "auto",
+            summaries=memory.policy.summaries,
             raw_allowed=raw_allowed,
             used=memory.citations(result.answer) if memory.policy.lifecycle else (),
             repeated_turn_ids=self._sources.repeated_answers(
@@ -167,6 +172,7 @@ class TurnRecorder:
         exclusion: tuple[int, int] | None = None,
         enqueue_at: float | None = None,
         automatic: bool = False,
+        summaries: bool = False,
         raw_allowed: bool = False,
         used: Sequence[Citation] = (),
     ) -> None:
@@ -179,6 +185,7 @@ class TurnRecorder:
             exclusion=exclusion,
             select=self.select_session,
             automatic=automatic,
+            summaries=summaries,
             raw_allowed=raw_allowed,
             used=used,
             prediction=self._prediction if messages is not None else (),

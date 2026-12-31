@@ -546,7 +546,9 @@ class AdaptiveTests(unittest.TestCase):
             self.home,
             self.root,
             "probe",
-            api.MemoryPolicy(graph="auto", retrieval=api.RetrievalConfig(**kwargs)),
+            api.MemoryPolicy(
+                strategy="cards", graph="auto", retrieval=api.RetrievalConfig(**kwargs)
+            ),
             now=lambda: 10,
             on_trace=self.events.append,
         )
@@ -777,7 +779,8 @@ class SessionDiversityTests(unittest.IsolatedAsyncioTestCase):
             root,
             "probe",
             api.MemoryPolicy(
-                retrieval=api.RetrievalConfig(diversity_enabled=True, max_sources=2)
+                strategy="cards",
+                retrieval=api.RetrievalConfig(diversity_enabled=True, max_sources=2),
             ),
             now=lambda: 10,
         )

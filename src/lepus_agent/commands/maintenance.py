@@ -59,6 +59,8 @@ class MemoryMaintenance:
         # Per-run quotas cover one extraction. Only catch up in unmetered,
         # idle background work, rechecking grants before each new lease.
         chosen = settings if manual else settings.for_background()
+        if policy.summaries and chosen is None:
+            return "后台模型未启用，可用 /consolidate 手动整理"
         batches = 3 if chosen and catch_up and settings.limits is None else 1
         async with (
             cli.openai_provider(chosen) if chosen else nullcontext(None) as provider
@@ -99,7 +101,11 @@ class MemoryMaintenance:
         if stats.get("archived"):
             parts.append(f"归档 {stats['archived']} 条旧事件")
         if stats["saved"]:
-            parts.append(f"自动保存 {stats['saved']} 条")
+            parts.append(
+                f"已更新 {stats['saved']} 次会话摘要"
+                if policy.summaries
+                else f"自动保存 {stats['saved']} 条"
+            )
         if stats["raw_indexed"]:
             parts.append(f"已索引 {stats['raw_indexed']} 条提问，仅供检索参考")
         if stats["pending"]:

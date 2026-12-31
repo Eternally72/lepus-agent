@@ -113,7 +113,10 @@ class EvidenceOrderTests(unittest.TestCase):
     def test_injection_revalidates_each_independent_note(self):
         port = self.note("Northport", "The lighthouse belongs to Oaklight Trust.")
         policy = api.MemoryPolicy(
-            read="auto", graph="auto", retrieval=api.RetrievalConfig(max_sources=2)
+            strategy="cards",
+            read="auto",
+            graph="auto",
+            retrieval=api.RetrievalConfig(max_sources=2),
         )
         engine = api.MemoryEngine(
             self.db, self.root / "state", self.root, "test", policy, now=lambda: 10

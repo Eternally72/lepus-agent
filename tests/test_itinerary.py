@@ -21,7 +21,10 @@ class ItineraryTests(unittest.TestCase):
 
     def prepare(self, query="小明周六要去哪里？", graph="auto", **config):
         policy = api.MemoryPolicy(
-            graph=graph, read="auto", retrieval=api.RetrievalConfig(**config)
+            strategy="cards",
+            graph=graph,
+            read="auto",
+            retrieval=api.RetrievalConfig(**config),
         )
         self.engine = api.MemoryEngine(
             self.db, self.home, self.root, "test", policy, now=lambda: 10

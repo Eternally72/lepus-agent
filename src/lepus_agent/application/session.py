@@ -44,6 +44,7 @@ class AgentSession(SessionHistory):
         exclusion: tuple[int, int] | None = None,
         enqueue_at: float | None = None,
         automatic: bool = False,
+        summaries: bool = False,
         raw_allowed: bool = False,
         used: Sequence[Citation] = (),
         prediction: Sequence[tuple[str, int]] = (),
@@ -81,6 +82,7 @@ class AgentSession(SessionHistory):
                         event.turn_id,
                         enqueue_at,
                         automatic=automatic,
+                        summaries=summaries,
                         raw_allowed=raw_allowed,
                         exclusion=exclusion,
                     )

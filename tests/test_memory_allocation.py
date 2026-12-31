@@ -12,7 +12,7 @@ class AllocationTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.home = self.root / "state"
         self.db = self.enterContext(api.open_state(self.home))
-        self.policy = api.MemoryPolicy()
+        self.policy = api.MemoryPolicy(strategy="cards")
 
     def turn(self, key):
         return api.AtomicStore(self.db, self.root, key)
@@ -102,7 +102,9 @@ class AllocationTests(unittest.TestCase):
         )
 
     def test_named_project_beats_unrelated_matches_on_requested_fields(self):
-        self.policy = api.MemoryPolicy(retrieval=api.RetrievalConfig(max_sources=2))
+        self.policy = api.MemoryPolicy(
+            strategy="cards", retrieval=api.RetrievalConfig(max_sources=2)
+        )
         owner = self.turn("lead").record("流沙由贺工牵头。", aliases=["流沙", "牵头"])
         self.turn("flow").record("流沙的构建工具是 Ninja。", aliases=["流沙"])
         for n in range(5):
@@ -115,7 +117,7 @@ class AllocationTests(unittest.TestCase):
         self.assertIn(owner.id, {m for r in refs for m, _ in r.sources})
 
     def test_why_question_keeps_the_reviewed_pair_without_unrelated_direct_hits(self):
-        self.policy = api.MemoryPolicy(graph="auto")
+        self.policy = api.MemoryPolicy(strategy="cards", graph="auto")
         for i, (reason, action, question) in enumerate(
             (
                 (
@@ -170,7 +172,7 @@ class AllocationTests(unittest.TestCase):
 
     def test_why_can_also_follow_an_explicit_cause_at_current_version(self):
         self.policy = api.MemoryPolicy(
-            graph="auto", retrieval=api.RetrievalConfig(max_sources=2)
+            strategy="cards", graph="auto", retrieval=api.RetrievalConfig(max_sources=2)
         )
         why = self.turn("why").record("My bus route was cancelled.")
         what = self.turn("what").record(

@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -12,7 +13,7 @@ from lepus_agent.learning.sources import UserSource, sensitive
 from lepus_agent.shared.lexical import query_terms
 from lepus_agent.storage.transaction import write_transaction
 
-from . import behavior, raw
+from . import behavior, raw, transcript
 from .automatic import can_publish, publish
 from .candidates import Candidate, _review_digest, match_waiting
 from .cards import Draft, Turn, active_antecedent
@@ -55,6 +56,7 @@ def enqueue(
     stated_at: float,
     *,
     automatic: bool,
+    summaries: bool = False,
     raw_allowed: bool = False,
     exclusion: tuple[int, int] | None = None,
 ) -> None:
@@ -66,6 +68,12 @@ def enqueue(
             return
         if (
             source
+            and not (
+                summaries
+                and db.execute(
+                    "SELECT 1 FROM memory_summary_inputs WHERE turn_id=?", (turn_id,)
+                ).fetchone()
+            )
             and not db.execute(
                 "SELECT 1 FROM memory_sources WHERE turn_id=?", (turn_id,)
             ).fetchone()
@@ -90,6 +98,10 @@ def enqueue(
                 db.execute(
                     "UPDATE memory_inbox SET exclusion=? WHERE turn_id=?",
                     (mask, turn_id),
+                )
+            if inserted.rowcount and automatic and summaries:
+                transcript.register(
+                    db, source, stated_at, searchable=raw_allowed and mask is None
                 )
 
 
@@ -225,18 +237,34 @@ def _page(turn: Turn, position: int, available: int) -> Turn:
 # backoff and the latest message. An old row alone cannot start an idle job.
 _READY_SESSION = """
     FROM memory_inbox i JOIN turns t USING(turn_id)
-    WHERE t.workspace=? GROUP BY t.session_id
+    WHERE t.workspace=? AND EXISTS(
+        SELECT 1 FROM memory_summary_inputs a WHERE a.turn_id=t.turn_id
+    )=? GROUP BY t.session_id
     HAVING max(i.ready_at)<=? AND (?=0 OR max(i.stated_at)<=?)
     ORDER BY min(t.id) LIMIT 1"""
 
 
 def has_ready_session(
-    db: sqlite3.Connection, workspace: str, now: float, min_age: float
+    db: sqlite3.Connection,
+    workspace: str,
+    now: float,
+    min_age: float,
+    *,
+    summaries: bool = False,
 ) -> bool:
-    # Read-only inspection also works before the batch_limit migration.
+    if not transcript.available(db):
+        return not summaries and bool(
+            db.execute(
+                """SELECT 1 FROM memory_inbox i JOIN turns t USING(turn_id)
+            WHERE t.workspace=? GROUP BY t.session_id
+            HAVING max(i.ready_at)<=? AND (?=0 OR max(i.stated_at)<=?) LIMIT 1""",
+                (workspace, now, min_age, now - min_age),
+            ).fetchone()
+        )
     return (
         db.execute(
-            f"SELECT 1 {_READY_SESSION}", (workspace, now, min_age, now - min_age)
+            f"SELECT 1 {_READY_SESSION}",
+            (workspace, summaries, now, min_age, now - min_age),
         ).fetchone()
         is not None
     )
@@ -252,14 +280,18 @@ def claim(
     *,
     include_prior: bool,
     min_age: float,
+    summaries: bool = False,
+    reserve: Callable[[str], int] | None = None,
 ) -> list[Turn]:
     with write_transaction(db):
         first = db.execute(
             f"SELECT t.session_id,min(i.batch_limit) {_READY_SESSION}",
-            (workspace, now, min_age, now - min_age),
+            (workspace, summaries, now, min_age, now - min_age),
         ).fetchone()
         if not first:
             return []
+        if reserve:
+            max_bytes -= reserve(first[0])
         batch = []
         answers = []
         automatic = None
@@ -267,8 +299,10 @@ def claim(
             """SELECT t.turn_id,i.stated_at,i.automatic,i.position,
                 json_extract(t.messages,'$[#-1].content'), i.exclusion
                 FROM memory_inbox i JOIN turns t USING(turn_id)
-                WHERE t.workspace=? AND t.session_id=? AND i.ready_at<=? ORDER BY t.id LIMIT ?""",
-            (workspace, first[0], now, first[1]),
+                WHERE t.workspace=? AND t.session_id=? AND i.ready_at<=?
+                AND EXISTS(SELECT 1 FROM memory_summary_inputs a WHERE a.turn_id=t.turn_id)=?
+                ORDER BY t.id LIMIT ?""",
+            (workspace, first[0], now, summaries, first[1]),
         ).fetchall():
             if batch and mode != automatic:
                 break
@@ -499,15 +533,20 @@ def complete(
                     and raw.register(db, t.source, t.stated_at)
                 ):
                     decisions.record([t], "raw_index")
-        for t in turns:
-            position = t.resume_at
-            if t.segment and t.segment[1] < len(t.source.text):
-                position = t.source.offset + t.segment[1]
-            if position:
-                db.execute(
-                    """UPDATE memory_inbox SET position=?, lease=NULL,ready_at=0,attempts=0
-                    WHERE turn_id=? AND lease=?""",
-                    (position, t.source.turn_id, lease),
-                )
-        db.execute("DELETE FROM memory_inbox WHERE lease=?", (lease,))
+        advance(db, lease, turns)
         return saved, count
+
+
+def advance(db: sqlite3.Connection, lease: str, turns: list[Turn]) -> None:
+    """Advance offsets in the same transaction as the published revision."""
+    for t in turns:
+        position = t.resume_at
+        if t.segment and t.segment[1] < len(t.source.text):
+            position = t.source.offset + t.segment[1]
+        if position:
+            db.execute(
+                """UPDATE memory_inbox SET position=?, lease=NULL,ready_at=0,attempts=0
+                WHERE turn_id=? AND lease=?""",
+                (position, t.source.turn_id, lease),
+            )
+    db.execute("DELETE FROM memory_inbox WHERE lease=?", (lease,))
