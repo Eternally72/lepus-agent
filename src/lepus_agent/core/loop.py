@@ -73,6 +73,7 @@ async def run_turn(
     policy: ToolPolicy | None = None,
     references: Callable[[], Sequence[str | MemoryReference]] | None = None,
     planned_references: Sequence[dict] = (),
+    request_view: Callable[[Sequence[Message]], Sequence[Message]] | None = None,
     on_injected: Callable[[Sequence[MemoryReference]], None] | None = None,
     cache_history: bool = False,
     on_trace: Observer | Trace | None = None,
@@ -166,8 +167,11 @@ async def run_turn(
         logger.debug("请求模型，第 %d/%d 步", step, max_steps)
         try:
             with trace.span("context.prepare") as info:
+                # A tool may have superseded an earlier result. Keep the durable
+                # receipts intact and budget only the copy intended for this request.
+                current = request_view(messages) if request_view else messages
                 outbound = context.prepare(
-                    messages,
+                    current,
                     details=info if trace else None,
                     planned=planned_references,
                     on_injected=on_injected,
@@ -191,7 +195,7 @@ async def run_turn(
             replayed,
             sum(
                 isinstance(m, TextMessage) and m.role == "user"
-                for m in outbound[1 : -len(messages)]
+                for m in outbound[1 : -len(current)]
             ),
         )
         stream = (

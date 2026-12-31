@@ -153,22 +153,15 @@ class ToolPolicy:
     def for_memory(self, policy: MemoryPolicy) -> ToolPolicy:
         overrides = dict(self.overrides)
         if policy.collects_sessions:
-            # A standing grant for explicit writes must not bypass review.
-            overrides["memory_write"] = (
+            # The notes tool always requires approval during automatic collection.
+            overrides["memory"] = (
                 Permission.ASK if policy.can_extract(overrides) else Permission.DENY
             )
-            if policy.write == "auto":
-                overrides["memory"] = overrides["memory_write"]
-            else:
-                overrides.pop("memory", None)
-        elif policy.write != "explicit":
-            # Unavailable tools remain unknown, unless the host explicitly
-            # refused the operation and needs a denial receipt.
-            for name in ("memory", "memory_write"):
-                if overrides.get(name) != Permission.DENY:
-                    overrides.pop(name, None)
-        elif overrides.get("memory") == Permission.DENY:
-            overrides.setdefault("memory_write", Permission.DENY)
+        elif policy.write != "explicit" and overrides.get("memory") != Permission.DENY:
+            overrides.pop("memory", None)
+        # A historical denial is still honored by collection, but no card tool exists.
+        if overrides.get("memory_write") != Permission.DENY:
+            overrides.pop("memory_write", None)
         if policy.read == "off":
             overrides.pop("memory_search", None)
         elif (

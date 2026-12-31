@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx2
 from openai import AsyncOpenAI
 
+from lepus_agent import api
 from lepus_agent.application.inspection import inspect_skills
 from lepus_agent.application.runtime import open_session
 from lepus_agent.application.session_memory import session_memory
@@ -23,7 +24,6 @@ from lepus_agent.core.agent import run_agent
 from lepus_agent.core.context import ContextBudget
 from lepus_agent.lepus_tui.app import LepusApp
 from lepus_agent.memory.policy import MemoryPolicy
-from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, ProviderTimeout
 from lepus_agent.provider.openai import OpenAIProvider
 from lepus_agent.sessions.history import read_history
@@ -112,7 +112,7 @@ async def interrupt(root):
         chat = Conversation(
             "daily",
             {},
-            {"LEPUS_MEMORY_WRITE": "review"},
+            {"LEPUS_MEMORY_WRITE": "auto"},
         )
         app = LepusApp(chat)
         async with app.run_test() as pilot:
@@ -130,7 +130,7 @@ async def interrupt(root):
             assert saved[-1].content == "已完成核对"
             assert len(app.query(".assistant")) == 1 and len(chat.history) == 2
             state = await session_memory(home=chat.home, workspace=root)
-            assert state.unprocessed == 1 and not state.sessions
+            assert state.unprocessed == 1 and not state.summaries
             return {
                 "events": [e.kind for e in chat.events],
                 "queued": state.unprocessed,
@@ -163,7 +163,7 @@ async def requests(root):
             home=root / ".lepus",
             workspace=root,
             session_id="cost",
-            memory_policy=MemoryPolicy(write="review"),
+            memory_policy=MemoryPolicy(write="auto"),
             skill_policy=SkillPolicy(learning="review"),
         )
         rows[prompt] = calls.copy()
@@ -319,9 +319,22 @@ async def lineage(root, replay):
     ref = "project/checklist"
     with open_session(home, "admin") as admin:
         registry = SkillRegistry(admin.db, home, root)
-        store = AtomicStore(admin.db, root, "seed")
-        item = store.record(text)
-        call = ToolCall("lookup", "memory_search", json.dumps({"query": item.id}))
+        policy = MemoryPolicy(write="auto")
+        scope = {"home": home, "workspace": root}
+        seed = Mock(
+            complete=AsyncMock(
+                side_effect=[
+                    AssistantMessage("收到"),
+                    AssistantMessage(json.dumps({"title": "验收", "summary": text})),
+                ]
+            )
+        )
+        await run_agent(
+            "计划：" + text, seed, session_id="seed", memory_policy=policy, **scope
+        )
+        await api.consolidate_memory(seed, policy=policy, **scope)
+        [item] = (await session_memory(**scope)).summaries
+        call = ToolCall("lookup", "memory_search", json.dumps({"query": f"#{item.id}"}))
         replies = [
             AssistantMessage(tool_calls=(call,)),
             AssistantMessage(text),
@@ -351,7 +364,7 @@ async def lineage(root, replay):
             "SELECT operation,model_calls FROM skill_maintenance_runs ORDER BY id"
         ).fetchall()
         assert audit == [("archive", 0), ("restore", 0), ("check", 0)]
-        store.forget(item.id, 1)
+        api.forget_summary(item.id, **scope)
     with open_session(home, "restart") as session:
         registry = SkillRegistry(session.db, home, root)
         path = registry.project_dir / "checklist" / "SKILL.md"

@@ -135,14 +135,15 @@ for domain in blocked:
     def test_memory_reading_uses_one_way_dependencies(self):
         # SQL belongs to the stores and individual queries, not the turn facade.
         for module, forbidden in (
-            ("engine", {"retrieval.recall", "profiles.profiles", "raw.shortlist"}),
-            ("assembly", {"engine", "retrieval.recall"}),
-            ("admission", {"engine", "assembly"}),
-            ("read_plan", {"engine", "assembly", "admission"}),
-            ("retrieval", {"engine", "assembly", "admission", "read_plan"}),
+            ("engine", {"retrieval", "transcript", "inbox", "digest", "store"}),
+            ("session_index", {"engine", "transcript", "inbox", "digest", "retrieval"}),
+            ("transcript", {"engine", "session_index", "inbox", "digest", "retrieval"}),
+            ("digest", {"engine", "retrieval"}),
+            ("inbox", {"engine", "digest", "session_index", "retrieval"}),
+            ("retrieval", {"engine", "transcript", "session_index", "digest", "inbox"}),
         ):
             path = PACKAGE / "memory" / f"{module}.py"
-            if module != "retrieval":
+            if module == "engine":
                 tree = ast.parse(path.read_text(encoding="utf-8"))
                 for node in ast.walk(tree):
                     if isinstance(node, ast.Call) and isinstance(

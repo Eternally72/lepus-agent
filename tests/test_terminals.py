@@ -12,15 +12,11 @@ from rich.cells import cell_len
 from rich.color import Color, ColorSystem
 from textual.widgets import OptionList
 
-from lepus_agent.application.runtime import open_session
 from lepus_agent.branding import WELCOME_MARK, terminal_logo
 from lepus_agent.cli import main
-from lepus_agent.lepus_cli.main import _command
-from lepus_agent.lepus_cli.memory import main as memory_main
 from lepus_agent.lepus_tui.app import LepusApp
-from lepus_agent.lepus_tui.dialogs import Approval, MemoryPanel, Sessions, ToolDetails
+from lepus_agent.lepus_tui.dialogs import Approval, Sessions, ToolDetails
 from lepus_agent.lepus_tui.themes import PREFERENCE, THEMES, ThemePicker
-from lepus_agent.memory.store import AtomicStore
 from lepus_agent.provider.base import AssistantMessage, ProviderError, TextMessage
 from lepus_agent.sessions.history import list_sessions, read_history
 from lepus_agent.terminal import Conversation
@@ -1716,138 +1712,6 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(app.query(".assistant")), 1)
             self.assertFalse(app.query("#welcome"))
 
-    async def test_tui_review_keeps_session_cards_private(self):
-        chat = Conversation("review", {}, {"LEPUS_MEMORY_WRITE": "review"})
-        for fact in ("北岸交付文档", "蓝湖使用纸质清单", "南湾变更排期"):
-            self.complete.side_effect = [
-                AssistantMessage("好"),
-                AssistantMessage(
-                    json.dumps(
-                        {
-                            "episodes": [
-                                {
-                                    "title": fact,
-                                    "kind": "decision",
-                                    "summary": fact,
-                                    "sources": [1],
-                                }
-                            ]
-                        }
-                    )
-                ),
-            ]
-            await chat.send(fact, AsyncMock(), lambda event: None)
-            await chat.memory_jobs.check()
-        app = LepusApp(chat)
-        async with app.run_test(size=(56, 19)) as pilot:
-            await pilot.press("ctrl+r")
-            self.assertIsInstance(app.screen, MemoryPanel)
-            self.assertIn("原话", str(app.screen.body.content))
-            first = app.screen.candidate_id
-            self.assertNotIn(first, str(app.screen.body.content))
-            self.assertNotIn(chat.session_id, str(app.screen.body.content))
-            await pilot.press("right")
-            self.assertNotEqual(first, app.screen.candidate_id)
-            await pilot.press("escape")
-            self.assertEqual(len(chat.candidates()), 3)
-            await pilot.press("ctrl+r", "n", "y", "y")
-            self.assertFalse(chat.candidates())
-            await pilot.press("2")
-            self.assertIn("L0 · 会话情境", str(app.screen.body.content))
-            self.assertNotIn(first, str(app.screen.body.content))
-            await pilot.press("7")
-            self.assertIn("L1 · 0 组跨会话线索", str(app.screen.body.content))
-            self.assertNotIn(chat.session_id, str(app.screen.body.content))
-            await pilot.press("3")
-            self.assertIn("尚无压缩摘要", str(app.screen.body.content))
-            await pilot.press("escape")
-            self.assertIs(app.focused, app.editor)
-
-    async def _queued_change(self):
-        options = {"LEPUS_MEMORY_WRITE": "review"}
-        for sid, kind, prompt in (
-            ("first", "plan", "东屿周日计划演示。"),
-            ("second", "event", "东屿周日演示已取消。"),
-        ):
-            chat = Conversation(sid, {}, options)
-            entry = {
-                "title": "东屿",
-                "kind": kind,
-                "summary": prompt,
-                "sources": [1],
-                "entities": [{"type": "project", "name": "东屿"}],
-            }
-            self.complete.side_effect = [
-                AssistantMessage("好"),
-                AssistantMessage(json.dumps({"episodes": [entry]})),
-            ]
-            await chat.send(prompt, AsyncMock(), lambda event: None)
-            await chat.memory_jobs.check()
-            if kind == "plan":
-                chat.review(chat.candidates()[0].id, approve=True)
-        [candidate] = chat.candidates()
-        [old] = candidate.targets
-        return chat, old
-
-    async def test_interactive_and_offline_review_bind_id_and_version(self):
-        chat, old = await self._queued_change()
-        (item,) = chat.candidates()
-        with patch("sys.stdin.isatty", return_value=True):
-            with self.assertRaises(ValueError):
-                _command(chat, f"/approve {item.id}")
-            with self.assertRaises(ValueError):
-                _command(chat, f"/approve {item.id} update {old.id} 9")
-        with (
-            patch(
-                "sys.argv",
-                [
-                    "lepus-memory",
-                    "approve",
-                    item.id,
-                    "--action",
-                    "update",
-                    "--target",
-                    old.id,
-                    "--version",
-                    "1",
-                ],
-            ),
-            redirect_stdout(io.StringIO()) as out,
-        ):
-            self.assertEqual(memory_main(), 0)
-        self.assertIn("已取消", out.getvalue())
-        self.assertFalse(chat.candidates())
-        with open_session(self.home, "verify") as session:
-            store = AtomicStore(session.db, Path.cwd(), "verify")
-            self.assertEqual(store.get(old.id, history=True).closed_by, "superseded")
-
-    def test_review_cli_shows_evidence_without_automatic_promotion(self):
-        entry = {"title": "构建", "kind": "fact", "summary": "使用 uv", "sources": [1]}
-        self.complete.side_effect = [
-            AssistantMessage("ok"),
-            AssistantMessage(json.dumps({"episodes": [entry]})),
-        ]
-        with (
-            patch("sys.argv", ["lepus", "--memory-write", "review"]),
-            patch(
-                "sys.stdin",
-                io.StringIO(
-                    "使用 uv\n/consolidate\n/review\n/episodes\n/summary\n/exit\n"
-                ),
-            ),
-            redirect_stdout(io.StringIO()) as out,
-            redirect_stderr(io.StringIO()) as err,
-        ):
-            self.assertEqual(main(), 0)
-        self.assertIn("原话「使用 uv」", out.getvalue())
-        self.assertIn("L0 · 会话情境", out.getvalue())
-        self.assertNotIn("未知命令", err.getvalue())
-        os.environ["LEPUS_API_KEY"] = ""
-        offline = Conversation("new", {})
-        [item] = offline.candidates()
-        self.assertIn("已保存", offline.review(item.id, approve=True))
-        self.assertFalse(offline.candidates())
-
     async def test_tui_approval_is_per_call_and_results_are_visible(self):
         def request(call_id):
             return AssistantMessage(
@@ -1919,24 +1783,24 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(app.chat.history, [("user", "b"), ("assistant", "ok")])
 
-    async def test_next_turn_and_offline_reviews_honor_tightened_dotenv_policy(self):
+    async def test_next_turn_and_offline_index_honor_tightened_dotenv_policy(self):
         env = Path(".env")
-        env.write_text("LEPUS_MEMORY_WRITE=review\nLEPUS_SKILL_LEARNING=review\n")
+        env.write_text("LEPUS_MEMORY_WRITE=auto\nLEPUS_SKILL_LEARNING=review\n")
         chat = Conversation("live", {})
         self.complete.side_effect = [
             AssistantMessage("收到"),
-            AssistantMessage('{"episodes":[]}'),
+            AssistantMessage('{"title":"","summary":""}'),
             AssistantMessage("继续"),
         ]
         await chat.send("项目采用 uv", AsyncMock(), lambda event: None)
         self.assertEqual(self.complete.await_count, 1)
-        await chat.memory_jobs.check()
+        await chat.memory_jobs.check(min_age=0)
         self.assertEqual(self.complete.await_count, 2)
         env.write_text(
             "LEPUS_MEMORY_READ=off\nLEPUS_MEMORY_WRITE=off\nLEPUS_SKILL_LEARNING=off\nLEPUS_SKILL_ACTIVATION=off\n"
         )
         with self.assertRaisesRegex(ValueError, "已关闭"):
-            chat.candidates()
+            chat.session_details("overview")
         self.assertEqual(chat.skill_mode, "off")
         await chat.send("项目采用 Python", AsyncMock(), lambda event: None)
         self.assertEqual(self.complete.await_count, 3)
@@ -1967,7 +1831,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.complete.assert_awaited_once()
 
     async def test_cancel_organizer_after_commit_keeps_chat_and_pending_turn(self):
-        chat = Conversation("committed", {}, {"LEPUS_MEMORY_WRITE": "review"})
+        chat = Conversation("committed", {}, {"LEPUS_MEMORY_WRITE": "auto"})
         self.complete.return_value = AssistantMessage("核对完成")
         await chat.send("东屿项目按期交付", AsyncMock(), lambda _: None)
         self.complete.side_effect = asyncio.CancelledError()
@@ -1977,7 +1841,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             chat.history, [("user", "东屿项目按期交付"), ("assistant", "核对完成")]
         )
         self.assertEqual(len(read_history(self.home, "committed")), 2)
-        self.assertIn("待整理 1 轮", chat.session_details("episodes"))
+        self.assertIn("待整理 1 轮", chat.session_details("overview"))
 
     async def test_missing_config_and_model_errors_keep_the_draft(self):
         os.environ["LEPUS_API_KEY"] = ""
@@ -2001,63 +1865,18 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.editor.text, "")
             self.assertEqual(len(app.chat.history), 2)
 
-    async def test_tui_shows_profile_evidence_and_rechecks_it_on_approval(self):
-        chat = Conversation("start", {}, {})
-        with open_session(self.home, "fixture") as session:
-            for name in ("Cedar", "Olive"):
-                store = AtomicStore(session.db, Path.cwd(), name)
-                entry = store.record(
-                    f"I chose uv as my package manager for {name}.",
-                    kind="decision",
-                    aliases=[name],
-                    domain="Engineering",
-                )
-        app = LepusApp(chat)
-        async with app.run_test(size=(72, 22)) as pilot:
-            await pilot.press("ctrl+r", "4")
-            self.assertIn("暂无跨会话线索", str(app.screen.body.content))
-            await pilot.press("5")
-            summary = str(app.screen.body.content)
-            self.assertIn("待核对", summary)
-            self.assertIn("Cedar", summary)
-            self.assertIn("Olive", summary)
-            self.assertNotIn(entry.id, summary)
-            with open_session(self.home, "fixture") as session:
-                AtomicStore(session.db, Path.cwd(), "change").archive(entry.id, 1)
-            await pilot.press("y")
-            self.assertFalse(chat.profile_items())
-            self.assertIsNone(app.screen.candidate_id)
-        self.complete.assert_not_awaited()
-
-    async def test_stale_panel_is_read_only_and_respects_read_policy(self):
-        with open_session(self.home, "fixture") as session:
-            store = AtomicStore(session.db, Path.cwd(), "test")
-            store.record("临时约定", confidence=0.1)
-        chat = Conversation("start", {}, {})
-        app = LepusApp(chat)
-        async with app.run_test(size=(44, 16)) as pilot:
-            await pilot.press("ctrl+r", "6", "y", "n")
-            self.assertIn("待复核", str(app.screen.body.content))
-            self.assertIn("临时约定", str(app.screen.body.content))
-            self.assertIsNone(app.screen.candidate_id)
-            await pilot.press("escape")
-        self.assertIn("可信度低", chat.stale_details())
-        disabled = Conversation("start", {}, {"LEPUS_MEMORY_READ": "off"})
-        with self.assertRaisesRegex(ValueError, "已关闭"):
-            disabled.stale_details()
-        self.complete.assert_not_awaited()
-
-    def test_piped_cli_cannot_declare_preferences(self):
+    def test_retired_memory_commands_cannot_fall_through_to_the_model(self):
         with (
             patch("sys.argv", ["lepus"]),
             patch(
                 "sys.stdin",
-                io.StringIO("/declare 语言=英文\n/profile\n/connections\n/exit\n"),
+                io.StringIO(
+                    "/declare 语言=英文\n/review\n/approve 2\n/connections\n/exit\n"
+                ),
             ),
             redirect_stdout(io.StringIO()) as out,
             redirect_stderr(io.StringIO()) as err,
         ):
             self.assertEqual(main(), 0)
-        self.assertIn("交互终端", err.getvalue())
-        self.assertIn("暂无结构化画像", out.getvalue())
-        self.assertIn("暂无跨会话线索", out.getvalue())
+        self.assertEqual((out.getvalue() + err.getvalue()).count("未知命令"), 4)
+        self.complete.assert_not_awaited()

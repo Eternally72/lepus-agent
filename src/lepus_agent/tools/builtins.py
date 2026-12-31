@@ -38,7 +38,7 @@ def build_tools(
     now: Callable[[], float] = time,
 ) -> tuple[Tool, ...]:
     """Bind tools to the same profile and workspace as the prompt."""
-    from .memory import atomic_tools, memory_tool
+    from .memory import memory_tool, summary_tools
     from .read_file import read_file_tool
 
     reader = read_file_tool(workspace, home)
@@ -48,9 +48,9 @@ def build_tools(
         or engine.policy.write == "explicit"
         or (engine.policy.write == "auto" and engine.policy.collects_sessions)
     ):
-        tools.append(memory_tool(memory))
+        tools.append(memory_tool(memory, engine))
     if engine is not None:
-        tools.extend(atomic_tools(engine))
+        tools.extend(summary_tools(engine))
     if policy and policy.overrides:
         from .browser import browser_tools
         from .clock import clock_tool

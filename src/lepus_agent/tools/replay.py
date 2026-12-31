@@ -31,6 +31,8 @@ async def verify_read(
         source = "工作区"
     elif call.name == "memory_search" and args.get("query") in ("USER.md", "MEMORY.md"):
         source = "固定记忆"
+    elif call.name == "memory_search":
+        source = "会话索引"
     else:
         return
     try:

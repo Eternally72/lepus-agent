@@ -10,63 +10,59 @@
 uv run --with-editable ../lepus-agent python example.py
 ```
 
-下面的代码使用临时数据库和固定响应，检查一条交付计划能否被检索、写入模型请求并按时失效。
+下面的例子使用临时资料库和固定响应，检查原文什么时候可查、跨会话请求读到什么，以及撤回后还能否找到原文。断言检查实际发给模型的消息。
 
 ```python
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lepus_agent import api
 
-DAY = 86400
 
+class Fixed:
+    def __init__(self, answer):
+        self.answer = answer
+        self.messages = []
 
-class FakeProvider:
     async def complete(self, messages, *, tools=()):
-        assert "青禾周五交付" in messages[0].content
-        return api.AssistantMessage("周五交付")
+        self.messages = list(messages)
+        return api.AssistantMessage(self.answer)
 
 
 async def main(root):
-    home = root / "home"
-    workspace = root / "workspace"
-    workspace.mkdir()
-    events = []
-    policy = api.MemoryPolicy(
-        write="off", graph=True, profiles=False,
-        retrieval=api.RetrievalConfig(candidate_limit=20, recall_limit=3, max_sources=2),
+    project = root / "project"
+    project.mkdir()
+    scope = dict(home=root / "state", workspace=project)
+    policy = api.MemoryPolicy(write="auto")
+    source = "青禾这次定在周五交付，打包箱外贴的是淡紫色小纸条。"
+    await api.run_agent(
+        source, Fixed("收到。"), session_id="plan", memory_policy=policy, **scope
     )
-    day = 0
 
-    def now():
-        return day * DAY
+    hits = await api.search_history("淡紫色", **scope)
+    assert hits[0].match.user == source
+    assert not (await api.session_memory(**scope)).summaries
 
-    with api.open_local_memory(home, workspace=workspace, now=now) as store:
-        plan = store.record("青禾周五交付", kind="plan", valid_until=30 * DAY)
-        day = 29
-        result = api.recall(
-            store, "青禾", config=policy.retrieval, graph=policy.graph,
-            lifecycle=policy.lifecycle, automatic=True,
-        )
-        assert result.hits[0].memory.id == plan.id
+    writer = Fixed(json.dumps({
+        "title": "青禾交付",
+        "summary": "青禾计划周五交付。",
+        "takeaway": "",
+    }, ensure_ascii=False))
+    assert await api.consolidate_memory(writer, policy=policy, **scope) == 1
+    view = await api.session_memory(**scope)
+    item, = view.summaries
+    print(view.index, item.summary, sep="\n")
 
-    answer = await api.run_agent(
-        "青禾何时交付", FakeProvider(), home=home, workspace=workspace,
-        session_id="fixture-1", memory_policy=policy,
-        skill_policy=api.SkillPolicy(activation="off", learning="off"),
-        tool_policy=api.ToolPolicy(), budget=api.ContextBudget(), max_steps=3,
-        now=now, on_trace=events.append,
-    )
-    request = next(e for e in events if e.kind == "context.prepare")
-    assert (plan.id, 1) in request.data["injected"][0]["sources"]
-    print(answer, request.data["estimated_bytes"])
+    reader = Fixed("计划周五。")
+    await api.run_agent("青禾何时交付？", reader, session_id="check", **scope)
+    prompt = "\n".join(m.content or "" for m in reader.messages)
+    assert item.summary in prompt
+    assert "淡紫色" not in prompt
 
-    with api.open_local_memory(home, workspace=workspace, now=now) as store:
-        day = 30
-        assert not api.recall(store, "青禾").hits
-        day = 60
-        assert api.recall(store, "青禾", at=29 * DAY).hits
+    assert api.forget_summary(item.id, **scope) == 1
+    assert not await api.search_history("淡紫色", **scope)
 
 
 with TemporaryDirectory() as directory:
@@ -334,183 +330,37 @@ asyncio.run(main())
 
 在本地调用 `await api.review_sandbox("apply", confirm=review, **scope)` 时，`review` 是接收完整差异字符串并返回布尔值的异步函数。显式返回 `True` 才执行。`discard` 和 `undo` 需要同样的本地确认。不要将该回调交给模型。审批期间不持有数据库事务，文件或提案发生变化时拒绝写回并抛出 `ValueError`。详见[限制及数据保留范围](usage.md#断网沙箱)。
 
-## 读取带发言人和会话边界的原始对话
+## 检查会话记忆
 
-如果资料库由一份按时间排列的对话原文构成，可以显式创建 `DialogueIndex`。下例在独立的临时资料库中运行。每条原文仍由 `AtomicStore` 保存，索引和推断的关系只在内存中存在。
+Python 默认 `MemoryPolicy(read="auto", write="explicit")`。收集新轮次时给 `run_agent` 传入 `memory_policy=api.MemoryPolicy(write="auto")`，再由宿主安排整理。单独的 `run_turn` 不提交会话。
 
-```python
-turns = [
-    api.DialogueTurn("morning", "assistant", "周末骑行在哪里集合？"),
-    api.DialogueTurn("morning", "user", "在南门。"),
-]
-with api.open_local_memory(home, workspace=workspace) as store:
-    entries = [
-        (store.record(f"{t.speaker}: {t.text}"), t) for t in turns
-    ]
-
-index = api.DialogueIndex(entries)
-answer = await api.run_agent(
-    "周末骑行的集合地点在哪里？", provider, home=home, workspace=workspace,
-    dialogue=index, memory_policy=api.MemoryPolicy(write="off", graph="auto"),
-)
-```
-
-- 宿主将每个发言或分块按原始顺序绑定到一个独立的 L0 版本。同一会话使用相同的 `session`，同日不同会话仍需分开。正文以 `text` 结尾，时间与角色可写在正文前缀中供模型区分。发言人可以是姓名，标记个人偏好时用 `user` 和 `assistant` 区分双方。
-- 只将提问时可见的记录交给索引和可选的本地编码器。`DialogueIndex(entries, similarity=scorer)` 中的同步回调接收问题，返回以从零开始的条目位置为键、余弦相似度为值的映射。建议提前在数据库事务外完成文档向量计算。省略回调仅使用 BM25 和文本信息，Lepus 无需安装向量依赖。
-- `graph="auto"` 允许利用同会话前后各两条原文、少量重复专名及推荐请求相关的用户自述补充证据。`graph=False` 关闭扩展。每个邻居仍独立计入 `graph_max_sources`、`max_sources` 和上下文预算。用户偏好提示只对当前推荐请求生效，不写入长期画像。
-- 在 `auto` 下，点名发言人或汇总用户经历的问题可先探索候选再选入上下文。只用于寻路的中间记录不占正文名额，注入前仍会核对其版本、范围和待审冲突。姓名、书名等重复专名只在出现 2 至 6 条记录时连接。比较问题优先覆盖不同发言人，历史汇总可以取消新鲜度惩罚，当前状态问题仍保留时效排序。
-- 对点名发言人的问题，本地 `similarity` 回调最多调用两次，依次处理原问题和第一人称改写。改写使用原问题中的词，不附加记忆原文。每路仍受 `candidate_limit` 限制。省略编码器时，仍可用词法、专名和邻近发言补查。`graph="on"` 沿用固定扩展。普通 CLI/TUI 资料库不会自动构造对话索引，结构化事实的多跳查询见[记忆使用指南](memory.md#检索如何使用关联)。
-- `run_agent` 和 `MemoryEngine.prepare` 均支持 `dialogue=`。每次问答核对当前工作区可见的全部 L0 版本，混入其他记录、修订、过期或撤回会使索引失效并回退至常规检索。重建时释放旧索引及外部向量。编号查询和精确别名仍走常规检索。此模式适合有明确边界的只读导入，逐题核对的开销随记录数线性增长。普通资料库、手动搜索和历史查询保持原有路径。
-
-### 二次检索与证据选择
-
-在 `graph="auto"` 下，历史汇总和多人对比问题可额外做一次本地补查。例如，问两人都演奏过什么乐器，首轮只找到甲说过自己演奏马林巴，检索器就能用“马林巴”去查乙的发言。关联只表示值得一起阅读，不能据此认定两人都会演奏。
-
-1. 按目标发言人检查首轮缺少的会话和问题关键词。复用已有词法分数和去掉人名后的主题分数。没有主题编码时可用原问题的分数。
-2. 从首轮直接命中里最多选择 `graph_seeds` 条线索，检查同会话问句后的回复，或在其他会话查找新出现的低频词。每条线索最多保留 `graph_neighbors` 个关联。跨会话词项须出现在 2 至 6 条原文中，同一人至少要有两个这样的共同词项。补查共用一个 `candidate_limit` 新增候选上限，结果不再触发下一次补查。
-3. 当候选超过可用名额时，单凭会话不同或词语相似，不能挤走已有证据。补查结果要能补上缺席的发言人、命中问题词或明确的亲属角色、回答相邻问句，或在有两个以上名额时与另一位发言人的主题命中配对。
-4. 选取时兼顾未覆盖的主题、不同发言人的互相印证、本人自述和有时间线索的经历。沿路径补到的记录仍消耗 `graph_max_sources`。选中的记录统一受 `recall_limit`、`max_sources` 和上下文长度限制。
-
-整个过程不会把原文或派生关键词传给相似度回调，不发起额外模型请求。可以从[检索轨迹](observability.md)核对候选、选中和最终注入的区别。
-
-对点名的发言人，单一年份、亲属角色、第一人称经历都是排序线索。询问多项经历时，同一个人重复讲述同一件事会降低后续重复项的优先级。追问单个细节时，若同一会话中两条回答之间夹着另一人的提问，会优先把两段放在一起。询问两件事相隔多久时，保留各次事件的独立排序，跳过上述重复项降权和追问加分。以上线索不能证明活动参与者、日期或因果关系。
-
-### 带标题的 L0 笔记
-
-导入资料时可使用 `store.record("北港灯塔\n维护方是《白帆协会》。", aliases=["北港灯塔"])` 这种形式。首行须与一个别名一致，正文从第二行开始。普通自动读取或 `api.recall(store, question, automatic=True, graph="auto")` 可将同一范围内相互引用标题、共同提及少见英文专名或带书名号名称的词法命中排在一起。这个过程保留第一条结果，在原候选前 64 条内选择，显式标题引用优先于共同提及。
-
-排序沿用 `graph_seeds`、`graph_neighbors`、`graph_hops` 和 `graph_max_sources`，只处理本轮已召回的笔记，不扩大候选池，不创建持久关系。已启用会话多样性、已找到图路径、精确别名查询、历史查询和显式搜索都跳过这一步。
-
-`api.recall(..., automatic=True)` 使用自动检索的候选筛选规则。初始命中包含会话卡片时，检索不会沿手工笔记的关系扩展。需要检查跨会话线索及最终引用时，请使用 `MemoryEngine` 或 `run_agent`。
-
-### 可选的会话重排
-
-安装[本地重排模型](session-memory.md#本地重排)后，把下列策略传给 `await api.run_agent(..., memory_policy=policy)`。直接操作引擎时使用 `await engine.prepare_turn(question)` 再读取 `engine.context_references()`。同步的 `api.recall()` 和 `engine.prepare()` 不会启动模型推理。
-
-```python
-from lepus_agent import api
-
-policy = api.MemoryPolicy(
-    graph="auto",
-    retrieval=api.RetrievalConfig(rerank=True, wide_recall=False, candidate_limit=20),
-)
-```
-
-`rerank` 和 `wide_recall` 独立配置，均默认关闭。通过 `on_trace` 查看 `memory.rerank`。核对实际答案依据时，卡片使用 `sources` 中的版本，用户原话使用 `turn_id`。排序与最终预算筛选是两个步骤。
-
-### 检查三层会话记忆
-
-Python 与终端共用[三层会话记忆](session-memory.md)。`api.run_agent` 未指定会话时会新建会话。`api.MemoryPolicy()` 默认自动读取、显式写入。使用 `write="auto"` 或 `write="review"` 时，成功提交的获准轮次会进入整理队列。Python 调用方负责调度 `await api.consolidate_memory(...)`。终端默认自动写入，并在启动和运行期间检查队列。
-
-导入有标题的资料时，调用方可把已授权的发言 ID 集合传给 `api.consolidate_memory(..., note_turn_ids={turn_id})`。用 `run_agent(..., on_event=...)` 的完成事件获取 `turn_id`。第一行是标题，后续是正文。标记只对本次领取的自动写入发言生效，分批、分段或重试时需再次传入。其他 ID 不会触发历史扫描。原文仍走同一整理请求、租约和来源校验。自动保存时，笔记保留逐字引文，模型不能将其改为个人偏好。普通聊天无需传入此参数。
-
-```python
-import asyncio
-import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
-
-from lepus_agent import api
-
-
-async def example():
-    policy = api.MemoryPolicy(write="auto")
-    reply = {
-        "episodes": [
-            {
-                "title": "周末安排",
-                "summary": "周六计划回杭州。",
-                "kind": "plan",
-                "sources": [1, 2],
-                "entities": [{"type": "place", "name": "杭州"}],
-            }
-        ]
-    }
-    provider = Mock(
-        complete=AsyncMock(
-            side_effect=[
-                api.AssistantMessage("好的"),
-                api.AssistantMessage("了解"),
-                api.AssistantMessage(json.dumps(reply, ensure_ascii=False)),
-            ]
-        )
-    )
-    with TemporaryDirectory() as temp:
-        work = Path(temp)
-        scope = {"home": work / "profile", "workspace": work}
-        for prompt in ("我家在杭州。", "周六打算回去。"):
-            await api.run_agent(
-                prompt, provider, session_id="travel", memory_policy=policy, **scope
-            )
-        stats = {}
-        count = await api.consolidate_memory(provider, policy=policy, stats=stats, **scope)
-        assert count == 1 and stats == {"saved": 1, "pending": 0}
-        with api.open_local_memory(**scope) as store:
-            print(api.automatic_changes(store, policy))
-        state = await api.session_memory(policy=policy, **scope)
-        card = state.sessions[0].cards[0]
-        assert len(card.evidence) == 2 and not card.source_invalid
-        assert ("place", "杭州") in card.evidence[0].entities
-        assert not card.evidence[1].entities
-        print(state.describe("episodes", show_ids=False))
-
-
-asyncio.run(example())
-```
-
-`api.session_memory` 只读重建当前投影。`sessions[].cards` 给出 L0 内容与原话，`sessions[].links` 是会话内同名线索，`connections` 是 L1 跨会话线索，`profiles` 含待核对、有效和有冲突的画像，使用前检查 `active`。`user` 保留限长的手写内容，`notes` 列出无会话归属的独立记录。检查结果可能含私人资料。
-
-每张卡的 `event_id` 标识同一事项，`revision` 记录修订顺序，`state`、`draft`、`details` 分别给出状态、能否按草稿处理及有原话支持的字段。用 `state.supporting_cards(profile)` 定位当前画像的原始卡片。用 `api.read_execution(turn_id, home=home, workspace=work)` 只读查询已授权的执行记录。敏感内容行的 `redacted` 为真，调用参数与正文均为空。
-
-| 字段 | 含义 |
+| 操作 | 公开接口与结果 |
 | --- | --- |
-| `card.source_invalid` | 为真时，自动卡片的正文已无法由原会话中的有效引文还原。仍可在本地查看，不能继续作为整卡证据。 |
-| `card.entities` | 当前卡片可用的实体集合，元素是归一化的 `(类型, 名称)`。 |
-| `card.evidence[i].entities` | 第 i 段引文实际支持的实体。不能用整张卡片的全部标签替代。 |
-| `card.evidence[i].relation` | 保留原文写法的三元组，如 `("春涧项目", "联系人", "孟羽")`。未标注或无法独立核实时为 `None`。 |
-| `engine.paths` | `prepare()` 后本轮可用的候选证据链。每条链的 `level` 标识 L0 或 L1，`evidence` 和 `excerpts` 分别给出按顺序排列的来源和引文。实际送达模型的内容以 `context.prepare.injected` 为准。 |
+| 整理一批 | `await api.consolidate_memory(provider, policy=policy, **scope)`，返回本次更新的摘要数 0 或 1 |
+| 只读检查 | `await api.session_memory(**scope)`，返回 `SessionMemory`。读取 `index`、`summaries`、`user`、`memory` 和待整理轮数 `unprocessed` |
+| 用户主动查原文 | `await api.search_history(query, **scope, policy=policy, limit=8)`，返回 `HistoryHit` 元组。每条包含 `session_id`、`match` 和可空的 `previous`、`following`。数量限制为 1～20 |
+| 撤回一版 | 同步调用 `api.forget_summary(item.id, **scope, policy=policy)`，返回撤回的轮次数。编号失效会抛出 `ValueError` |
+| 收集权限 | 在 `with api.open_state(home) as db:` 内调用 `api.session_collection(db, workspace, session_id, mode)`，可选 `on`、`off`、`skip`。省略 `mode` 只查看当前值 |
 
-正常问答会自动尝试[本地语义检索](session-memory.md#本地-minilm)。在隔离的资料库中可单独检查选入的证据，下面的函数接收本轮记忆策略与已解析的工作区路径。
+`scope` 包含两个 `Path` 值 `home` 和 `workspace`。在宿主程序中为管理接口显式传入当前用户的策略，尤其是限制读取时。查找原文返回的 `Passage` 含轮次编号、时间、用户发言与可用的最终回答。这个入口只供用户直接调用，工具没有访问路径。不要将结果隐式追加到模型消息。
 
-```python
-async def inspect(home, workspace, policy, query):
-    with api.open_state(home) as db:
-        engine = api.MemoryEngine(db, home, workspace, "inspect", policy)
-        added = await engine.build_index(limit=64)
-        dense = await engine.semantic_scores(query)
-        engine.prepare(query, dense=dense)
-        return added, engine.context_references()
-```
+每个会话最多有一份有效 `SessionSummary`，包含 `id`、`session_id`、`stated_at`、`title`、`summary` 和可为空的 `takeaway`。更新后编号变化。概览最多列 50 份，长期索引最多列 8 个标题。跨会话自动选择最多 3 段相关摘要，实际注入还受预算限制。详见[会话记忆](session-memory.md)。
 
-建索引会写入向量缓存，需要自动读取和允许写入。单批上限可设为 1 至 1,024，返回本批新增数量。大库可重复构建，返回零时停止。缺少模型或索引被禁用也可能返回零。直接同步调用 `prepare(query)` 不会执行向量编码。
-
-`api.consolidate_memory` 每次至多处理一个批次。返回值是自动保存和新增候选的合计，传入 `stats` 可分别读取 `saved` 和 `pending`。发生自动归档时 `stats` 另含 `archived`，归档数不计入返回值。返回零也可能表示无需留存。可传 `min_age=300`，只处理最近一条排队发言已过去五分钟的会话。查看 `state.unprocessed` 了解还在排队的轮数。生产调用需传入对应的 `budget`、`limits`、`permissions` 和观测配置。用户或模型等待期间不要持有事务。
-
-自动整理为提问建索引时，`stats.get("raw_indexed", 0)` 提供新增的索引条数，不计入返回值。仅为提问建索引的批次可以返回零。使用 `api.RetrievalConfig(raw_recall=False)` 可禁用这条通道。设为只读时，自动读取仍可引用之前建立的索引。调用 `api.run_agent` 可从 `context.prepare.injected` 中读取实际引用的 `turn_id`。详见[提问索引与撤回](session-memory.md#提问索引与撤回)。
-
-使用 `api.session_collection(db, work, session_id)` 查询当前会话的整理限制。第四个位置参数可传入 `"skip"`、`"off"` 或 `"on"`。它不提升全局权限。会话提取可通过 `api.ExtractionConfig(format="json_schema")` 指定结构化格式，需服务支持。
-
-本地用 `api.automatic_changes(store, policy)` 查看本项目最近一批自动保存。需要撤销时，调用 `api.undo_automatic(store, policy)`，事务由该方法管理。两者都不调用模型。
-
-若用户指出上轮的需求推断不合适，在上述 `AtomicStore` 上调用 `api.prediction_feedback(store, policy, session_id)`。传入 `restore=True` 可恢复该会话最近停用的一组证据。返回值为状态文本，命令自行管理写事务。要求启用会话记忆读写。客户端应绑定用户当前选中的工作区和会话，详见[纠正需求推断](session-memory.md#纠正需求推断)。
-
-对仍需人工处理的变更或 `write="review"` 下生成的候选，先显示 `candidate.details()`。当 `candidate.requires_choice` 为真时，从 `candidate.targets` 选择用户同意的目标版本，调用 `api.decide(db, work, policy, candidate.id, approve=True, action=candidate.action, target_memory_id=target.id, target_version=target.version)`。没有目标或 `candidate.stale` 为真时不能批准变更。普通新增在 `candidate.can_align` 为真且用户同意更换实体类型时可传 `action="align"`。详见[审核说明](session-memory.md#如何纠错和遗忘)。
+整理返回 0 可能是无任务、暂未到处理时间、策略关闭、未提供模型或本批没有新内容。需要区分时结合 `unprocessed`、`on_trace` 与 [观测字段](observability.md#写入与撤回) 判断。不要因为返回 0 就忙轮询。
 
 ## 选择入口
 
 | 评测范围 | 公共入口 | 行为 |
 | --- | --- | --- |
-| L0 写入、检索与排序 | `open_local_memory`、`AtomicStore`、`recall`、`assess` | 无需模型。`Recall.hits` 按排名给出 `Hit`，含 `memory`、路径、词法名次、图概率和分数 |
-| 会话记忆 | `consolidate_memory`、`session_memory`、`profiles`、`declare`、`review_profile` | 分批整理，按来源查看会话卡片、跨会话线索和画像。使用画像前检查 `active` |
-| 自动选择 | `MemoryEngine(db, home, workspace, turn_id, policy, now=..., on_trace=...)` | 每轮创建实例。调用 `prepare(prompt)` 后读取 `snapshot`、`context_references()`。此处还没有做上下文预算筛选 |
+| 独立记录的写入与查询 | `open_local_memory`、`AtomicStore`、`recall`、`assess` | 无需模型。`Recall.hits` 按排名给出 `Hit`，含 `memory`、路径、词法名次、图概率和分数 |
+| 会话记忆 | `consolidate_memory`、`session_memory`、`search_history`、`forget_summary` | 整理、检查、显式核对原文和撤回 |
+| 自动选择 | `MemoryEngine(db, home, workspace, turn_id, policy, session_id=...)` | 每轮新建，调用 `prepare(prompt)` 后读取 `context_references()`。实际注入取决于上下文预算 |
 | 独立循环 | `await run_turn(prompt, provider, ...)` | 返回 `TurnResult`，不写会话。可传 `tools`、`history`、`system_prompt`、`references` 和 `policy`。引用回调可返回 `MemoryReference` 或纯文本 |
 | 完整问答 | `await run_agent(prompt, provider, home=..., workspace=..., ...)` | 返回字符串并提交成功轮次。默认新会话，传相同 `session_id` 续聊。`tool_policy` 与旧参数 `policy` 二选一 |
 | 本地诊断 | `list_runs`、`read_run`、`usage_summary` | `run_agent(record_runs=True)` 按需保存脱敏数据。见[只读查询示例](observability.md#本地运行记录) |
 | 用量限制 | `run_agent(..., limits=api.TokenLimits(run=100000, session=500000, project=2000000))` | 可分别省略。主回答超限时抛出 `TokenLimitExceeded`。`token_balance(home=..., workspace=..., session_id=...)` 可查累计结算与预留，详见[配额说明](usage.md#可选-token-配额) |
 | 自备分词器 | `ContextBudget(window=32768, output=2048, count_tokens=lambda text: len(tokenizer.encode(text)))` | 传入与模型匹配、无网络请求的同步计数函数。非空文本应返回正整数，失败时停止发送。默认按 UTF-8 字节估算，封装仍有固定余量。见[计量字段](observability.md) |
 | 本地管理 | `open_session`、`open_registry`、`open_state` | 打开指定会话、技能库或初始化后的 SQLite 连接。`open_state(None)` 使用随连接释放的内存库 |
-| 待审记忆 | `pending`、`decide` | 查看未自动生效的变更，或在 `write="review"` 下逐条决定 |
 
 `api.__all__` 是受支持的导入清单。请使用公开参数、返回对象的业务字段和 [TraceEvent](observability.md)。内部模块路径、SQL 表、SQLite `rowid`、提示文本、排序常量和工具展示文本可能变动。
 
@@ -520,79 +370,15 @@ async def inspect(home, workspace, policy, query):
 - 共享 `home` 时，不同工作区隔离项目记忆和会话。全局记忆、手写资料和身份仍然共享。同一工作区可以开多个会话测试跨会话召回。并行实验各自创建连接和时钟，避免在等待模型时持有管理锁或数据库事务。
 - `open_local_memory`、`open_registry` 省略工作区时沿用当前目录。`run_agent` 需要显式传入两个目录。CLI 和 TUI 的 `LEPUS_HOME` 限定在[配置根目录](install.md#配置与数据目录)下，安装版以用户主目录为根，源码版以仓库为根。外部 API 允许独立资料目录，并检查资料目录及关键文件的符号链接。
 - `AtomicStore`、`recall` 属于受信宿主操作，适合装载虚构数据。Agent 的读写策略和工具审批由 `run_agent` 应用。关闭写入不会删除已写数据，关闭读取也不会清空会话历史。
-- `MemoryPolicy` 与 `RetrievalConfig` 不可变。默认值和范围见[检索参数](memory.md#检索参数与层级开关)。直接调用 `recall` 时，沿用原有 `graph=True`、`automatic=False`。要复现 Agent 的词法与图排序，请像示例一样显式传入开关。`limit` 优先于 `recall_limit`，旧参数 `graph_timeout` 使用秒并优先于毫秒配置，传 `0` 可验证立即超时降级。
+- `MemoryPolicy` 与 `RetrievalConfig` 不可变。默认值见[记忆配置](memory.md#摘要和原文检索)。图扩展只作用于独立记录查询。
 
-## 对比自适应检索与来源多样性
-
-`MemoryPolicy(graph=...)` 和 `recall(..., graph=...)` 接受 `False`、`True` 或 `"off"`、`"on"`、`"auto"`。`policy.graph_mode` 返回规范化模式。单独调用 `recall` 时请同时传递 `graph=policy.graph`、`config=policy.retrieval` 和 `lifecycle=policy.lifecycle`。构造 `MemoryEngine` 或调用 `run_agent` 时直接传入策略。
-
-图检索对比使用同一份资料、时钟和候选预算。前三组仍用原有开关。第四组只打开自适应图检索。
-
-```python
-from lepus_agent import api
-
-policies = {
-    name: api.MemoryPolicy(
-        write="off", lifecycle=False, graph=mode,
-        retrieval=api.RetrievalConfig(graph_hops=hops),
-    )
-    for name, mode, hops in (
-        ("lexical", False, 2), ("one-hop", True, 1),
-        ("two-hops", True, 2), ("adaptive", "auto", 2),
-    )
-}
-```
-
-外部评测器的 `graph` 字段需允许字符串 `"auto"`。把它转成布尔值会错误地启用固定图。统计实际注入时应使用 `context.prepare.injected`，`recall` 的结果没有套用图来源上限。
-
-会话多样性可单独实验。真实对话从当前工作区的已提交轮次查找会话。静态语料可在调用 `recall` 或 `MemoryEngine.prepare` 时传入 `source_sessions`。映射的键是写入时使用的 `turn_id`，值是语料的来源会话 ID。多个轮次可以属于同一会话。映射只对本次检索有效，优先采用已有对话的真实会话。不要把预期证据或问题标签传给检索器。
-
-```python
-from pathlib import Path
-from lepus_agent import api
-
-with api.open_state(None) as db:
-    workspace = Path("fixture")
-    sources = {"t1": "s1", "t2": "s2", "t3": "s2"}
-    for turn in sources:
-        api.AtomicStore(db, workspace, turn).record(f"海路记录 {turn}")
-    result = api.recall(
-        api.AtomicStore(db, workspace, "query"), "海路记录",
-        graph=False, automatic=True, source_sessions=sources,
-        config=api.RetrievalConfig(diversity_enabled=True, max_per_session=2),
-    )
-```
-
-对比保留高相关轮次的效果时，可另设 `RetrievalConfig(diversity_enabled=True, diversity_keep_top=3)`。默认值 `1` 延续原有顺序。只改变这个参数，保持资料、来源映射、图模式和返回上限一致。分别按原始轮次与去重会话评分，避免用会话命中代替具体证据命中。
-
-## 写入与时间
+## 独立记录的写入与时间
 
 `open_local_memory` 每次打开分配一个本地来源轮次。需要复现不同来源时，在 `with api.open_state(home) as db` 内为不同轮次构造 `api.AtomicStore(db, workspace, turn_id, now=now, on_trace=events.append)`。使用不含正文的唯一轮次 ID 和操作 ID。将样本 ID 与 `(memory.id, memory.version)` 的映射保留在调用方。`store.sources(memory)` 可查询该版本的来源轮次。
 
 - `record(content, operation=...)` 在同一轮次支持幂等重放。`revise(id, version, content)` 在业务时间前进后创建新状态。`correction=True` 纠正旧事实，错误版退出历史时点查询。
 - `rate(id, version, confirm=True)` 更新确认时间。`archive(id, version)` 可用 `restore=True` 恢复。`forget(id, version)` 删除该结构化记忆及历史版本，原始会话仍保留。
 - `now` 是返回 Unix 秒的同步函数。`recorded_at` 表示记录时间，`occurred_at` 表示事件发生时间，有效区间是 `[valid_from, valid_until)`。固定时钟适合比较当前生命周期分数。`at` 查询历史时点，`history=True` 浏览版本，两者互斥，均关闭当前生命周期排序。图超时和性能测量始终走真实单调时钟。
-- 使用 `api.pending(db, workspace, policy, now=now)` 查看待审卡片。提取、查看与提交应使用同一业务时钟。`api.decide` 批准后返回实际写入的 `Memory`，拒绝时返回 `None`。
-
-## 为 Benchmark 处理待审变更
-
-每个实验使用独立资料目录。需要逐条核对时，令 `policy = api.MemoryPolicy(write="review")`，先调用 `run_agent` 保存获准轮次，再单独调用 `consolidate_memory`。尚未整理时，`pending` 可能为空。可以用 `session_memory` 返回的 `unprocessed` 区分队列积压与无新增内容。
-
-```python
-def approve_change(db, workspace, policy, candidate, old, action, now):
-    if candidate.stale or action not in {"update", "correct"}:
-        raise ValueError("请重新核对候选及操作")
-    if (old.id, old.version) not in candidate.decision.versions:
-        raise ValueError("目标版本未在候选中")
-    return api.decide(
-        db, workspace, policy, candidate.id, approve=True, now=now,
-        action=action, target_memory_id=old.id, target_version=old.version,
-    )
-```
-
-`old` 和 `action` 来自用户已确认的选择，评测时需单独记录模型建议、审核动作与落库结果。跨会话变更可能创建新 ID，按返回的 `(memory.id, memory.version)` 绑定样本，核对新旧卡片的原话与有效期。未确认目标的冲突留待处理。
-
-比较提取成本时，固定同一组发言和上下文预算，使用 `api.ExtractionConfig(timeout=25)` 设置单次请求上限。通过 `stats` 分开记录自动保存数和待审核数。比较排序时，可用 `api.RetrievalConfig(freshness_weight=0)` 单独关闭时效权重。
 
 ## 更换模型
 
@@ -600,7 +386,7 @@ def approve_change(db, workspace, policy, candidate, old, action, now):
 
 `Settings.load()` 读取终端所选的账户与模型。`settings.subscription` 为 `None` 表示使用 API Key，传入 `Settings.load(env_file=path)` 可明确选择独立的 API 配置。订阅模式下，`settings.subscription.service` 标明服务商，`settings.api_key` 为空。由对应服务在本机加载授权，切换服务或账户后请重新加载设置并创建连接。原有的 `api.openai_provider(settings)` 入口仍可用。
 
-终端按 `settings.for_background()` 路由后台模型。返回 `None` 时，`consolidate_memory(None, ...)` 只进行获准的本地归档和索引，保留待整理的对话。自行调用 `run_agent` 时由宿主决定技能观察策略。可传入同一计费范围的 `observation_provider` 单独处理回答后的技能观察，额度与主请求共用。要禁用额外的观察请求，传入 `SkillPolicy(observation_calls=0)`。
+终端按 `settings.for_background()` 路由后台模型。返回 `None` 时，`consolidate_memory(None, ...)` 不调用模型，返回 0，保留待整理的对话。获准的原文索引在成功提交轮次时建立。自行调用 `run_agent` 时由宿主决定技能观察策略。可传入同一计费范围的 `observation_provider` 单独处理回答后的技能观察，额度与主请求共用。要禁用额外的观察请求，传入 `SkillPolicy(observation_calls=0)`。
 
 ### 用订阅检查 Lepus 记忆
 

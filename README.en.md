@@ -80,7 +80,8 @@ Type `/` to see available commands. Press `Tab` to cycle through matches.
 | [Check task progress](docs/usage.md#任务状态与检查点) | `/tasks` |
 | [Approve a one-time check and run the scheduler in the same project](docs/usage.md#让-lepus-稍后跟进) | “Check TODO.md in 15 minutes” → `/schedule watch` |
 | [Read scheduled results and failure notices](docs/usage.md#结果收件箱) | `/inbox` |
-| [Inspect memory sources](docs/session-memory.md) | `/episodes`, `/connections`, `/profile` |
+| [Inspect memory](docs/session-memory.md) | `/memory index`, `/summary`, `/profile edit` |
+| Check the original wording locally | `/history keyword` |
 | [Draft a skill from the last exchange](docs/skills.md#创建技能草稿) | `/learn --turns last` |
 | [Check Linux sandbox support](docs/usage.md#断网沙箱) | `/sandbox` |
 
@@ -88,7 +89,7 @@ Lepus shows the search service and keywords before asking for approval. In a con
 
 ## Memory and privacy
 
-Lepus groups sessions by workspace. A new chat can still recall relevant experiences. Use `/memory changes` to inspect the latest automatic batch and `/memory undo` to undo it. You can also [dismiss an inferred preference](docs/session-memory.md#纠正需求推断) while keeping the original facts.
+Each chat keeps its own history. A new chat can use your notes, a short workspace index and relevant session summaries. Use `/memory index` to see the index and `/summary 12` to read summary #12. To check the original wording, run `/history keyword`. The results stay in your terminal.
 
 An installed copy stores credentials in plain text in `~/.lepus/.env` and keeps sessions and memory in `~/.lepus/state.db` by default. The model provider receives your question and any project instructions, history, memories, skills and tool outputs selected for the request.
 

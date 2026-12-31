@@ -27,4 +27,4 @@
 
 候选的[隔离评估](../src/lepus_agent/skills/evaluation.py)比较无技能、当前版和候选版。[发布判定](../src/lepus_agent/skills/judgment.py)核对评测范围、证据和版本。自动发布还受学习策略、审批级别、所有权及频率限制。详见[代批与撤销](skill-learning.md#代批发布与撤销)。
 
-[学习层](../src/lepus_agent/learning/lineage.py)保存原始记忆版本与派生技能之间的引用。纠正或遗忘来源时，数据库事务先使受影响的内容失效。提交后的文件清理由[应用层](../src/lepus_agent/application/lifecycle.py)处理，失败后可重试。
+[学习层](../src/lepus_agent/learning/lineage.py)关联会话摘要的直接引文、独立记录版本和派生技能。纠正或遗忘来源时，数据库事务先使受影响的内容失效。提交后的文件清理由[应用层](../src/lepus_agent/application/lifecycle.py)处理，失败后可重试。

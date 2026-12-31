@@ -42,7 +42,13 @@ class MemoryStore:
         return text.strip()
 
     def update(
-        self, target: str, action: str, content: str = "", old_text: str = ""
+        self,
+        target: str,
+        action: str,
+        content: str = "",
+        old_text: str = "",
+        *,
+        expected: str | None = None,
     ) -> str:
         if target not in self.targets or action not in ("add", "replace", "remove"):
             raise ValueError("请选择 memory 或 user，以及 add、replace 或 remove")
@@ -57,6 +63,8 @@ class MemoryStore:
         filename, limit = self.targets[target]
         path = self.directory / filename
         with markdown_lock(path):
+            if expected is not None and self.read(target, bounded=True) != expected:
+                raise ValueError("笔记已经变化，请重新查阅")
             text = self.read(target)
             entries = text.split(self.separator) if text else []
             if action == "add":

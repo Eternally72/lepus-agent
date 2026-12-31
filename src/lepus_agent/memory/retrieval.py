@@ -1,31 +1,26 @@
-"""Lexical seeding, bounded graph traversal and evidence ranking."""
+"""Explicit lookup of standalone, user-managed records. Never part of the turn index."""
 
 import json
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from math import isfinite
 from time import monotonic, perf_counter_ns
 
-from lepus_agent.shared.lexical import match_query, normalize, query_terms
+from lepus_agent.shared.lexical import match_query, normalize, query_terms, terms
 from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tracing import Observer, trace_for
 
-from .dialogue import exploratory
 from .diversity import session_order
-from .evidence_order import group_notes, prioritize_titles
 from .graph import pagerank
-from .grounding import DetailRequest, NamedLookup, destination
-from .identifiers import IDENTIFIER, references
-from .lexical import card_ranks, prioritize_subjects, topic_words, weak_overlap
+from .identifiers import references
 from .lifecycle import Signals, assess
-from .mentions import MentionScope, scope_mentions
 from .policy import DEFAULT_POLICY, RetrievalConfig, graph_mode
-from .query import GraphPlan, is_relational, plan_graph
-from .semantic import fuse
+from .query import GraphPlan, plan_graph
+from .search_terms import _FILLER
 from .store import COLUMNS, TABLES, AtomicStore, Memory, View
-from .temporal import EventWindow, time_label
+from .temporal import time_label
 
 
 @dataclass(frozen=True)
@@ -67,74 +62,16 @@ class Recall:
     hits: tuple[Hit, ...]
     fallback: str | None = None
     at: float | None = None
-    lookup: NamedLookup | None = None
-    # Search-only predecessors must still be visible when context is assembled.
-    bridges: tuple[Memory, ...] = ()
-    relation_rows: frozenset[int] = frozenset()
-    standalone: bool = False
-    # Keep the bounded pool for utterance-level comparisons, never rendered as-is.
-    pool: tuple[Memory, ...] = field(default=(), repr=False, compare=False)
 
 
-def focus_property(
-    store: AtomicStore,
-    view: View,
-    query: str,
-    hits: list[Hit],
-    config: RetrievalConfig,
-    lifecycle: bool,
-    now: float,
-    info: dict,
-    *,
-    adaptive: bool,
-) -> tuple[list[Hit], NamedLookup | None]:
-    """Resolve explicit possessives with bounded, same-scope phrase lookups."""
-    if not hits or any(not h.direct for h in hits):
-        return hits, None
-    question = normalize(query)
-    lookup = NamedLookup.resolve(question, (h.memory for h in hits))
-    if not lookup and adaptive and config.graph_weight and config.graph_max_sources:
-        route = destination(question, (h.memory for h in hits))
-        if route is not None:
-            trips, lookup = route
-            trip_ids = {item.id for item in trips}
-            hits = [h for h in hits if h.memory.id in trip_ids]
-    if not lookup or not lookup.bridges:
-        return hits, lookup
-    if lookup.next_fields:
-        if (
-            not adaptive
-            or not config.graph_weight
-            or min(config.graph_hops, config.graph_max_sources) < 2
-        ):
-            return hits, lookup
-        middle = lookup.linked_fact(store, view, config.candidate_limit)
-        if not middle or not (advanced := lookup.advance(middle)):
-            return hits, lookup
-        lookup = advanced
-    target = lookup.linked_fact(store, view, config.candidate_limit)
-    if not target:
-        return hits, lookup
-
-    def evidence(item):
-        if existing := next((h for h in hits if h.memory == item), None):
-            return existing
-        return Hit(
-            item,
-            (item.id,),
-            1,
-            None,
-            1 / 21,
-            assess(item, now, config=config) if lifecycle else None,
-        )
-
-    chain = (*lookup.bridges, target)
-    info["property_link"] = [(m.id, m.version) for m in chain]
-    ordered = [
-        *(evidence(m) for m in chain),
-        *(h for h in hits if h.memory not in chain),
-    ]
-    return ordered[: config.candidate_limit], replace(lookup, target=target)
+def weak_overlap(words: set[str], content: str, aliases: list[str]) -> bool:
+    subjects = words - _FILLER
+    if not subjects or subjects == words:
+        return False
+    matches = words.intersection(terms(" ".join([content, *aliases])))
+    return (
+        bool(matches) and matches.isdisjoint(subjects) and matches.isdisjoint(aliases)
+    )
 
 
 def _lexical(
@@ -142,21 +79,10 @@ def _lexical(
     query: str,
     view: View,
     limit: int,
-    topic: set[str] | None = None,
 ) -> list[Memory]:
     where, params = view.predicate()
     db = store.db
-    if view.events:
-        query = view.events.subject
-        if not query_terms(query):
-            return [
-                store.memory(row)
-                for row in db.execute(
-                    f"SELECT {COLUMNS} FROM {TABLES} WHERE {where} ORDER BY v.occurred_at DESC,v.id DESC LIMIT ?",
-                    (*params, limit),
-                )
-            ]
-    match = match_query(" ".join(sorted(topic)) if topic else query)
+    match = match_query(query)
     # Exact aliases also cover identifiers with punctuation, e.g. CI-17.
     rows = db.execute(
         f"""SELECT {COLUMNS} FROM {TABLES}
@@ -183,30 +109,6 @@ def _lexical(
             )
         )
     return list({row[0]: store.memory(row) for row in rows}.values())[:limit]
-
-
-def card_pool(store, query, view, config, dense, *, advice, details=None):
-    """Use the same visible shortlist before scoring and at the final read."""
-    topic = topic_words(set(query_terms(query))) if advice else None
-    direct = _lexical(store, query.strip(), view, config.candidate_limit, topic)
-    lexical = {m.rowid: i for i, m in enumerate(direct, 1)}
-    if details is not None:
-        details["pruned"] = []
-        if topic:
-            details["topic_term_count"] = len(topic)
-    semantic = {}
-    if config.semantic and dense:
-        direct, semantic = fuse(
-            store,
-            view,
-            direct,
-            lexical,
-            dense,
-            config,
-            details,
-            advice=advice,
-        )
-    return direct, lexical, semantic
 
 
 def _expand(
@@ -331,9 +233,6 @@ def recall(
     config: RetrievalConfig = DEFAULT_POLICY.retrieval,
     source_sessions: Mapping[str, str] | None = None,
     on_trace: Observer | None = None,
-    events: EventWindow | None = None,
-    dense: dict[int, float] | None = None,
-    reranked: Mapping[int, float] | None = None,
 ) -> Recall:
     """One consistent read, including visibility filtering before both Top-K steps."""
     if not isinstance(query, str) or not 0 < len(query.strip()) <= 4000:
@@ -356,57 +255,28 @@ def recall(
         raise ValueError("graph_timeout 必须为非负有限秒数")
     now = store.now()
     view = store.view(history, now if at is None and not history else at)
-    current_prompt = automatic and not history and at is None
-    if events:
-        if not current_prompt:
-            raise ValueError("活动时间窗口限自动召回当前事件")
-        view = replace(view, events=events)
     trace = store.trace if on_trace is None else trace_for(on_trace, store.turn_id)
     if store.db.in_transaction:
         trace = trace_for(None)
     with trace.span("memory.recall") as details, new_transaction(store.db, write=False):
         if trace:
             start = perf_counter_ns()
-        advice = (
-            current_prompt
-            and not events
-            and not IDENTIFIER.search(query)
-            and exploratory(query)
-        )
-        direct, lexical_ranks, semantic_ranks = card_pool(
-            store,
-            query,
-            view,
-            config,
-            dense if not history and at is None else None,
-            advice=advice,
-            details=details if trace else None,
-        )
-        initial = direct
-        if current_prompt:
+        initial = _lexical(store, query.strip(), view, config.candidate_limit)
+        lexical_ranks = {item.rowid: i for i, item in enumerate(initial, 1)}
+        direct = initial
+        if automatic and not history and at is None:
             words = set(query_terms(query))
             direct = [
-                m
-                for m in direct
-                if m.rowid in semantic_ranks
-                or not weak_overlap(words, m.content, m.aliases)
+                item
+                for item in direct
+                if not weak_overlap(words, item.content, item.aliases)
             ]
-            if not events:
-                prioritize_subjects(normalize(query), direct)
-        subjects = (
-            scope_mentions(store, normalize(query), direct)
-            if automatic and not history
-            else MentionScope()
-        )
-        mismatches = subjects.mismatched
-        if mismatches:
-            direct = [m for m in direct if m.rowid not in mismatches]
         if trace:
             plan_start = perf_counter_ns()
             lexical_ms = (plan_start - start) / 1e6
-            weak_filtered = len(initial) - len(direct) - len(mismatches)
-        # Record edges and identifier chains belong to standalone notes. A
-        # session card can only expand via its typed references in the read plan.
+            weak_filtered = len(initial) - len(direct)
+        # Imported, pre-upgrade cards can still be inspected by their owner.
+        # Their old associations never become manual note links.
         if direct and store.supports_cards:
             has_card = store.db.execute(
                 "SELECT 1 FROM memory_cards WHERE version_id IN (SELECT value FROM json_each(?)) LIMIT 1",
@@ -417,21 +287,6 @@ def recall(
             else:
                 view = replace(view, standalone=True)
         plan = plan_graph(query, direct, mode, history, config)
-        relation_detail = False
-        if (
-            automatic
-            and mode == "auto"
-            and plan.intent in {"cause", "dependency", "evidence"}
-            and plan.seeds
-            and (detail := DetailRequest.parse(normalize(query)))
-            and any(is_relational(field) for field in detail.fields)
-        ):
-            # Validate the action before allowing its linked evidence to omit it.
-            matched = tuple(m for m in plan.seeds if detail.matches_action(m))
-            plan = replace(
-                plan, seeds=matched, skipped=None if matched else "weak_seeds"
-            )
-            relation_detail = True
         if plan.ignored:
             direct = [m for m in direct if m.rowid not in plan.ignored]
         ranks = {item.rowid: rank for rank, item in enumerate(direct, 1)}
@@ -439,8 +294,6 @@ def recall(
             planning_ms = (perf_counter_ns() - plan_start) / 1e6
 
             def exclusion(rowid):
-                if rowid in mismatches:
-                    return "entity_type"
                 if rowid in plan.mismatched:
                     return "identifier_mismatch"
                 if rowid in plan.ignored:
@@ -464,12 +317,10 @@ def recall(
                 terms=[sha256(t.encode()).hexdigest() for t in query_terms(query)],
                 candidates=[
                     {
-                        **card_ranks(
-                            m,
-                            lexical_ranks,
-                            semantic_ranks.get(m.rowid),
-                            exclusion(m.rowid),
-                        ),
+                        "id": m.id,
+                        "version": m.version,
+                        "lexical_rank": lexical_ranks.get(m.rowid),
+                        "filtered": exclusion(m.rowid),
                         "rank": i,
                         "alias": normalized in m.aliases,
                     }
@@ -592,24 +443,6 @@ def recall(
             )
 
         hits.sort(key=lambda hit: ranking_key(hit, best, hit.score))
-        # Reserve one slot for the leading semantic match if age alone
-        # would leave the window entirely to more recent lexical matches.
-        if (
-            automatic
-            and semantic_ranks
-            and limit > 1
-            and not (events or connected or config.diversity_enabled)
-        ):
-            strongest = next(iter(semantic_ranks))
-            for i, hit in enumerate(hits[limit:], limit):
-                if (
-                    hit.direct
-                    and hit.memory.rowid == strongest
-                    and hit.memory.confidence is None
-                ):
-                    hits.insert(limit - 1, hits.pop(i))
-                    details["semantic_rescued"] = True
-                    break
         if trace:
             rank_ms = (perf_counter_ns() - rank_start) / 1e6
             lifecycle_ranks = {h.memory.rowid: i for i, h in enumerate(hits, 1)}
@@ -639,66 +472,6 @@ def recall(
             hits = [lexical[next(order)] if h.lexical_rank else h for h in hits]
             if trace:
                 diversity["elapsed_ms"] = (perf_counter_ns() - diversity_start) / 1e6
-        # Keep a named starting point in a narrow window. An unrelated record
-        # can match the end of a question exactly without naming its subject.
-        preferred = subjects.joint
-        if subjects.specific and not any(
-            h.memory.id in subjects.specific for h in hits[:limit]
-        ):
-            preferred = subjects.specific
-        if preferred and current_prompt and not events:
-            hits.sort(
-                key=lambda h: (
-                    exact not in h.memory.aliases,
-                    h.memory.id not in preferred,
-                )
-            )
-        if reranked and current_prompt and all(h.direct for h in hits):
-            hits.sort(
-                key=lambda hit: (
-                    exact not in hit.memory.aliases,
-                    -reranked.get(hit.memory.rowid, float("-inf")),
-                )
-            )
-            details["reranked"] = sum(h.memory.rowid in reranked for h in hits)
-        lookup = None
-        if automatic and not history and at is None:
-            hits, lookup = focus_property(
-                store,
-                view,
-                query,
-                hits,
-                config,
-                adjust,
-                now,
-                details,
-                adaptive=mode == "auto",
-            )
-            if (
-                graph == "auto"
-                and config.graph_weight
-                and config.graph_max_sources
-                and graph_timeout
-                and not fallback
-                and not connected
-                and not lookup
-                and not config.diversity_enabled
-                and len(hits) > 1
-                and exact not in hits[0].memory.aliases
-                and all(h.direct for h in hits)
-            ):
-                if not (
-                    preferred
-                    or reranked
-                    or events
-                    or any(
-                        h.memory.declared or h.memory.workspace != store.workspace
-                        for h in hits
-                    )
-                ):
-                    prioritize_titles(exact, hits)
-                if mode == "auto":
-                    hits = group_notes(exact, hits, config, details)
         if trace:
             # Compare the same fused candidates without lifecycle adjustment.
             direct_hits = [h for h in hits if h.lexical_rank]
@@ -733,18 +506,7 @@ def recall(
                 ],
                 returned=[(h.memory.id, h.memory.version) for h in hits[:limit]],
             )
-        return Recall(
-            tuple(hits[:limit]),
-            fallback,
-            at,
-            lookup,
-            standalone=view.standalone,
-            pool=tuple(direct)
-            if automatic and not history and not view.standalone
-            else (),
-            # Both ends can be direct lexical hits, with no hop in either path.
-            relation_rows=frozenset(connected) if relation_detail else frozenset(),
-        )
+        return Recall(tuple(hits[:limit]), fallback, at)
 
 
 def _rank_detail(

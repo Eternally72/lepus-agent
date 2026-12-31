@@ -8,7 +8,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from lepus_agent import api
-from lepus_agent.memory.embedding import REVISION
+from lepus_agent.shared.embedding import REVISION
 from lepus_agent.skills import SkillRegistry, similarity
 from lepus_agent.skills.drafting import build_document
 

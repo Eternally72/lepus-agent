@@ -4,7 +4,6 @@ import asyncio
 import logging
 import sqlite3
 from collections.abc import Callable
-from contextlib import nullcontext
 from pathlib import Path
 from threading import Event, Timer
 
@@ -40,11 +39,11 @@ class MemoryMaintenance:
         values = environment(expected_home=self.home)
         policy = MemoryPolicy.from_values(values | (self.options or {}), terminal=True)
         if not policy.collects_sessions:
-            return "整理需要开启记忆读取，并设置 --memory-write auto 或 review"
+            return "整理需要开启记忆读取，并设置 --memory-write auto"
         manual = min_age == 0
-        catch_up = min_age is None and policy.write == "auto"
+        catch_up = min_age is None
         if min_age is None:
-            min_age = IDLE_SECONDS if policy.write == "auto" else 0
+            min_age = IDLE_SECONDS
         if not maintenance_due(self.home, self.workspace, policy, min_age=min_age):
             return "暂无可整理的对话"
         grants = self.grants()
@@ -55,14 +54,14 @@ class MemoryMaintenance:
             or not policy.can_extract(grants)
         ):
             return "配置已变化或无记忆写入权限"
-        stats = {"saved": 0, "pending": 0, "archived": 0, "raw_indexed": 0}
+        saved = 0
         # Per-run quotas cover one extraction. Only catch up in unmetered,
         # idle background work, rechecking grants before each new lease.
         chosen = settings if manual else settings.for_background()
-        batches = 3 if chosen and catch_up and settings.limits is None else 1
-        async with (
-            cli.openai_provider(chosen) if chosen else nullcontext(None) as provider
-        ):
+        if chosen is None:
+            return "后台模型未启用，可用 /consolidate 手动整理"
+        batches = 3 if catch_up and settings.limits is None else 1
+        async with cli.openai_provider(chosen) as provider:
             for i in range(batches):
                 if i and (
                     self._stop.is_set()
@@ -72,46 +71,29 @@ class MemoryMaintenance:
                         self.workspace,
                         policy,
                         min_age=min_age,
-                        queue_only=True,
                     )
                     or self.grants() != grants
                     or Settings.load(terminal=True, memory_options=self.options)
                     != settings
                 ):
                     break
-                current = {}
-                await consolidate_memory(
+                saved += await consolidate_memory(
                     provider,
                     home=self.home,
                     workspace=self.workspace,
                     policy=policy,
                     permissions=grants,
-                    stats=current,
                     min_age=min_age,
                     budget=settings.budget,
                     limits=settings.limits,
                     record_runs=settings.record_runs,
                     price=settings.price,
                 )
-                for key in stats:
-                    stats[key] += current.get(key, 0)
-        parts = []
-        if stats.get("archived"):
-            parts.append(f"归档 {stats['archived']} 条旧事件")
-        if stats["saved"]:
-            parts.append(f"自动保存 {stats['saved']} 条")
-        if stats["raw_indexed"]:
-            parts.append(f"已索引 {stats['raw_indexed']} 条提问，仅供检索参考")
-        if stats["pending"]:
-            parts.append(f"待审核 {stats['pending']} 条")
-        if not parts:
-            parts.append("本批没有新增记忆")
+        parts = [f"已更新 {saved} 次会话摘要" if saved else "本批没有新增记忆"]
         if manual:
             # Keep the completed batch visible even if the follow-up read fails.
             try:
-                if maintenance_due(
-                    self.home, self.workspace, policy, min_age=0, queue_only=True
-                ):
+                if maintenance_due(self.home, self.workspace, policy, min_age=0):
                     parts.append("还有对话待整理，可再次运行 /consolidate")
             except sqlite3.Error, OSError, ValueError:
                 logger.debug("暂时无法检查下一批对话", exc_info=True)

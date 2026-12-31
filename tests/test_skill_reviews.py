@@ -1,5 +1,6 @@
 """S34 reviews belong to exact evidence. Erasure follows the published lineage."""
 
+import json
 import sqlite3
 import unittest
 from pathlib import Path
@@ -489,10 +490,39 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()
             )
 
+    async def seed_summary(self, content=PRIVATE):
+        scope = {"home": self.home, "workspace": self.root}
+        policy = api.MemoryPolicy(write="auto")
+        provider = Mock(
+            complete=AsyncMock(
+                side_effect=[
+                    AssistantMessage("收到"),
+                    AssistantMessage(
+                        json.dumps({"title": "蓝杉项目", "summary": content})
+                    ),
+                ]
+            )
+        )
+        await api.run_agent(
+            "约定为" + content,
+            provider,
+            session_id=content,
+            memory_policy=policy,
+            **scope,
+        )
+        await api.consolidate_memory(provider, policy=policy, **scope)
+        return next(
+            d
+            for d in (await api.session_memory(**scope)).summaries
+            if d.summary == content
+        )
+
+    def withdraw(self, item):
+        api.forget_summary(item.id, home=self.home, workspace=self.root)
+
     async def test_search_citation_follows_the_exact_version_into_a_later_draft(self):
-        store = AtomicStore(self.db, self.root, "seed")
-        memory = store.record(PRIVATE)
-        call = ToolCall("read", "memory_search", '{"query":"' + memory.id + '"}')
+        memory = await self.seed_summary()
+        call = ToolCall("read", "memory_search", '{"query":"#' + str(memory.id) + '"}')
         self.complete.side_effect = [
             AssistantMessage(tool_calls=(call,)),
             AssistantMessage("处理方法为" + PRIVATE),
@@ -506,21 +536,21 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         self.publish()
         self.registry.set_enabled(REF, True, version=1)
         self.assertEqual(
-            self.db.execute("SELECT * FROM skill_memory_inputs").fetchall(),
-            [(turn, memory.rowid)],
+            self.db.execute(
+                "SELECT turn_id,digest_id FROM learning_summary_quotes"
+            ).fetchall(),
+            [(turn, memory.id)],
         )
-        store.revise(memory.id, 1, "错误已纠正", correction=True)
+        self.withdraw(memory)
         self.assertFalse(pending(self.registry))
         self.assertFalse(self.registry.list())
-        store.forget(memory.id, 2)
         self.assertNotIn(PRIVATE, self.file.read_text())
         with self.assertRaisesRegex(ValueError, "遗忘"):
             from_turns(self.registry, "demo", "last")
 
     async def test_repeated_quotes_inherit_sources_without_tainting_other_turns(self):
-        store = AtomicStore(self.db, self.root, "seed")
-        item = store.record(PRIVATE)
-        lookup = ToolCall("read", "memory_search", '{"query":"' + item.id + '"}')
+        item = await self.seed_summary()
+        lookup = ToolCall("read", "memory_search", '{"query":"#' + str(item.id) + '"}')
         self.complete.side_effect = [
             AssistantMessage(tool_calls=(lookup,)),
             AssistantMessage(PRIVATE),
@@ -535,11 +565,10 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         self.publish()
         self.registry.set_enabled(REF, True, version=1)
-        store.revise(item.id, 1, "已纠正", correction=True)
+        self.withdraw(item)
         self.assertFalse(self.registry.get(REF).enabled)
-        with self.assertRaisesRegex(ValueError, "纠正"):
+        with self.assertRaisesRegex(ValueError, "遗忘"):
             from_turns(self.registry, "demo", "2")
-        store.forget(item.id, 2)
         self.assertNotIn(PRIVATE, self.file.read_text())
         self.assertIn("整理目录", from_turns(self.registry, "demo", "4").text)
         self.complete.side_effect = None
@@ -550,9 +579,8 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_unreplayed_answer_does_not_link_equal_text_from_another_session(
         self,
     ):
-        store = AtomicStore(self.db, self.root, "seed")
-        item = store.record(PRIVATE)
-        lookup = ToolCall("read", "memory_search", '{"query":"' + item.id + '"}')
+        item = await self.seed_summary()
+        lookup = ToolCall("read", "memory_search", '{"query":"#' + str(item.id) + '"}')
         self.complete.side_effect = [
             AssistantMessage(tool_calls=(lookup,)),
             AssistantMessage(PRIVATE),
@@ -560,7 +588,7 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         ]
         await self.turn(prompt="查验收要求")
         await self.turn(session="other", prompt="重复")
-        store.forget(item.id, 1)
+        self.withdraw(item)
         self.assertIn(PRIVATE, from_turns(self.registry, "other", "1").text)
 
     async def test_forgetting_follows_a_second_draft_from_a_loaded_skill(self):
@@ -585,9 +613,8 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_recalled_but_unused_memory_does_not_invalidate_an_independent_draft(
         self,
     ):
-        store = AtomicStore(self.db, self.root, "seed")
-        used = store.record(PRIVATE, aliases=["蓝杉项目"])
-        unrelated = store.record("蓝杉项目的常规会议设在周二", aliases=["蓝杉项目"])
+        used = await self.seed_summary()
+        unrelated = await self.seed_summary("蓝杉项目的常规会议设在周二")
         await self.turn(prompt="蓝杉项目")
         sent = self.complete.await_args.args[0][0].content
         self.assertIn(PRIVATE, sent)
@@ -595,19 +622,17 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         await create_draft(
             self.registry, from_turns(self.registry, "demo", "1"), name="guide"
         )
-        store.forget(unrelated.id, 1)
+        self.withdraw(unrelated)
         self.assertIn(PRIVATE, show_draft(self.registry, 1))
-        store.forget(used.id, 1)
+        self.withdraw(used)
         self.assertIn("暂无", draft_list(self.registry))
 
     async def test_concurrent_forget_during_model_call_prevents_later_learning(self):
-        store = AtomicStore(self.db, self.root, "seed")
-        used = store.record(PRIVATE, aliases=["蓝杉项目"])
+        used = await self.seed_summary()
 
         async def answer(messages, *, tools):
             self.assertIn(PRIVATE, messages[0].content)
-            store.forget(used.id, 1)
-            store.record("新记录")
+            self.withdraw(used)
             return AssistantMessage(PRIVATE)
 
         self.complete.side_effect = answer
@@ -617,9 +642,8 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
             from_turns(self.registry, "demo", "1")
 
     async def test_forget_during_replay_blocks_learning_even_for_a_shorter_reply(self):
-        store = AtomicStore(self.db, self.root, "seed")
-        item = store.record(PRIVATE)
-        lookup = ToolCall("read", "memory_search", '{"query":"' + item.id + '"}')
+        item = await self.seed_summary()
+        lookup = ToolCall("read", "memory_search", '{"query":"#' + str(item.id) + '"}')
         self.complete.side_effect = [
             AssistantMessage(tool_calls=(lookup,)),
             AssistantMessage("整理清单时，请使用" + PRIVATE),
@@ -629,8 +653,7 @@ class SkillReviewTests(unittest.IsolatedAsyncioTestCase):
         async def repeat(messages, *, tools):
             self.assertIn(PRIVATE, messages[-2].content)
             self.assertNotIn(PRIVATE, messages[0].content)
-            store.forget(item.id, 1)
-            store.record("另一条无关记录")
+            self.withdraw(item)
             return AssistantMessage(PRIVATE)
 
         self.complete.side_effect = repeat

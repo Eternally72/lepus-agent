@@ -78,16 +78,17 @@ lepus-tui --session atlas
 | [查看任务进度和检查点](docs/usage.md#任务状态与检查点) | `/tasks` |
 | [安排一次跟进，确认后在同一项目运行调度器](docs/usage.md#让-lepus-稍后跟进) | “15 分钟后检查 TODO.md” → `/schedule watch` |
 | [查看定时执行的结果和失败通知](docs/usage.md#结果收件箱) | `/inbox` |
-| [查看记忆来源](docs/session-memory.md) | `/episodes`、`/connections`、`/profile` |
+| [查看记忆](docs/session-memory.md) | `/memory index`、`/summary`、`/profile edit` |
+| 在本地核对原话 | `/history 关键词` |
 | [把最近一轮问答保存为技能草稿](docs/skills.md#创建技能草稿) | `/learn --turns last` |
-| [查看记忆候选、技能提案和重复的文件操作](docs/skill-learning.md#在对话里教步骤) | `/learn inbox` |
+| [查看技能提案和重复的文件操作](docs/skill-learning.md#在对话里教步骤) | `/learn inbox` |
 | [检查 Linux 隔离环境](docs/usage.md#断网沙箱) | `/sandbox` |
 
 搜索前会显示搜索服务和关键词。使用支持联网的订阅时，在对话中说「帮我查一下」即可调用订阅搜索，消耗套餐额度。`/search` 直接查网页，不调用模型。打开应用或链接时，Lepus 会请你确认目标。技能沿用当前任务的工具权限。
 
 ## 记忆与数据
 
-会话历史按工作区保存。新对话仍可检索相关经历。用 `/memory changes` 查看最近一批自动保存的内容，用 `/memory undo` 撤销整批。也可以[纠正一次不合适的推荐](docs/session-memory.md#纠正需求推断)，保留原始记录。
+当前对话延续自己的历史。新会话可以读手写笔记、当前项目的长期索引和相关会话摘要。用 `/memory index` 查看索引，`/summary 12` 打开第 12 号摘要。要核对原话，在终端输入 `/history 关键词`。搜索结果只显示在本地，不会自动发给模型。
 
 安装版默认将密钥以明文保存在 `~/.lepus/.env`，会话和记忆保存在 `~/.lepus/state.db`。模型服务会收到问题及选入上下文的项目说明、历史、记忆、技能和工具结果。请在信任的目录中运行。
 

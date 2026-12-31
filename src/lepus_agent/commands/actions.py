@@ -40,10 +40,9 @@ _GROUPS = {
     },
     "/profile": {"edit": "编辑 USER.md 中的个人偏好"},
     "/memory": {
-        "changes": "查看最近一批自动保存",
-        "undo": "撤销最近一批自动保存",
-        "dismiss": "停用上一轮的需求推断，保留记忆",
-        "restore": "恢复本会话上次停用的需求推断",
+        "index": "查看当前项目的长期索引",
+        "notes": "查看 USER.md 和 MEMORY.md",
+        "forget": "移除摘要及关联原文索引 编号",
     },
     "/task": {
         "start": "开始可恢复任务 问题",

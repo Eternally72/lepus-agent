@@ -343,37 +343,7 @@ SESSION_EVIDENCE = (
 )
 
 
-def _bind_existing_mentions(db):
-    """Index only already cited text. Never discover new names during an upgrade."""
-    import hashlib
-
-    from .taxonomy import supported_entities
-
-    rows = db.execute(
-        """SELECT s.version_id,s.turn_id,s.start,s.stop,e.kind,e.name,
-                  substr(json_extract(t.messages,'$[0].content'),s.start+1,s.stop-s.start),
-                  s.digest,s.role
-           FROM memory_spans s JOIN memory_entities e USING(version_id)
-           JOIN memory_cards c USING(version_id)
-           JOIN memory_versions v ON v.id=s.version_id JOIN memories m ON m.id=v.memory_id
-           JOIN turns t ON t.turn_id=s.turn_id AND t.workspace=m.workspace
-               AND t.session_id=c.session_id
-           WHERE s.role!='hypothesis' AND json_extract(t.messages,'$[0].role')='user'
-             AND NOT EXISTS(SELECT 1 FROM memory_forgotten f WHERE f.turn_id=t.turn_id)"""
-    )
-    db.executemany(
-        "INSERT INTO memory_mentions VALUES(?,?,?,?,?,?)",
-        (
-            row[:6]
-            for row in rows
-            if row[6]
-            and hashlib.sha256(row[6].encode()).hexdigest() == row[7]
-            and supported_entities(row[6], row[8], [row[4:6]])
-        ),
-    )
-
-
-# Incidence only. Neither graph edges nor a second copy of the user's words.
+# Keep historical schema versions valid without rebuilding a retired derived index.
 ENTITY_MENTIONS = (
     """CREATE TABLE memory_mentions (
         version_id INTEGER NOT NULL, turn_id TEXT NOT NULL,
@@ -385,7 +355,46 @@ ENTITY_MENTIONS = (
         FOREIGN KEY(version_id,kind,name)
             REFERENCES memory_entities(version_id,kind,name) ON DELETE CASCADE
     ) WITHOUT ROWID""",
-    _bind_existing_mentions,
 )
 
 INBOX_EXCLUSION = ("ALTER TABLE memory_inbox ADD COLUMN exclusion TEXT",)
+
+# A grant is created *with* an eligible completed turn. A previous transcript,
+# card, or unprocessed review job does not confer permission to summarize it.
+SESSION_INDEX = (
+    """CREATE TABLE memory_summary_inputs (
+        id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL UNIQUE REFERENCES turns(turn_id) ON DELETE CASCADE,
+        workspace TEXT NOT NULL, session_id TEXT NOT NULL, stated_at REAL NOT NULL,
+        searchable INTEGER NOT NULL CHECK(searchable IN (0,1)),
+        include_answer INTEGER NOT NULL CHECK(include_answer IN (0,1))
+    )""",
+    "CREATE INDEX summary_inputs_by_session ON memory_summary_inputs(workspace,session_id,id)",
+    """CREATE VIRTUAL TABLE memory_history_fts USING fts5(question,answer)""",
+    # A fresh id on replacement lets readers and in-flight jobs pin a revision.
+    """CREATE TABLE memory_digests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL,
+        session_id TEXT NOT NULL, through_id INTEGER NOT NULL, stated_at REAL NOT NULL,
+        title TEXT NOT NULL, summary TEXT NOT NULL, takeaway TEXT NOT NULL,
+        UNIQUE(workspace,session_id)
+    )""",
+    "CREATE INDEX digests_by_project ON memory_digests(workspace,stated_at,id)",
+    "CREATE INDEX digests_by_preference ON memory_digests(workspace,stated_at,id) WHERE takeaway<>''",
+    """CREATE VIRTUAL TABLE memory_digests_fts USING fts5(title,summary)""",
+    """CREATE TRIGGER remove_digest_search AFTER DELETE ON memory_digests BEGIN
+        DELETE FROM memory_digests_fts WHERE rowid=old.id;
+    END""",
+    """CREATE TRIGGER revoke_summary_input AFTER DELETE ON memory_summary_inputs BEGIN
+        DELETE FROM memory_history_fts WHERE rowid=old.id;
+        DELETE FROM memory_inbox WHERE turn_id=old.turn_id;
+        DELETE FROM memory_digests WHERE workspace=old.workspace
+          AND session_id=old.session_id AND through_id>=old.id;
+    END""",
+    """CREATE TRIGGER forget_summary_input AFTER INSERT ON memory_forgotten BEGIN
+        DELETE FROM memory_summary_inputs WHERE turn_id=new.turn_id;
+    END""",
+    """CREATE TRIGGER change_summary_input BEFORE UPDATE OF
+       id,turn_id,messages,workspace,session_id ON turns BEGIN
+        DELETE FROM memory_summary_inputs WHERE id=old.id;
+    END""",
+)

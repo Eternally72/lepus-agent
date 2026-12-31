@@ -23,7 +23,7 @@ SQLite 的连接与事务由 `storage/` 统一管理。模型请求和人工审�
 - [storage/transaction.py](../src/lepus_agent/storage/transaction.py) 中的 `write_transaction(db)` 可加入调用方事务，提交和回滚由最外层决定。`new_transaction(db, write=True)` 要求独立的提交边界，适用于遗忘后清理文件等操作。`write=False` 启动延迟事务，用于一致的读取快照。
 - [shared/lexical.py](../src/lepus_agent/shared/lexical.py) 提供归一化、索引分词和查询词处理。记忆自动召回的弱匹配过滤仍属于 Memory，技能排序和触发阈值仍属于 Skills。
 
-[sessions/](../src/lepus_agent/sessions/) 管理历史编解码、只读浏览、运行事件、会话摘要、会话锁和对应的表结构。仅有会话表时也可以读写完整轮次并对事件去重。构建摘要时，`learning.sources.summary_turns` 负责从完整资料库筛选未被遗忘的来源。原 `memory.history`、`memory.summary` 导入路径为现有脚本保留。
+[sessions/](../src/lepus_agent/sessions/) 管理历史编解码、只读浏览、运行事件、会话摘要、会话锁和对应的表结构。仅有会话表时也可以读写完整轮次并对事件去重。压缩当前会话早期历史时，`learning.sources.summary_turns` 负责筛选未被遗忘的来源。跨会话使用的[会话摘要](memory-architecture.md)单独按授权轮次整理。原 `memory.history`、`memory.summary` 导入路径为现有脚本保留。
 
 [AgentSession](../src/lepus_agent/application/session.py) 将事件和轮次与来源引用、技能使用记录一起提交。引用写入失败时，事件与消息会一并回滚，同一事件可重试。数据库中的来源关联和撤回触发器继续生效。
 
@@ -47,7 +47,9 @@ SQLite 的连接与事务由 `storage/` 统一管理。模型请求和人工审�
 
 [learning/lineage.py](../src/lepus_agent/learning/lineage.py) 管理来源窗口、明确引用的匹配和版本绑定。开启技能学习时，应用在同一个短读事务里获取历史和来源，结束事务后再请求模型。来源快照只在本轮内存中使用。上下文裁剪后只匹配实际回放的轮次，未标注项目的老消息占用回放位置，但不能提供项目证据。
 
-提交时按记忆 ID 与版本号重新定位。若等待回答期间发生遗忘，已引用的版本会留下空关联，既有失效视图阻止该轮用于教学。即使 SQLite 复用了整数行号，新记忆也不会接替旧来源。已在本轮开始前删除的版本只能按上次完整回答匹配，不能从摘要或语义改写推断原文。
+引用会话摘要的轮次按摘要编号绑定。后台更新或用户撤回后，旧编号失效，引用不会转移到新摘要。
+
+对独立记录，提交时按记忆 ID 与版本号重新定位。若等待回答期间发生遗忘，已引用的版本会留下空关联，既有失效视图阻止该轮用于教学。即使 SQLite 复用了整数行号，新记忆也不会接替旧来源。已在本轮开始前删除的版本只能按上次完整回答匹配，不能从摘要或语义改写推断原文。
 
 ## 纠正、遗忘与技能失效
 

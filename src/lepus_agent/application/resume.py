@@ -51,6 +51,7 @@ async def bind_context(
             for s in candidates
         ],
     }
+    stamps["会话索引"] = _fingerprint([memory.index.headings, memory.index.details])
 
     def capture():
         notes = {}
@@ -58,7 +59,7 @@ async def bind_context(
             for key in ("user", "memory"):
                 if text := memory.notes.read(key, bounded=True):
                     notes[key] = _fingerprint(text)
-        return {"versions": memory.source_versions(), "notes": notes}
+        return {"versions": [], "notes": notes}
 
     journal.capture = capture
     saved = journal.data.get("context")
@@ -102,7 +103,8 @@ async def bind_context(
                     await verify_read(tool, policy, call, result["content"])
 
     sources = journal.data["sources"]
-    memory.restore_sources(sources["versions"])
+    if sources["versions"]:
+        raise ValueError("任务引用了已停用的旧版记忆，请重新开始")
     for key, digest in sources["notes"].items():
         if digest != _fingerprint(memory.notes.read(key, bounded=True)):
             raise ValueError("固定记忆已变化，不能继续原任务")

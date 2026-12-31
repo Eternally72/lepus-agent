@@ -4,7 +4,11 @@
 
 历史报告保留当时的配置、数据结构和实验条件。当前使用方式见[终端指南](usage.md)，版本变化见[更新记录](../CHANGELOG.md)。
 
-## 记忆实验
+## 会话摘要与原文查找
+
+当前版本的[读取边界](memory-architecture.md)与下方旧版实验不同。日常跨会话问答只读笔记、索引和摘要。用户查找原始问答时在本地返回匹配轮次。用[固定 40 题和合成会话](https://github.com/Eternally72/lepus-benchmark/blob/main/docs/session-index-audit.md)分别检查保存、注入、查找和撤回。原文查找率不等于端到端答题准确率。
+
+## 历史记忆实验
 
 ### 对话检索
 

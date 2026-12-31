@@ -3,6 +3,7 @@
 import re
 import sqlite3
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from lepus_agent.storage.transaction import write_transaction
 
@@ -17,6 +18,20 @@ _REFUSAL = re.compile(
 
 def declined(text: str) -> bool:
     return bool(_REFUSAL.search(text))
+
+
+@runtime_checkable
+class ForgetObserver(Protocol):
+    """Optional capability of a host-managed connection."""
+
+    def finish_forget(self) -> None: ...
+
+
+def finish_withdrawals(db: sqlite3.Connection) -> None:
+    # A caller owning a larger transaction may still roll back the revocation.
+    # Pending work on bare connections is picked up on the next runtime open.
+    if not db.in_transaction and isinstance(db, ForgetObserver):
+        db.finish_forget()
 
 
 def session_collection(
@@ -42,6 +57,10 @@ def session_collection(
         if mode == "off":
             # Removing a leased turn also prevents the returning worker from publishing.
             db.execute(
+                "DELETE FROM memory_summary_inputs WHERE workspace=? AND session_id=?",
+                key,
+            )
+            db.execute(
                 """DELETE FROM memory_inbox WHERE turn_id IN (
                 SELECT turn_id FROM turns WHERE workspace=? AND session_id=?)""",
                 key,
@@ -59,6 +78,8 @@ def session_collection(
             db.execute(
                 "INSERT OR REPLACE INTO memory_collection VALUES(?,?,?)", (*key, mode)
             )
+    if mode == "off":
+        finish_withdrawals(db)
     return mode
 
 

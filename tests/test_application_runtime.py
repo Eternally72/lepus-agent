@@ -45,7 +45,7 @@ class ApplicationRuntimeTests(unittest.IsolatedAsyncioTestCase):
             for name in names:
                 stack.enter_context(open_session(self.home, name))
             chat = Conversation("daily", {})
-            self.assertEqual(chat.candidates(), [])
+            self.assertIn("暂无会话索引", chat.session_details("index"))
             with (
                 patch("sys.argv", ["lepus-memory", "list"]),
                 redirect_stdout(io.StringIO()),
@@ -108,5 +108,5 @@ class ApplicationRuntimeTests(unittest.IsolatedAsyncioTestCase):
             session.append_turn([TextMessage("user", "练习"), AssistantMessage("确认")])
             summarize_prefix(session, 0)
         with open_local_memory(self.home):
-            self.assertIn("练习", chat.summary())
-            self.assertIn("练习", cli())
+            self.assertNotIn("练习", chat.summary())
+            self.assertNotIn("练习", cli())

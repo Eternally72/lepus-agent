@@ -1,14 +1,12 @@
-"""Public, isolated checks for routing, evidence selection and actual injected sources."""
+"""Public, isolated checks for explicit record queries and their evidence."""
 
 import json
 import unittest
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
 
 from lepus_agent import api
-from lepus_agent.terminal import memory_options, terminal_parser
 
 
 class PolicyTests(unittest.TestCase):
@@ -16,7 +14,6 @@ class PolicyTests(unittest.TestCase):
         values = {
             "LEPUS_MEMORY_GRAPH": "true",
             "LEPUS_MEMORY_GRAPH_MODE": "auto",
-            "LEPUS_MEMORY_GRAPH_MAX_SOURCES": "0",
             "LEPUS_MEMORY_DIVERSITY_ENABLED": "false",
             "LEPUS_MEMORY_MAX_PER_SESSION": "3",
             "LEPUS_MEMORY_DIVERSITY_KEEP_TOP": "2",
@@ -24,24 +21,12 @@ class PolicyTests(unittest.TestCase):
         policy = api.MemoryPolicy.from_values(values)
         self.assertEqual(policy.graph_mode, "auto")
         self.assertFalse(policy.retrieval.diversity_enabled)
-        self.assertEqual(policy.retrieval.graph_max_sources, 0)
         self.assertEqual(policy.retrieval.max_per_session, 3)
         self.assertEqual(policy.retrieval.diversity_keep_top, 2)
         self.assertEqual(api.MemoryPolicy().graph_mode, "auto")
         self.assertEqual(api.MemoryPolicy(graph=True).graph_mode, "on")
-        parser = terminal_parser("test", "test")
-        for argv, expected in (
-            (["--memory-graph-mode", "auto"], "auto"),
-            (["--no-memory-graph"], "off"),
-            (["--memory-graph"], "on"),
-        ):
-            overrides = memory_options(parser.parse_args(argv))
-            self.assertEqual(
-                api.MemoryPolicy.from_values(values | overrides).graph_mode, expected
-            )
         for key, value in (
             ("GRAPH_MODE", "sometimes"),
-            ("GRAPH_MAX_SOURCES", "-1"),
             ("DIVERSITY_ENABLED", "1"),
             ("MAX_PER_SESSION", "0"),
             ("DIVERSITY_KEEP_TOP", "0"),
@@ -80,9 +65,13 @@ class AdaptiveTests(unittest.TestCase):
         return [h.memory for h in result.hits]
 
     def test_note_expansion_stays_outside_session_cards(self):
-        card = self.store.record(
-            "山茶质检单通过", aliases=["同名"], card_session="east"
-        )
+        # Reproduce the historical on-disk shape without a live card writer.
+        card = self.store.record("山茶质检单通过", aliases=["同名"])
+        with self.db:
+            self.db.execute(
+                "INSERT INTO memory_cards(version_id,session_id,title) VALUES(?,'east','质检单')",
+                (card.rowid,),
+            )
         note = self.store.record("west77 的采购单", aliases=["同名"])
         self.assertFalse(
             self.db.execute(
@@ -241,12 +230,7 @@ class AdaptiveTests(unittest.TestCase):
         )
         self.assertNotIn(end, self.search("BT-630 的依赖是什么？", history=True))
         self.assertEqual(self.graph["reference_edges"], 0)
-        engine = self.engine()
-        engine.prepare(query)
         self.store.archive(middle.id, 1)
-        self.assertEqual(
-            [r.sources[0][0] for r in engine.context_references()], [start.id]
-        )
         self.assertEqual(self.search(query), [start])
 
     def test_response_instructions_do_not_request_an_evidence_edge(self):
@@ -397,9 +381,6 @@ class AdaptiveTests(unittest.TestCase):
             self.search(query, config=api.RetrievalConfig(graph_neighbors=1)),
             [self.start, self.middle],
         )
-        engine = self.engine(graph_max_sources=1)
-        engine.prepare(query)
-        self.assertEqual(len(engine.context_references()), 2)
 
     def test_cause_then_support_uses_only_the_missing_relation(self):
         evidence = self.store.record("取样记录")
@@ -415,12 +396,8 @@ class AdaptiveTests(unittest.TestCase):
             result.hits[-1].path,
             (root.id, "caused_by", cause.id, "supports", evidence.id),
         )
-        engine = self.engine()
-        engine.prepare(question)
         self.store.archive(cause.id, 1)
-        self.assertEqual(
-            [r.sources[0][0] for r in engine.context_references()], [root.id]
-        )
+        self.assertEqual(self.search(question), [root])
 
     def test_mixed_lookup_revisits_an_alternative_bridge_for_missing_proof(self):
         root = self.store.record("北港起重机停工。", aliases=["海星"])
@@ -456,12 +433,6 @@ class AdaptiveTests(unittest.TestCase):
         )
         question = "蓝杉站为什么停产，依据是什么？"
         self.assertEqual(self.search(question, limit=3), [root, cause, proof])
-        engine = self.engine(max_sources=3)
-        engine.prepare(question)
-        self.assertEqual(
-            [r.sources[0][0] for r in engine.context_references()],
-            [root.id, cause.id, proof.id],
-        )
 
     def test_visibility_skip_reasons_and_timeout_fallback(self):
         query = "青橘批次的前置条件"
@@ -540,36 +511,6 @@ class AdaptiveTests(unittest.TestCase):
         )
         self.assertEqual(self.graph["relations"], ["same_entity"])
 
-    def engine(self, **kwargs):
-        return api.MemoryEngine(
-            self.db,
-            self.home,
-            self.root,
-            "probe",
-            api.MemoryPolicy(graph="auto", retrieval=api.RetrievalConfig(**kwargs)),
-            now=lambda: 10,
-            on_trace=self.events.append,
-        )
-
-    def test_graph_cap_is_an_injection_budget_separate_from_total_and_recall(self):
-        for total, extra, count in ((8, 0, 1), (8, 1, 2), (2, 3, 2), (8, 3, 3)):
-            with self.subTest(total=total, extra=extra):
-                engine = self.engine(max_sources=total, graph_max_sources=extra)
-                engine.prepare("青橘批次的前置条件")
-                self.assertEqual(len(engine.snapshot.hits), 3)
-                refs = engine.context_references()
-                self.assertEqual(
-                    [r.sources[0][0] for r in refs],
-                    [self.start.id, self.middle.id, self.end.id][:count],
-                )
-                data = self.events[-1].data
-                self.assertEqual(data["graph_selected"], count - 1)
-                if extra < 2:
-                    self.assertIn(
-                        "graph_max_sources", {d["reason"] for d in data["dropped"]}
-                    )
-                self.assertEqual(refs, engine.context_references())
-
     def test_session_diversity_precedes_top_k_and_backfills_by_relevance(self):
         by_turn = {}
         # Equal relevance, newest first. Five recent records belong to A.
@@ -634,82 +575,6 @@ class AdaptiveTests(unittest.TestCase):
             api.recall(self.store, query, graph=False, history=True).hits,
         )
 
-    def test_injection_can_use_external_session_groups_without_persisting_them(self):
-        by_turn = {}
-        rows = []
-        for i, session in enumerate(["secondary", "main", "main"]):
-            turn = f"external-{i}"
-            by_turn[turn] = session
-            rows.append(
-                api.AtomicStore(self.db, self.root, turn, now=lambda: 10).record(
-                    f"夏夜航行 {i}"
-                )
-            )
-        engine = self.engine(diversity_enabled=True, max_sources=2)
-        engine.prepare("夏夜航行", source_sessions=by_turn)
-        self.assertEqual(
-            [r.sources[0][0] for r in engine.context_references()],
-            [rows[2].id, rows[0].id],
-        )
-        engine.prepare("夏夜航行")
-        self.assertEqual(
-            [r.sources[0][0] for r in engine.context_references()],
-            [rows[2].id, rows[1].id],
-        )
-
-    def test_archived_bridge_invalidates_its_descendants_before_injection(self):
-        engine = self.engine()
-        engine.prepare("青橘批次的前置条件")
-        self.assertEqual(len(engine.snapshot.hits), 3)
-        self.store.archive(self.middle.id, 1)
-        refs = engine.context_references()
-        self.assertEqual([r.sources for r in refs], [((self.start.id, 1),)])
-        self.assertIn(
-            "invalid_path", {item["reason"] for item in self.events[-1].data["dropped"]}
-        )
-
-    def test_summary_cannot_reintroduce_a_different_numbered_record(self):
-        near = self.store.record(
-            "码头 K3R71PX 的接收人是春叶。", aliases=["码头"], domain="船运"
-        )
-        other = api.AtomicStore(self.db, self.root, "another", now=lambda: 10)
-        exact = other.record(
-            "码头 K3R71P 需要核对交付单。",
-            aliases=["码头"],
-            domain="船运",
-            related_id=near.id,
-            relation="depends_on",
-        )
-        engine = self.engine()
-        for label in ("码头", "船运"):
-            with self.subTest(label=label):
-                engine.prepare(f"{label} K3R71P 的接收人是谁？")
-                refs = engine.context_references()
-                self.assertEqual([r.sources for r in refs], [((exact.id, 1),)])
-                self.assertNotIn("春叶", "".join(r.content for r in refs))
-                self.assertEqual({r.level for r in refs}, {"L0"})
-        for question in (
-            "码头 K3R71P 和 K3R71PX 的区别",
-            "船运 K3R71P 的前置条件",
-            "码头的情况",
-        ):
-            engine.prepare(question)
-            ids = {k for r in engine.context_references() for k, _ in r.sources}
-            self.assertEqual(ids, {near.id, exact.id})
-
-    def test_explicit_relation_stays_within_graph_budget(self):
-        before = self.store.record("检查票据", domain="船运")
-        other = api.AtomicStore(self.db, self.root, "another", now=lambda: 10)
-        start = other.record(
-            "白露站发货", related_id=before.id, relation="depends_on", domain="船运"
-        )
-        engine = self.engine(graph_max_sources=0)
-        engine.prepare("船运 白露站的前置条件")
-        self.assertEqual([h.memory for h in engine.snapshot.hits], [start, before])
-        self.assertEqual(
-            [r.sources for r in engine.context_references()], [((start.id, 1),)]
-        )
-
     def test_multisource_version_does_not_displace_its_only_companion(self):
         sessions = {"one": "A", "two": "B", "three": "C"}
 
@@ -730,59 +595,3 @@ class AdaptiveTests(unittest.TestCase):
             config=api.RetrievalConfig(diversity_enabled=True),
         ).hits
         self.assertEqual([h.memory for h in hits], [first, second])
-
-
-class SessionDiversityTests(unittest.IsolatedAsyncioTestCase):
-    async def test_real_conversation_ids_group_separate_approved_turns(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
-        home = root / "home"
-        db = self.enterContext(api.open_state(home))
-        policy = api.MemoryPolicy(write="review")
-        items = []
-        for index, session in enumerate(("alpha", "beta", "beta")):
-            text = f"海鸥编号 {index}"
-            candidate = {
-                "title": "海鸥",
-                "summary": text,
-                "kind": "fact",
-                "sources": [2 if index == 2 else 1],
-            }
-            model = Mock(
-                complete=AsyncMock(
-                    side_effect=[
-                        api.AssistantMessage("好"),
-                        api.AssistantMessage(json.dumps({"episodes": [candidate]})),
-                    ]
-                )
-            )
-            await api.run_agent(
-                text,
-                model,
-                home=home,
-                workspace=root,
-                session_id=session,
-                memory_policy=policy,
-                now=lambda: 10,
-            )
-            await api.consolidate_memory(
-                model, home=home, workspace=root, policy=policy, now=lambda: 10
-            )
-            (pending,) = api.pending(db, root, policy, now=lambda: 10)
-            items.append(
-                api.decide(db, root, policy, pending.id, approve=True, now=lambda: 10)
-            )
-        engine = api.MemoryEngine(
-            db,
-            home,
-            root,
-            "probe",
-            api.MemoryPolicy(
-                retrieval=api.RetrievalConfig(diversity_enabled=True, max_sources=2)
-            ),
-            now=lambda: 10,
-        )
-        engine.prepare("海鸥编号")
-        self.assertEqual(
-            [r.sources[0][0] for r in engine.context_references()],
-            [items[2].id, items[0].id],
-        )

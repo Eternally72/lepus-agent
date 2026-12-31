@@ -136,6 +136,9 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_run_context_keeps_component_counts_without_memory_or_call_ids(self):
         with api.open_local_memory(self.home, workspace=self.work) as store:
             item = store.record("青禾合同用蓝图")
+        notes = self.home / "memories"
+        notes.mkdir(exist_ok=True)
+        (notes / "MEMORY.md").write_text(item.content)
         call = api.ToolCall("private-tool-id", "echo", '{"text":"private-content"}')
         runner = Scripted(api.AssistantMessage(tool_calls=(call,)), ANSWER)
         await api.run_agent("青禾合同", runner, **self.scope, record_runs=True)
@@ -193,7 +196,7 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
             provider,
             **self.scope,
             record_runs=True,
-            memory_policy=api.MemoryPolicy(write="review"),
+            memory_policy=api.MemoryPolicy(write="auto"),
             limits=api.TokenLimits(run=30500),
         )
         self.assertEqual(len(provider.calls), 1)
@@ -205,7 +208,7 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
                 provider,
                 **self.scope,
                 record_runs=True,
-                policy=api.MemoryPolicy(write="review"),
+                policy=api.MemoryPolicy(write="auto"),
                 limits=api.TokenLimits(run=1),
             )
         self.assertEqual(len(provider.calls), 1)
@@ -436,7 +439,7 @@ class RunHistoryTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         await api.run_agent("其他", Scripted(ANSWER), **self.scope, record_runs=True)
-        policy = api.MemoryPolicy(write="review")
+        policy = api.MemoryPolicy(write="auto")
         await api.run_agent(
             "请记住我喜欢青色",
             Scripted(ANSWER),

@@ -46,26 +46,15 @@ for run in api.list_runs(**scope):
 | --- | --- |
 | `agent.total` | `committed`、`answer_latency_ms`、`logical_calls`、`reported_calls`、`usage_coverage` |
 | `database.open`、`history.load` | 资料库初始化、会话锁与历史加载耗时 |
-| `memory.prepare` | 一轮自动召回，包含 `memory.fixed`、`memory.recall` 或 `memory.dialogue` 和 `memory.upper`，读策略可能跳过其中部分阶段 |
-| `memory.dialogue` | 显式对话索引的 `records`、`semantic_count` 及 `selected`。候选包含版本、路径、词法排名、相似度和分数。`adjacent` 表示同会话邻近原文，`shared_entity` 表示重复专名，`user_preference` 表示同会话用户偏好线索。`fallback=snapshot_changed` 表示范围或版本与索引不一致，随后走常规检索。最终以 `context.prepare.injected` 为准 |
+| `memory.prepare` | 读取手写笔记，选定这一轮可使用的索引和摘要版本 |
+| `memory.references` | 每次模型调用前复核可用资料，`selected` 为预算筛选前的结果 |
+| `memory.search` | 模型主动查阅的资料类别 `level`，按词或编号查摘要时另有 `count` |
 | `turn.step` | 本步的 `context.prepare`、`model.request` 以及零至多个 `tool.execute`。可选字段为 `loop_period`、`verification` 和 `answer_adjusted` |
 | `turn.commit` | 主回答、事件及其关联记录的提交 |
 | `learning.after_turn` | `committed`、`extraction`，可选的 `failure`。技能学习可单独请求模型，记忆整理在独立批次运行 |
-| `memory.write`、`memory.review` | 记忆版本写入及候选批准或拒绝结果 |
+| `memory.extraction` | 独立的摘要整理请求和发布结果 |
 
 `answer_latency_ms` 从进入 Agent 计至成功提交并准备调用 `on_answer`，未提交时缺省。`agent.total` 还包含回答回调、后续学习和会话关闭。若学习请求被取消，调用方仍会收到取消异常，`committed=True` 表示回答已保存。可选提取失败可能被宿主捕获，需查看子阶段状态。
-
-### 对话检索缺口
-
-在 `memory.dialogue` 中，`multihop` 表示本轮启用了分阶段搜索。`direct` 是原始词法与向量候选，`refined` 是可选的第一人称主题候选，`expanded` 为实际访问的邻居。三者按原文位置列出记忆 ID 和版本，允许重叠。
-
-`supplemental` 仅列出二次检索新增的候选，空列表表示没有补到新来源，缺省表示未进入此阶段或来自旧版。`withheld` 是其中因名额有限且缺少关联依据而未进入排序的子集。统计可参与排序的证据时，从全部候选的并集中扣除这部分。事件不记录补查文本。
-
-`topic_link` 表示沿低频词查到另一段对话，`adjacent` 包括同会话的相邻回答，`followup` 表示依据已命中的动作查找另一位发言人的历史记录。有独立词法或语义依据的补查结果可保留直接路径。`similarity` 只表示原问题的有效相似度。`freshness_weight` 记录本轮使用的时效权重。`selected` 的顺序包含互补性调整，最终注入仍需查看上下文事件。
-
-普通 L0 的 `memory.recall.graph.supplemental_probes` 统计混合关系问题中，首选路径之外实际检查了多少个备选中间节点。探查过的分支可能没有加入图，也不一定进入上下文。
-
-核对缺证时，先看目标版本是否出现在候选并集，再看 `selected`，最后看 `context.prepare.injected`。只用于寻路的记录可出现在路径中而不进入上下文。旧版没有候选轨迹，回退检索也可能没有该事件，这两种情况都无法据此判断候选是否缺失。
 
 ## 工具循环与结果核对
 
@@ -75,69 +64,31 @@ for run in api.list_runs(**scope):
 
 ## 从检索到上下文
 
-1. **卡片候选**。`memory.recall.data` 包含 `now`、`at`、`history`、`automatic`、`terms`、`candidate_limit`、`candidate_count`、`weak_filtered`、`lexical_search_ms`、`candidates` 和 `pruned`。`terms` 按分词顺序给出每个词 UTF-8 编码的 SHA-256 摘要。`weak_overlap` 表示自动检索剔除通用词弱匹配。
-2. **图扩散**。同一事件的 `graph` 含 `enabled`、`seeds`、`hops`、`nodes`、`edges`、`added`、`elapsed_ms`。`skipped` 区分 `disabled`、`history`、`zero_weight`、`no_seeds`。发生 `no_edges`、`graph_timeout`、`not_converged` 或 `graph_unavailable` 时，`fallback` 记录原因并沿用词法结果。
-3. **排序**。`ranked` 保留最终截取前的候选。查看 `origin`、`path`、`lexical_rank`、`probability`、`base_score`、`freshness`、`importance`、`confidence`、`multiplier`、`score` 和 `protected`。`base_rank` 表示同一候选集关闭生命周期调整后的排名，`rank_delta = base_rank - rank`，正数表示提升。`lifecycle_rank_ms` 记录融合与排序耗时。`filtered="recall_limit"` 的条目没有进入 `returned`。
-4. **整合**。`memory.upper.planned` 给出各层候选和证据。`previous_versions` 统计计划引用的变更前版本数。`memory.references` 在每步按需复核，`selected` 交给上下文预算，`dropped` 记录 `duplicate`、`declaration`、`conflict_or_rejected`、`pending_conflict`、`invalidated`、`inactive` 或 `max_sources`。来源结构包含 `level`、`key` 和 `sources`。`sources` 是 `(记忆 ID, 版本)` 的序列。`fixed` 包含手写资料及 `key=pending_conflict` 的无来源待核实提示，不计入结构化上限。统计实际证据以 `context.prepare.injected` 的版本为准。
-5. **发送**。以 `context.prepare.data.injected` 统计本次准备发送的自动引用，`dropped` 表示超出预算。必需消息已用完空间时，`skipped_for_budget` 为真，`not_evaluated` 只列出尚未复核的结构化候选。模型是否成功响应以同一步的 `model.request` 为准。两次请求间可能发生纠错、遗忘或工具结果裁剪。
-6. **显式搜索**。`tool.execute` 记录 `name`、`call_id`、`outcome` 和可选原因。成功的 `memory.search` 子阶段提供 `level` 和 `sources`。用调用 ID 匹配之后各步 `context.prepare.tool_results` 中的本轮工具输出。`truncated_tool_calls` 包含本轮及历史回放被裁剪的工具 ID。已截断的搜索结果应标记为部分可见，不能把原始搜索的全部证据算成完整注入。
+`context.prepare` 对应一次主模型请求。每步重新验证允许使用的资料。原文搜索是面向用户的本地操作，没有模型请求，也不会产生跨会话原文引用。
+
+| 字段 | 解读 |
+| --- | --- |
+| `injected` | 通过授权、版本复核和预算筛选，进入本次请求的记忆 |
+| `compacted` | 已注入的缩短版本，例如只放得下两项的项目索引 |
+| `dropped` | 复核通过但本次空间不足的资料 |
+| `skipped_for_budget`、`not_evaluated` | 没有空间评估记忆时的标记，以及准备阶段已选定的索引和摘要引用 |
+| `replayed_turns`、`truncated_tool_calls` | 回放的当前会话轮数、因预算缩短的工具结果编号 |
+| `window`、`output_reserve`、`remaining` | 窗口、回答预留与可用余量。默认按字节估算，传分词器时按 Token 统计 |
 
 ### 定位缺失的记忆来源
 
-通过 `on_trace` 核对同一次请求的成功事件。卡片用 `(id, version)` 跟踪，提问原话用 `turn_id` 跟踪。以下字段只包含标识、名次、阈值和原因，未加入正文。运行摘要不会持久化候选明细。
-
-| 查看位置 | 判断依据 |
-| --- | --- |
-| `memory.rerank` | 可选的本地打分，耗时已计入 `memory.prepare`。`pairs` 是送入模型的候选数，`questions` 是候选中的原始提问数，`scored` 是通过校验的分数个数。不会记录原话、查询或模型分数。 |
-| `memory.rerank.skipped` | `protected_query` 和 `too_few` 分别表示查询走专用通道或候选不足两条。`model_missing`、`unavailable`、`timeout`、`invalid_scores`、`changed` 分别表示缺文件目录、模型不可用、超时、分数无效、数据库已变化。关闭功能时没有此阶段。 |
-| `memory.references` | 统一排序时 `rank_limit` 表示超出共享排序或来源名额。最终送入模型的 `note_reference` 带 `requires_all` 记录前置版本，`note_chain` 把复合字段的三条笔记合并引用。 |
-| `memory.recall.candidates[]` | `lexical_rank`、`semantic_rank` 是参与融合的通道名次，从 1 起算，缺席为 `None`。`rank` 是融合后、意图筛选前的位置。`filtered` 说明该轮筛选原因。旧字段 `ranked[].lexical_rank` 表示直接候选的排序位置，混合检索时也可能来自向量。 |
-| `memory.recall.pruned[]` | 两路可见候选合并后超过上限记为 `candidate_limit`。早期记录还可能出现 `semantic_limit` 或 `semantic_margin`。 |
-| `memory.recall.ranked[]` | `rank` 是最终截断前的名次。`recall_limit` 表示候选已经排过序，但未进入返回集合。 |
-| `memory.references.raw` | `skipped` 区分停用、无有效词、拒绝使用、受保护的上下文及索引不可用。`semantic_floor` 是向量独立入选的门槛，关闭语义检索时为 `None`，配置了门槛也可能没有本地模型。词法匹配后的复核另有门槛。 |
-| `memory.references.raw.candidates[]` | `rank` 是原话融合顺序。`recent_history`、`duplicate`、`invalidated`、`requires_context`、`weak_overlap`、`low_similarity` 分别表示近期历史、重复、复核失败、缺少前文、词法不足、相似度不足。`candidate_limit` 和 `raw_limit` 表示到达检查或引用上限，未继续读正文。紧邻追问记录 `requires_turn`，通过相邻关系补入时可没有检索名次。 |
-| `memory.references.dropped[]` | `raw_context` 指卡片让位给原话，`max_sources` 指共享来源数已满。`selected` 后仍可能因预算或缺少依赖被舍弃。最终以同一步的 `context.prepare.injected` 和 `model.request` 为准。 |
-
-候选列表各自受检索上限和可见范围约束。列表里查不到某个版本，只能说明该轮没有观察到它。要区分未保存、未进入候选或已撤回，需要另查同一时点、同一工作区的有效版本和来源。一个来源有多条路径时，某条路径被过滤也不能推出该来源最终缺失。
-
-### 自适应检索与多样性诊断
-
-| 事件 | 字段与统计口径 |
-|---|---|
-| `memory.recall` | `intent_filtered` 统计查询规划移出的全部词法候选，其中 `identifier_filtered` 是未匹配指定编号的子集。`candidates[].filtered` 分别标记 `intent_only` 或 `identifier_mismatch`。若通过图关系再次找到，仍可作为图命中参与排序 |
-| `memory.recall.graph` | `mode` 是独立笔记的实际扩展模式。候选中有会话卡片时此处为 `off`，跨会话线索见 `memory.upper`。`intent` 是本地识别的查询意图。`relations` 列出初始允许的边，固定模式通常不限制关系。`continuation` 非空时列出依赖文件问题的第二跳范围。`connected_nodes` 统计本轮参与关系优先排序的去重节点，包含连通的种子。`planned_hops` 为本次深度上限，`hops` 为实际尝试的深度。`planning_ms` 单列规划开销，`elapsed_ms` 记录建图和计算耗时 |
-| `memory.recall.graph` | `intent="mixed"` 表示选择两种关系。`skipped="direct"` 表示直接查事实，`weak_seeds` 表示缺少可定位的线索，`identifier_mismatch` 表示有主题重叠但没有编号匹配。以 `seeds` 非空统计尝试扩散的比例，以 `added > 0` 统计扩散找到新候选的比例。分母均为同组的检索次数 |
-| `memory.recall.graph` | `reference_edges` 是 `edges` 中由原文编号临时补查的边数。路径用 `identifier_reference` 标注，不记录原始编号。补查每个起点、每跳至多做一次 FTS 查询，读取第二条匹配仅用于排除歧义。是否最终使用仍以 `context.prepare.injected` 为准 |
-| `memory.recall.diversity` | `enabled`、`max_per_session`、`keep_top` 标记配置。执行时，`groups_before` 和 `groups_after` 统计截取范围内词法证据的不同来源组数，`changed` 反映候选顺序是否改变。`elapsed_ms` 包含批量查询来源的耗时。不会输出原始会话名 |
-| `memory.recall.ranked[]` | `base_rank`、`lifecycle_rank`、`rank` 依次对应融合后、生命周期调整后和最终名次。`rank_delta` 是首尾名次之差 |
-| `memory.recall.note_pairs` | 可选的带标题笔记配对，按顺序记录两条直接命中的来源 ID。可用 `ranked` 核对版本。配对仅影响排序，不写入关系边，是否注入仍以 `context.prepare.injected` 为准 |
-| `memory.references` | `graph_selected` 是交给上下文预算的纯图 L0 来源数。`graph_max_sources` 是本次上限。`dropped` 里的 `graph_max_sources` 表示超额，`invalid_path` 表示路径缺少可复核的前置版本 |
-| `memory.references` 的会话检索 | `session_reordered`、`complementary_reordered` 表示对应排序是否改变顺序。执行变化补查时 `comparison_candidates` 是本次额外查询返回的候选数量。 |
-| `memory.upper` 的实体补查 | 找到候选链时，`probe_paths` 是候选链条数，`probe_depth` 是从首段引文到终点的跳数。 |
-| `memory.references.dropped[]` | `name_only` 表示存在更符合问题限定的同名证据，`invalidated` 表示准备后版本变动或自动卡片无法通过来源复核。 |
-| `context.prepare.injected[]` 的实体证据 | `qualified_mentions` 表示按所问对象摘录，`chain_root` 表示只保留各候选共有的起始引文，`unresolved_chain` 提醒回答模型不能确定终点。完整路径按 L0 或 L1 记录一组精确版本。 |
-| 时间与变更 | `timeline` 表示按主体和时间选取的陈述，`state_change` 包含变更前后两个版本，`missing_previous` 表示缺少可核实的先前状态。`previous_versions` 只统计读取计划里单独取出的旧版本。仍在生效的多人卡片也可能提供过去的陈述。 |
-| `memory.recall` | `topic_term_count` 是建议类问题参与词法检索的主题词数，`semantic_floor` 是卡片凭向量独立入选的下限。建议题中，低于下限的词法候选仍可用相似度辅助排序，此时 `semantic_rank` 可以为空。明确类型与卡片标签不符时，过滤原因为 `entity_type`。 |
-| `memory.references.prediction` | `basis` 为 `topic`（直接提及类别）或 `shared_subject`（两条证据与请求共享主题）。`sources` 为两条精确版本，不含特征正文。被纠正时检查 `dropped[].reason=user_feedback`。 |
-| `context.prepare.injected[]` 的 `behavior_pair` | `sources` 表示随提示补入的证据，`requires_all` 表示必须同时在场的其他精确版本。两者合计应为两个版本。只看 `memory.references.prediction` 不能确认提示是否通过预算。 |
-| `context.prepare.injected[]` 的补充来源 | `key` 为 `adjacent`、`comparison` 或 `behavior_pair` 时，分别对应相邻发言、较晚的跨会话发言或重复选择。同一选择若先被直接选中，`behavior_pair` 只列补充的那一条。 |
-| `context.prepare.injected[]` 的笔记补查 | `key=note_reference` 表示已随主笔记送达的同会话笔记。直接匹配被标为 `weak_overlap` 的笔记仍可能经此路径送达。所有起点共用 `memory.references.graph_max_sources` 上限。 |
-| `context.prepare.injected[]` 的提问原话 | `level=L0`、`key=raw`、`turn_id` 指向实际用户轮次，`sources` 为空。没有卡片版本，追踪不含原话。被替换的弱匹配卡片可在 `memory.references.dropped[]` 查看，原因为 `raw_context`。 |
-| `memory.extraction.decisions[]` | `raw_index` 表示该轮已建立提问索引。仅索引提问的批次返回 `outcome=indexed`，卡片和候选计数仍为零。 |
-| `memory.references.dropped[]` | `identifier_mismatch`、`entity_mismatch`、`scope_mismatch` 和 `attribute_mismatch` 分别表示编号、主体、资料范围和属性不符。排除只影响本轮自动注入 |
-| `memory.recall.property_link`、`memory.dialogue.property_link` | 对已识别的间接属性问题，按顺序记录中间主体和目标事实的来源 ID、版本。后一次精确查找可补入初筛外的记录，对话索引不会为补入项虚构相似度。两条来源一起通过预算后才在 `context.prepare.injected` 中形成一条 `key="property_link"` 的 L0 引用 |
-| `context.prepare.injected[]` | `key="unmatched_detail"` 是专名或年份未获直接印证时送达的核对提示。`level="fixed"` 且 `sources` 为空，不计入记忆命中、证据数量或实际拒答。仅统计 `memory.references.selected` 会包含超出预算未送达的提示 |
-| `context.prepare.injected[]` | `key="search_mismatch"` 表示本轮显式搜索发现了不符合原始提问编号或属性的记录。它是后续步骤的无来源提示，搜索返回的实际来源仍以 `memory.search` 和工具调用 ID 为准 |
-| `context.prepare.compacted[]` | `injected` 中省去长 ID 的引用子集。记录完整来源 ID 和版本，不含正文，统计注入数量时仅计一次。旧版追踪可按空列表处理 |
-
-配合[示例](python-api.md)中的 `events`，下面的代码统计每一步实际放入系统提示的结构化版本。
+先在 `session_memory()` 查看对应的会话摘要，再按步骤检查 `memory.references.selected` 和 `context.prepare.injected`。引用按 `level` 区分，`fixed` 的 `key` 是 `user` 或 `memory`，`index` 对应 `memory_summary`，`summary` 的 `key` 是摘要版本编号的字符串。仅看到标题，不能据此判定段落已送达。
 
 ```python
+events = []
+answer = await api.run_agent(prompt, provider, **scope, on_trace=events.append)
 for event in events:
-    if event.kind == "context.prepare" and event.status == "ok":
-        versions = {tuple(pair) for ref in event.data["injected"] for pair in ref["sources"]}
-        print(event.step, sorted(versions), event.data["remaining"])
+    if event.kind == "context.prepare":
+        refs = event.data.get("injected", ())
+        print(event.step, [(ref["level"], ref["key"]) for ref in refs])
 ```
+
+模型调用 `memory_search` 得到的段落通过工具消息传入。跟踪 `memory.search` 与之后的 `context.prepare.tool_results`，避免把工具结果重复算成自动注入。需要验证搜索内容时使用隔离的模拟模型检查实际消息，诊断日志不保存正文。
 
 ## 成本口径
 
@@ -159,25 +110,13 @@ OpenAI 兼容适配器优先使用有效的 `prompt_cache_hit_tokens`，其次�
 
 ChatGPT 套餐请求读取 Responses 返回的输入、输出、总量和缓存输入。服务端中断时只记录实际收到的用量。订阅请求不使用 `LEPUS_PRICES_CNY`。本地用量包含所选工作区已记录的历史请求，切换账户或计费方式不会重置统计。套餐剩余额度和应用限制请在 [ChatGPT 用量设置](https://chatgpt.com/settings/usage)核对。
 
-## 写入与审核
+## 写入与撤回
 
-[三层会话记忆](session-memory.md)把回答和后台整理分开计量。`learning.after_turn.data.extraction=queued` 表示本轮已登记，尚未因此请求提取模型。整理任务使用独立的运行记录和原会话的配额。`model.request` 用 `memory_extraction` 标识用途，成功整理的 `memory.extraction` 按优先顺序报告 `outcome=saved`、`pending` 或 `empty`。`count` 是新增总数，`saved` 和 `pending` 分别统计自动写入和待审数量。L0 是当前有效情境或独立记录，L1 表示跨会话线索，L2 表示画像。手写资料仍标为 `fixed`。原始发言、摘要正文和实体名称不应写入观测日志。
+完成问答后，`learning.after_turn.data.extraction` 的 `queued` 表示轮次已排队，`ineligible` 表示本轮未入队。未提交、策略关闭、权限受限或事务状态异常时，还可能看到 `not_committed`、`disabled`、`permission_denied`、`transaction`。
 
-会话整理成功后，`on_trace` 收到的 `memory.extraction.data.decisions` 用 `sources` 标出本批请求中新发言的序号。序号从 1 起，前文可能占用开头的序号。它仅在本次请求中有意义。同一条发言可能参与多个决定。
+每次独立整理用 `model.request` 的 `memory_extraction` 用途计量。成功处理的 `memory.extraction` 包含 `strategy="summaries"`，`outcome` 为 `saved` 或 `empty`。其中 `saved` 和 `count` 是更新的摘要数，取值 0 或 1。格式错误、授权变化或超时需核对阶段状态。
 
-| `reason` | 含义 |
-| --- | --- |
-| `add`、`update`、`correct` | 自动新增、更新、纠正 |
-| `review`、`duplicate` | 进入审核或重复 |
-| `ignore`、`not_selected` | 模型显式忽略且标明来源，或新发言没有被任何决定覆盖 |
-| `hypothesis`、`blocked` | 只有假设且缺少执行依据，或无法安全保存混合变更 |
-
-解析失败、超时或租约失效时应检查异常及后续重试。缺少本批决策列表不能当成主动忽略。
-
-- `learning.after_turn.data.extraction` 的值为 `queued`、`ineligible`、`disabled`、`not_committed`、`permission_denied` 或 `transaction`，记录本轮能否交给整理队列。
-- `memory.extraction.data.outcome` 在完成整理后区分 `saved`、`pending`、`indexed` 和 `empty`。`count` 是自动保存和新增候选的合计。一个批次可以同时有 `saved` 和 `pending`，请查看各自计数。只为提问建立索引时，`count` 为零。
-- `memory.write` 记录实际写入的操作、来源轮次和版本。`memory.review` 只统计候选审核，自动保存的条数需从整理批次读取。
-- `memory.review` 将 `candidate_id` 与原始 `source_turn` 关联。`suggested_action` 和 `targets` 是提交时重新核对的建议及目标。`approved` 包含实际 `action` 和写入版本。`rejected` 不写入 L0。需要明确选择但未提供操作，或目标版本变化时会返回错误，候选保持待审。审核和声明内部的嵌套写入只报告外层结果。主动加入调用方已有写事务的写操作不独立发送成功事件。
+队列条数、模型请求数、更新次数和当前有效的摘要份数分别统计。撤回不会修改旧运行记录。要确认当前可读内容，可调用 `session_memory()` 和 `search_history()`，详见[会话记忆接口](python-api.md#检查会话记忆)。
 
 ## 使用限制
 

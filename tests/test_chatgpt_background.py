@@ -58,7 +58,7 @@ class BackgroundTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
 
     async def test_memory_defaults_to_manual_then_uses_only_the_chosen_plan_model(self):
         await self.ask("周末去机场。")
-        self.answer = '{"episodes":[{"title":"出行","kind":"plan","summary":"周末去机场。","sources":[1]}]}'
+        self.answer = '{"title":"出行","summary":"用户计划周末去机场。","takeaway":""}'
         await asyncio.sleep(0.02)
         await self.chat.memory_jobs.check(min_age=0.001)
         self.assertEqual(self.calls, ["main"])
@@ -69,7 +69,7 @@ class BackgroundTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
         await self.select("off")
         self.answer = "收到"
         await self.ask("我喜欢喝绿茶。")
-        self.answer = '{"episodes":[]}'
+        self.answer = '{"title":"绿茶","summary":"用户喜欢喝绿茶。","takeaway":""}'
         await self.chat.memory_jobs.run()
         self.assertEqual(self.calls, ["main", "light", "main", "main"])
 

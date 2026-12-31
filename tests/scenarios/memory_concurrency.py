@@ -1,57 +1,68 @@
-"""Read L0–L2 snapshots while correcting one of two independent choices."""
+"""Check that index headings and summaries never come from different revisions."""
 
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, Mock
 
 from lepus_agent import api
 
 
 async def exercise(root: Path) -> None:
     home = root / "home"
-    original = "我在白鹭选择 uv 作为依赖管理工具。"
-    correction = "白鹭使用 uv 是团队要求。"
-    with api.open_state(home) as db:
+    scope = {"home": home, "workspace": root}
+    policy = api.MemoryPolicy(write="auto")
 
-        def turn(name: str) -> api.AtomicStore:
-            return api.AtomicStore(db, root, name)
-
-        for name in ("青禾", "白鹭"):
-            target = turn(name).record(
-                f"我在{name}选择 uv 作为依赖管理工具。",
-                kind="decision",
-                aliases=[name, "构建"],
-                domain="开发",
+    async def publish(name, version):
+        title = f"{name}记录-{version}"
+        statement = f"{name}的交付批次是{version}。"
+        reply = json.dumps(
+            {"title": title, "summary": statement, "takeaway": statement}
+        )
+        model = Mock(
+            complete=AsyncMock(
+                side_effect=[api.AssistantMessage("好的"), api.AssistantMessage(reply)]
             )
+        )
+        await api.run_agent(
+            "更新" + statement, model, **scope, session_id=name, memory_policy=policy
+        )
+        assert await api.consolidate_memory(model, **scope, policy=policy) == 1
 
-        async def change() -> None:
-            current = target
-            for i in range(40):
-                current = turn(f"edit-{i}").revise(
-                    current.id,
-                    current.version,
-                    original if i % 2 else correction,
-                    correction=True,
+    for name in ("青禾", "白鹭"):
+        await publish(name, 0)
+
+    async def change() -> None:
+        for i in range(1, 41):
+            await publish("白鹭", i)
+            await asyncio.sleep(0.004)
+
+    async def inspect(versions: set[int]) -> None:
+        for _ in range(60):
+            state = await api.session_memory(**scope)
+            assert len(state.summaries) == 2
+            for item in state.summaries:
+                assert item.heading in state.index
+                assert item.takeaway in state.index
+                label, version = item.title.split("-")
+                assert label == item.session_id + "记录"
+                assert (
+                    item.summary
+                    == item.takeaway
+                    == f"{item.session_id}的交付批次是{version}。"
                 )
-                await asyncio.sleep(0.004)
+                if item.session_id == "白鹭":
+                    versions.add(int(version))
+                else:
+                    assert version == "0"
+            await asyncio.sleep(0.002)
 
-        async def inspect(versions: set[int]) -> None:
-            for _ in range(60):
-                state = await api.session_memory(home=home, workspace=root)
-                atom = next(m for m in state.notes if m.id == target.id)
-                versions.add(atom.version)
-                assert len(state.notes) == 2
-                expected = int(atom.content == original)
-                assert len(state.profiles) == expected
-                for claim in state.profiles:
-                    assert set(claim.sources) == set(state.notes)
-                await asyncio.sleep(0.002)
-
-        versions = set()
-        async with asyncio.timeout(30):
-            await asyncio.gather(inspect(versions), inspect(versions), change())
-        assert len(versions) > 1
-        print(f"40 次更正，120 份快照一致，覆盖 {len(versions)} 个版本。")
+    versions = set()
+    async with asyncio.timeout(30):
+        await asyncio.gather(inspect(versions), inspect(versions), change())
+    assert len(versions) > 1
+    print(f"40 次更正，120 份快照一致，覆盖 {len(versions)} 个版本。")
 
 
 if __name__ == "__main__":

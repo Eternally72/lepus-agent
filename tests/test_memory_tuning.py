@@ -30,7 +30,7 @@ class TuningTests(unittest.TestCase):
         self.assertFalse(api.MemoryPolicy().extraction.economy)
 
     def test_environment_and_bounds(self):
-        config = api.ExtractionConfig(4.5, 1000, 4)
+        config = api.ExtractionConfig(4.5, 1000)
         policy = api.MemoryPolicy.from_values(
             {
                 **{
@@ -46,14 +46,12 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(policy.retrieval.half_life_plan, 7)
         self.assertEqual(
             api.ExtractionConfig.from_values({}),
-            api.ExtractionConfig(25, 8000, 3),
+            api.ExtractionConfig(25, 8000),
         )
         for name, value in (
             ("timeout", 0),
             ("timeout", float("nan")),
             ("max_chars", 0),
-            ("max_candidates", 0),
-            ("max_candidates", 11),
         ):
             with (
                 self.subTest(name=name),

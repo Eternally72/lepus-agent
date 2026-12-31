@@ -7,11 +7,16 @@ from tempfile import TemporaryDirectory
 
 from lepus_agent.application.runtime import open_session
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
-from lepus_agent.memory.profiles import declare, profiles, review_profile
 from lepus_agent.memory.retrieval import recall
 from lepus_agent.memory.store import AtomicStore
 from lepus_agent.memory.transfer import export_file, import_file
 from lepus_agent.provider.base import TextMessage
+
+
+def declare(store, signal, *, shared=False):
+    return store.record(
+        signal, kind="preference", declared=True, signal=signal, global_scope=shared
+    )
 
 
 class TransferTests(unittest.TestCase):
@@ -160,7 +165,7 @@ class TransferTests(unittest.TestCase):
         self.assertNotIn("--apply", preview)
         self.assertFalse(self.dst.recent(history=True))
 
-    def test_same_turn_is_not_reinforced_and_approved_inferences_require_new_review(
+    def test_transferred_signals_do_not_create_assistant_profiles(
         self,
     ):
         for text in ("案例甲", "案例乙"):
@@ -169,14 +174,11 @@ class TransferTests(unittest.TestCase):
             AtomicStore(self.old.db, self.workspace, source).record(
                 text, domain="乙类", signal="工具=pip"
             )
-        [p] = profiles(self.src)
-        review_profile(self.src, DEFAULT_POLICY, p.id, approve=True)
         self.export()
         self.commit()
         self.assertEqual({m.domain for m in self.dst.recent()}, {"甲类", "乙类"})
-        [pending] = profiles(self.dst)
-        self.assertEqual(pending.status, "inferred")
-        self.assertEqual(pending.signal, "工具=pip")
+        self.assertFalse(self.dst.db.execute("SELECT 1 FROM memory_digests").fetchall())
+        self.assertTrue(all(not m.declared for m in self.dst.recent()))
 
     def test_explicit_scope_declarations_and_handwritten_data(self):
         declare(self.src, "语言=英语", shared=True)
@@ -193,7 +195,9 @@ class TransferTests(unittest.TestCase):
                 self.preview(**options)
         self.assertIn("同键声明", self.commit(shared=True, declarations=True))
         self.assertEqual(user.read_text(), "手写文本")
-        self.assertEqual([p.signal for p in profiles(self.dst)], ["语言=中文"])
+        self.assertEqual(
+            [p.signal for p in self.dst.recent() if p.declared], ["语言=中文"]
+        )
         self.assertTrue(all(not item.workspace for item in self.dst.recent()))
 
     def test_preview_is_bound_to_target_file_and_database_plan(self):
@@ -292,12 +296,16 @@ class TransferTests(unittest.TestCase):
             AtomicStore(self.old.db, self.workspace, tag).record(
                 tag, signal="排版=紧凑"
             )
-        [proposal] = profiles(self.src)
-        review_profile(self.src, DEFAULT_POLICY, proposal.id, approve=False)
+        # Legacy rejection evidence is retained only to suppress exported signals.
+        with self.src.db:
+            self.src.db.execute(
+                "INSERT INTO profile_reviews(workspace,claim,status) VALUES(?,?,'rejected')",
+                (str(self.workspace.resolve()), "redacted"),
+            )
         self.export()
         self.assertNotIn("排版=紧凑", self.file.read_text())
         self.commit()
-        self.assertFalse(profiles(self.dst))
+        self.assertFalse(any(m.signal for m in self.dst.recent()))
         self.assertEqual(len(self.dst.recent()), 2)
 
     def test_conflicting_version_does_not_attach_new_edges_to_old_facts(self):

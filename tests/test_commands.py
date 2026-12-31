@@ -61,14 +61,14 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         del os.environ["LEPUS_API_KEY"]
         status, index, _ = self.cli("/memory")
         self.assertEqual(status, 0)
-        self.assertIn("/episodes", index)
-        self.assertIn("/review", index)
-        self.assertIn("/memory changes", index)
-        self.assertIn("/memory undo", index)
+        self.assertIn("/summary", index)
+        self.assertIn("/history", index)
+        self.assertIn("/memory forget", index)
+        self.assertNotIn("/review", index)
         self.assertNotIn("/approve", self.cli("/help")[1])
         _, out, err = self.cli(stdin="/help\n/typo\n/memory\n/quit\n")
         self.assertIn("/memory", out)
-        self.assertIn("/approve", out)
+        self.assertNotIn("/approve", out)
         self.assertIn("未知命令", err)
         self.complete.assert_not_awaited()
 
@@ -161,9 +161,9 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 offsets.add(cell_len(row.split(command.description)[0]))
             self.assertEqual(len(offsets), 1)
             await pilot.press("down", "down")
-            self.assertIn("/memory [changes|undo|dismiss|restore]", self.rendered(app))
+            self.assertIn("/memory [index|notes|forget 编号]", self.rendered(app))
             await pilot.press("enter")
-            self.assertIn("/memory undo", self.rendered(app))
+            self.assertIn("/memory forget", self.rendered(app))
             await pilot.press("escape")
             self.assertIs(app.focused, listing)
             self.assertEqual(listing.highlighted, 2)
@@ -195,7 +195,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/help", str(app.status.content))
             for command, panel in [
                 ("/memory", MemoryPanel),
-                ("/review", MemoryPanel),
+                ("/memory", MemoryPanel),
                 ("/tools", ToolDetails),
                 ("/sessions", Sessions),
                 ("/resume", Sessions),
@@ -644,7 +644,10 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             names = [row.split()[0] for row in help_text(surface).splitlines()]
             self.assertEqual(len(names), len(set(names)))
             self.assertFalse({"/skill", "/resume", "/quit"} & set(names))
-            self.assertEqual("/review" in names, surface != "tui")
+            self.assertFalse(
+                {"/approve", "/review", "/connections", "/declare", "/stale"}
+                & set(names)
+            )
             menu = Menu(surface)
             menu.update("/", 1)
             self.assertEqual([item.value for item in menu.items], names)
@@ -653,8 +656,9 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 [item.value for item in menu.items],
                 [] if surface == "once" else ["/exit"],
             )
-        self.assertEqual(parse("/review", "cli").name, "/review")
-        self.assertEqual(parse("/review", "tui").name, "/memory")
+        for surface in ("cli", "tui"):
+            with self.assertRaises(ValueError):
+                parse("/review", surface)
         for line in ("/resume notes", "/sessions notes"):
             with self.assertRaises(ValueError):
                 parse(line, "once")
@@ -702,7 +706,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [item.value for item in menu.items[:2]], ["/skills", "/sessions"]
         )
-        menu.record("/review")
+        menu.record("/memory")
         self.assertEqual(
             json.loads(stats.read_text()), {"/skills": 7, "/sessions": 6, "/memory": 1}
         )
