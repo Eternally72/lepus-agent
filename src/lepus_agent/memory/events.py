@@ -297,7 +297,12 @@ def continuation(store, draft):
     # name prefixes from a quoted subject before checking both statements.
     subject = draft.subject
     for name in sorted(names, key=len, reverse=True):
-        subject = subject.removeprefix(name)
+        if subject.startswith(name):
+            subject = subject.removeprefix(name)
+            # Project entities drop their type marker, quoted subjects keep it.
+            if ("project", name) in shared:
+                subject = subject.removeprefix("项目")
+            break
     subject = subject.removeprefix("的").removeprefix("这次").removeprefix("本次")
     if subject and (
         subject not in normalize(old.content)
