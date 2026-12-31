@@ -14,6 +14,7 @@ class Checkpoint:
     timestamp: float
     loop_period: int = 0
     rejected_before_start: bool = False
+    unmet: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,16 @@ class Evidence:
         rejected = (
             kind in {"tool.denied", "tool.failed"} and (step, call_id) not in receipts
         )
-        self.checkpoints.append(Checkpoint(kind, step, when, period, rejected))
+        self.checkpoints.append(
+            Checkpoint(
+                kind,
+                step,
+                when,
+                period,
+                rejected,
+                kind == "turn.completed" and detail == "unmet",
+            )
+        )
         # A model may reuse call IDs in later steps. Never disclose the ID or
         # unregistered tool names, arguments, exception text or tool responses.
         if step is None or call_id is None or name is None:

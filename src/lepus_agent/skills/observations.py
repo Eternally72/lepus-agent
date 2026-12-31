@@ -130,6 +130,8 @@ def _record(
         add(
             "tool", outcome, event=event, tool="" if outcome == "unknown_tool" else name
         )
+    if kind == "turn.completed" and detail == "unmet":
+        add("turn", "failed")
     if kind != "turn.completed":
         add(
             "turn",

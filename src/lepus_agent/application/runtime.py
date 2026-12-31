@@ -1,8 +1,8 @@
 """Acquire a profile, recover pending erasures and release resources on exit."""
 
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, nullcontext
 from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
@@ -54,9 +54,20 @@ def open_runtime(
 def open_session(
     home: Path, session_id: str, workspace: Path | None = None
 ) -> Iterator[AgentSession]:
+    with open_turn_session(home, session_id, workspace) as (session, _):
+        yield session
+
+
+@contextmanager
+def open_turn_session(
+    home: Path, session_id: str, workspace: Path | None
+) -> Iterator[tuple[AgentSession, Callable[[], None]]]:
+    """A committed turn may release its writer before optional analysis ends."""
     validate_home(home)
-    with session_lock(home, session_id, workspace), open_runtime(home) as db:
-        yield AgentSession(db, session_id, workspace)
+    with ExitStack() as writer:
+        writer.enter_context(session_lock(home, session_id, workspace))
+        with open_runtime(home) as db:
+            yield AgentSession(db, session_id, workspace), writer.close
 
 
 @contextmanager

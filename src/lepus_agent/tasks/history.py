@@ -12,7 +12,7 @@ from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
 
 from .evidence import Checkpoint, Evidence, ToolReceipt
-from .verification import Verification, verify
+from .verification import Verification, completion_outcome, verify
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,15 @@ class Task:
     @property
     def verification(self) -> str:
         return verify(self.checkpoints, self.receipts).status
+
+    @property
+    def outcome(self) -> str:
+        """Project what the evidence supports, including later sandbox decisions."""
+        if self.status != "completed":
+            return self.status
+        return completion_outcome(
+            self.verification, any(point.unmet for point in self.checkpoints)
+        )
 
     @property
     def loop_period(self) -> int:

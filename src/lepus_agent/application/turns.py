@@ -21,7 +21,7 @@ from lepus_agent.sessions.history import REPLAY_TURNS
 from lepus_agent.sessions.summary import summarize_prefix
 from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tasks.history import current_verification
-from lepus_agent.tasks.verification import Verification
+from lepus_agent.tasks.verification import Verification, completion_outcome
 from lepus_agent.tools.memory import chat_history
 
 from .session import AgentSession
@@ -136,8 +136,14 @@ class TurnRecorder:
             if self.track_sources
             else ()
         )
+        outcome = completion_outcome(result.verification, result.unmet)
         self._publish(
-            RunEvent("turn.completed", self.session.session_id, self.turn_id),
+            RunEvent(
+                "turn.completed",
+                self.session.session_id,
+                self.turn_id,
+                detail=None if outcome == "answered" else outcome,
+            ),
             result.messages,
             citations=citations,
             exclusion=exclusion,

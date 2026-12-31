@@ -43,7 +43,7 @@ from .answers import with_followup_status, with_learning_status, with_search_lin
 from .delegation import with_delegation
 from .followups import with_followup
 from .resume import bind_context
-from .runtime import open_session
+from .runtime import open_turn_session
 from .skill_binding import bind_skills, offer_learning
 from .turns import TurnRecorder
 
@@ -121,7 +121,9 @@ async def run_agent(
     start = perf_counter_ns() if trace else 0
     with trace.span("agent.total", committed=False) as total, ExitStack() as stack:
         with trace.span("database.open"):
-            session = stack.enter_context(open_session(home, session_id, workspace))
+            session, release_writer = stack.enter_context(
+                open_turn_session(home, session_id, workspace)
+            )
             if resume_number is not None:
                 journal = Journal.restore(
                     session.db, workspace, session_id, resume_number
@@ -341,6 +343,7 @@ async def run_agent(
                     ),
                 )
             completed = True
+            release_writer()
             total["committed"] = True
             if trace:
                 total["answer_latency_ms"] = (perf_counter_ns() - start) / 1e6

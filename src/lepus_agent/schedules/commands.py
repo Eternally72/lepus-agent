@@ -95,9 +95,19 @@ def _summary(plan: Schedule) -> str:
     return f"计划 #{plan.number} · {_STATES[plan.status]} · {interval}{when}"
 
 
+_OUTCOMES = {
+    "unmet": "目标未达成",
+    "blocked": "操作未完成",
+    "partial": "部分执行失败",
+    "pending": "等待核对",
+    "applied": "变更已写回",
+}
+
+
 def run_summary(run: ScheduleRun) -> str:
     task = f" · /tasks {run.task_number}" if run.task_number else ""
-    return f"计划 #{run.schedule_number} · {_stamp(run.due_at)} · {_RUNS[run.status]}{task}"
+    status = _OUTCOMES.get(run.outcome, _RUNS[run.status])
+    return f"计划 #{run.schedule_number} · {_stamp(run.due_at)} · {status}{task}"
 
 
 def _inbox(home: Path, workspace: Path, args: list[str]) -> str:

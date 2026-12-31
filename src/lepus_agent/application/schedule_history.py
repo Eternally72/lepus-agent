@@ -26,6 +26,7 @@ class ScheduleRun:
     due_at: datetime
     status: str
     task_number: int | None
+    outcome: str | None = None
 
 
 # A user can reopen the generated conversation later. Only the original turn
@@ -33,7 +34,8 @@ class ScheduleRun:
 _OCCURRENCE = """JOIN schedules s ON s.number=r.schedule_number
     LEFT JOIN task_checkpoints t ON t.workspace=s.workspace AND t.turn_id=(
         SELECT e.turn_id FROM run_events e WHERE e.session_id=r.session_id AND e.kind='turn.started'
-        ORDER BY e.id LIMIT 1)"""
+        ORDER BY e.id LIMIT 1)
+    LEFT JOIN run_events last ON last.id=t.last_event AND last.kind='turn.completed'"""
 _JOIN = "FROM schedule_runs r " + _OCCURRENCE
 
 
@@ -68,13 +70,19 @@ def recover(db: sqlite3.Connection, project: str) -> None:
         finish(db, number, session, "interrupted")
 
 
-def _run(home, workspace, number, due, state, task, task_state) -> ScheduleRun:
+def _run(home, workspace, number, due, state, task, task_state, outcome) -> ScheduleRun:
     if state == "running":
         if task_state == "completed":
             state = "completed"
         elif not lock_held(home, dispatch_lock(workspace)):
             state = "interrupted"
-    return ScheduleRun(number, datetime.fromtimestamp(due, UTC), state, task)
+    return ScheduleRun(
+        number,
+        datetime.fromtimestamp(due, UTC),
+        state,
+        task,
+        (outcome or "answered") if task_state == "completed" else None,
+    )
 
 
 def list_schedule_runs(
@@ -87,7 +95,7 @@ def list_schedule_runs(
         if db is None or schema_version(db) < 34:
             return []
         rows = db.execute(
-            f"""SELECT r.due_at,r.status,t.number,t.status {_JOIN}
+            f"""SELECT r.due_at,r.status,t.number,t.status,last.detail {_JOIN}
             WHERE s.workspace=? AND s.number=? ORDER BY r.due_at DESC LIMIT ?""",
             (str(workspace.resolve()), number, limit),
         )
@@ -104,7 +112,7 @@ class ScheduleNotice:
 
 # Walk the small, project-local index before resolving individual task receipts.
 _NOTICES = f"""SELECT n.number,n.unread,t.turn_id,r.schedule_number,
-              r.due_at,r.status,t.number,t.status
+              r.due_at,r.status,t.number,t.status,last.detail
               FROM schedule_notices n CROSS JOIN schedule_runs r ON r.session_id=n.session_id
               {_OCCURRENCE}
               WHERE n.workspace=? AND s.workspace=n.workspace"""

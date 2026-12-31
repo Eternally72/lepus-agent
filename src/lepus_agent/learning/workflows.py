@@ -36,6 +36,8 @@ def example(db: sqlite3.Connection, project: str, number: int) -> Example:
         """SELECT o.task_id, o.turn_id, o.session_id FROM task_checkpoints t
            JOIN skill_observed_turns o USING(workspace,turn_id)
            WHERE t.workspace=? AND t.number=? AND t.status='completed'
+        AND NOT EXISTS(SELECT 1 FROM run_events e
+            WHERE e.turn_id=t.turn_id AND e.kind='turn.completed' AND e.detail='unmet')
            AND NOT EXISTS (
             SELECT 1 FROM skill_observed_turns r
             JOIN skill_observations f ON f.target_turn_id=r.turn_id
@@ -57,6 +59,8 @@ def demonstrated_calls(
         f"""SELECT t.turn_id FROM task_checkpoints t
         JOIN turns a ON a.turn_id=t.turn_id AND a.workspace=t.workspace
         WHERE t.number=? AND t.workspace=? AND t.status='completed'
+        AND NOT EXISTS(SELECT 1 FROM run_events e
+            WHERE e.turn_id=t.turn_id AND e.kind='turn.completed' AND e.detail='unmet')
         AND NOT EXISTS(SELECT 1 FROM {invalid_skill_turns(db)} i WHERE i.turn_id=t.turn_id)""",
         (number, project),
     ).fetchone()

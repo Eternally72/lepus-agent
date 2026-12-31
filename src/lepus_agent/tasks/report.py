@@ -66,6 +66,8 @@ def task_summary(task: Task) -> str:
         "applied",
     }:
         status = "回答已保存"
+    if task.outcome == "unmet":
+        status = "目标未达成"
     fields = [f"#{task.number}  {date}", status]
     if label := LABELS.get(verification):
         fields.append(label)

@@ -24,7 +24,11 @@ from lepus_agent.provider.observed import dispatch, observed
 from lepus_agent.provider.streaming import RequestStream, StreamSink, current_stream
 from lepus_agent.shared.references import MemoryReference
 from lepus_agent.tasks.evidence import Evidence
-from lepus_agent.tasks.verification import Verification, checked_answer
+from lepus_agent.tasks.verification import (
+    Verification,
+    assess_answer,
+    requests_file_change,
+)
 from lepus_agent.tools import Tool, ToolPolicy, ToolRegistry, execute_calls
 from lepus_agent.tools.base import ToolResult, ToolResultSink
 from lepus_agent.tools.progress import Progress
@@ -55,6 +59,7 @@ class TurnResult:
     replayed_turns: int = 0
     verification: str = "none"
     loop_period: int = 0
+    unmet: bool = False
 
 
 async def run_turn(
@@ -95,6 +100,7 @@ async def run_turn(
     progress = Progress() if detect_loops else None
     stalled = 0
     evidence = Evidence()
+    file_change = requests_file_change(prompt)
     if journal:
         evidence.receipts.update(journal.receipts)
     tool_events = evidence.observe(events)
@@ -200,7 +206,10 @@ async def run_turn(
         )
         stream = (
             RequestStream(step, on_delta)
-            if on_delta and purpose == "main" and evidence.can_preview_answer()
+            if on_delta
+            and purpose == "main"
+            and not file_change
+            and evidence.can_preview_answer()
             else None
         )
         with current_stream.set(stream):
@@ -245,7 +254,9 @@ async def run_turn(
                     raise ProviderError("模型回复缺少文本或工具调用")
                 check = verification() if step > 1 else Verification()
                 status = check.status
-                answer = checked_answer(reply.content, check)
+                answer, unmet = assess_answer(
+                    reply.content, check, file_change=file_change
+                )
                 if status != "none":
                     info["verification"] = status
                 if answer != reply.content:
@@ -256,7 +267,9 @@ async def run_turn(
                     events.emit("task.answer_adjusted", step=step, detail=status)
                 if execution:
                     execution.message(step, messages[-1])
-                return TurnResult(answer, tuple(messages), replayed, status, stalled)
+                return TurnResult(
+                    answer, tuple(messages), replayed, status, stalled, unmet
+                )
             if stalled:
                 pattern = "重复" if stalled == 1 else "交替"
                 raise ToolLoopDetected(
