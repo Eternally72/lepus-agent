@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -15,9 +16,12 @@ from lepus_agent.application.migrations import open_state
 from lepus_agent.application.runtime import open_local_memory, open_registry
 from lepus_agent.application.schedule_history import (
     ScheduleNotice,
+    ScheduleRun,
+    belongs_to_plan,
     has_work,
     list_schedule_notices,
 )
+from lepus_agent.application.service import serve
 from lepus_agent.cli import (
     ask,
     assess_from_model,
@@ -25,6 +29,7 @@ from lepus_agent.cli import (
     edit_from_model,
     scheduled_turns,
 )
+from lepus_agent.commands import runtime
 from lepus_agent.commands.links import Answer
 from lepus_agent.commands.maintenance import MemoryMaintenance
 from lepus_agent.commands.receipts import Receipt, receipt
@@ -193,7 +198,7 @@ def approval_question(call: ToolCall) -> str:
         "plugin_call": "允许在断网沙箱中把这些参数交给本地插件？",
         "workflow_run": "允许执行下列只读工作流？结果将返回模型。",
         "workflow_propose": "允许使用这些任务和固定参数创建待审工作流候选？不会执行或发布。",
-        "schedule_followup": "允许安排这一次只读跟进？",
+        "schedule_followup": "允许本次定时跟进或提醒？",
         "delegate_task": "允许子代理只读核查？最多额外请求模型 3 次，共用本轮额度。",
     }.get(call.name, f"允许执行 {call.name}？")
 
@@ -312,6 +317,7 @@ class Conversation:
             self.overrides = overrides
             self._scheduled_grants = lambda: self.overrides
         self.events: list[RunEvent] = []
+        self._learning: asyncio.Task[str] | None = None
         self.settings: Settings | None = None
         self.configuration_error = ""
         self.reload_settings()
@@ -373,29 +379,49 @@ class Conversation:
             return []
 
     async def schedule_command(self, line: str, progress: Callable[[str], None]) -> str:
-        watch = line.split() == ["/schedule", "watch"]
-        if not watch and line.split() != ["/schedule", "run"]:
-            return manage(self.home, line)
-        if watch:
-            if self._configured().for_background() is None:
-                raise ValueError("请通过 /model background 启用后台模型后再启动调度")
-            progress("前台调度已启动 · 每 5 秒检查一次")
         project = Path.cwd()
-        while True:
-            runs = []
-            if Path.cwd() != project:
-                raise ValueError("工作目录已变更，请在目标项目重新启动调度")
-            if has_work(self.home, project, time()):
-                runs = await scheduled_turns(
-                    self._configured(),
-                    policy=ToolPolicy(self._scheduled_grants()),
+        tokens = line.split()
+        if tokens[0] == "/runtime" and tokens[1:] != ["serve"]:
+            if tokens[1:] == ["start"]:
+                return await runtime.launch(
+                    self.home,
+                    project,
+                    self._scheduled_grants(),
+                    memory=self.memory_policy().read,
+                    skills=self.skill_mode,
                     detect_loops=self.detect_loops,
                 )
-            if not watch:
-                return "\n".join(map(run_summary, runs)) or "暂无可领取的到期计划"
-            for run in runs:
-                progress(run_summary(run))
-            await asyncio.sleep(5)
+            return runtime.control(self.home, project, tokens[1:])
+        if tokens not in (
+            ["/runtime", "serve"],
+            ["/schedule", "watch"],
+            ["/schedule", "run"],
+        ):
+            return manage(self.home, line, policy=ToolPolicy(self._scheduled_grants()))
+
+        async def run(instance: str | None = None) -> list[ScheduleRun]:
+            if Path.cwd() != project:
+                raise ValueError("工作目录已变更，请在目标项目重新启动调度")
+            return await scheduled_turns(
+                self._configured,
+                home=self.home,
+                workspace=project,
+                policy=ToolPolicy(self._scheduled_grants()),
+                detect_loops=self.detect_loops,
+                runtime_id=instance,
+            )
+
+        if tokens == ["/schedule", "run"]:
+            runs = await run() if has_work(self.home, project, time()) else []
+            return "\n".join(map(run_summary, runs)) or "暂无可领取的到期计划"
+
+        async def dispatch(instance: str) -> None:
+            for result in await run(instance):
+                progress(run_summary(result))
+
+        progress("前台调度已启动 · 每 5 秒检查一次")
+        await serve(self.home, project, dispatch)
+        return "已停止调度"
 
     @property
     def model(self) -> str:
@@ -634,6 +660,18 @@ class Conversation:
             lines.append("\n\n".join(reversed(entries)))
         return "\n".join(lines) or "本会话暂无工具调用"
 
+    def _learning_done(self, task: asyncio.Task[str]) -> None:
+        self._learning = None
+        if not task.cancelled() and (error := task.exception()):
+            logging.getLogger(__name__).warning(
+                "回答已保存，后续处理异常（%s）", type(error).__name__
+            )
+
+    async def close(self) -> None:
+        if task := self._learning:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def send(
         self,
         prompt: str,
@@ -646,11 +684,24 @@ class Conversation:
         on_answer: Callable[[str], None] | None = None,
         resumable: bool = False,
         resume_number: int | None = None,
+        interactive: bool = False,
     ) -> str:
         self.events.clear()
+        # Only a persistent UI has a running loop after delivery. Bound background
+        # work to one committed turn, preserving the normal backpressure otherwise.
+        ready = (
+            asyncio.get_running_loop().create_future()
+            if interactive and self._learning is None
+            else None
+        )
         settings = self._configured()
+        scheduled = resume_number is not None and belongs_to_plan(
+            resume_number, home=self.home, workspace=Path.cwd()
+        )
 
         def receive(event: RunEvent) -> None:
+            if ready is not None and ready.done():
+                return  # Post-commit events stay in the original run log.
             self.events.append(event)
             on_event(event)
 
@@ -665,23 +716,43 @@ class Conversation:
                         )
                         if preview := receipt(messages, self.events):
                             self.receipts[len(self.history) - 1] = preview
-            else:
+            elif not scheduled or self.events[-1].session_id == self.session_id:
                 events = list(self.events)
                 self.select(events[-1].session_id)
                 self.events.extend(events)
             if on_answer is not None:
                 on_answer(answer)
+            if ready is not None:
+                ready.set_result(answer)
 
-        return await ask(
+        request = ask(
             prompt,
             settings,
             session_id=self.session_id if resume_number is None else None,
             resumable=resumable,
             resume_number=resume_number,
             detect_loops=self.detect_loops,
-            policy=ToolPolicy(self.overrides, confirm, review_install),
+            policy=ToolPolicy(
+                self._scheduled_grants() if scheduled else self.overrides,
+                confirm,
+                review_install,
+            ),
             on_event=receive,
             on_delta=on_delta,
             on_tool_result=on_tool_result,
             on_answer=committed,
         )
+        if ready is None:
+            return await request
+        turn = asyncio.create_task(request)
+        try:
+            await asyncio.wait((turn, ready), return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+            raise
+        if turn.done():
+            return turn.result()
+        self._learning = turn
+        turn.add_done_callback(self._learning_done)
+        return ready.result()

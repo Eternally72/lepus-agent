@@ -105,6 +105,8 @@ class ContextBudget:
 
 
 DEFAULT_BUDGET = ContextBudget()
+# Selection, discovery, reading, and a final answer share the same request cap.
+DEFAULT_MAX_STEPS = 6
 
 
 class ContextBudgetExceeded(ValueError):

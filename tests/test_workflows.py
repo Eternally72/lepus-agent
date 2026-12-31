@@ -172,6 +172,55 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         api.revoke_workflow(item.number, **self.scope)
         self.assertEqual(api.active_workflows(**self.scope), [])
 
+    async def test_live_negative_feedback_blocks_even_explicitly_selected_demonstrations(
+        self,
+    ):
+        item = await self.approved()
+        release = self.publish(await self.evaluate(item))
+        task = item.tasks[0]
+        api.record_task_feedback(task, "unhelpful", **self.scope)
+        self.assertEqual(api.active_workflows(**self.scope), [])
+        self.assertEqual(api.list_workflows(**self.scope)[0].state, "invalid")
+        with self.assertRaises(ValueError):
+            api.propose_workflow("again", item.tasks, authorized=True, **self.scope)
+        api.record_task_feedback(task, None, **self.scope)
+        self.assertEqual(api.active_workflows(**self.scope), [release])
+        api.revoke_workflow(item.number, **self.scope)
+        api.record_task_feedback(task, "helpful", **self.scope)
+        self.assertEqual(api.active_workflows(**self.scope), [])
+
+    async def test_deferred_review_rechecks_release_and_never_replaces_it(self):
+        from datetime import UTC, datetime
+        from unittest.mock import AsyncMock
+
+        release = self.publish(await self.evaluate(await self.approved()))
+        approve = AsyncMock(return_value=True)
+        policy = api.ToolPolicy(api.tool_grants("workspace,workflows"), confirm=approve)
+        for revoked in (False, True):
+            api.create_schedule(
+                "检查手册",
+                at=datetime(2000, 1, 1, tzinfo=UTC),
+                review=True,
+                **self.scope,
+            )
+            plan = Scenario(("workflow_run", {"release": release.number}))
+            (run,) = await api.run_due_schedules(plan, policy=policy, **self.scope)
+            self.assertEqual(run.status, "review")
+            approve.assert_not_awaited()
+            if revoked:
+                api.revoke_workflow(release.workflow.number, **self.scope)
+            await api.resume_task(
+                run.task_number, Scenario(), policy=policy, **self.scope
+            )
+            task = api.read_task(number=run.task_number, **self.scope)
+            if revoked:
+                self.assertEqual(task.outcome, "blocked")
+                approve.assert_not_awaited()
+            else:
+                self.assertEqual(task.outcome, "answered")
+                approve.assert_awaited_once()
+            approve.reset_mock()
+
     async def test_resume_reconfirms_the_bound_inputs_in_the_original_project(self):
         from lepus_agent.terminal import tool_arguments
 

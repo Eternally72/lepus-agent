@@ -29,6 +29,15 @@ def _answer(result: TurnResult, text: str) -> TurnResult:
     )
 
 
+def with_file_status(result: TurnResult) -> TurnResult:
+    """This restricted task has exactly one tool. No read means no verified report."""
+    if result.verification != "none":
+        return result
+    return replace(
+        _answer(result, "本次没有读取变更文件，已暂停计划。请检查后恢复。"), unmet=True
+    )
+
+
 def with_learning_status(result: TurnResult, *, deferred: bool) -> TurnResult:
     """These tools can only suggest. Preserve unrelated results in the same reply."""
     names = {
@@ -83,14 +92,16 @@ def with_followup_status(
         "finished": "已结束",
     }
     lines = [
-        f"跟进 #{p.number} {states[p.status]} · /schedule show {p.number}"
+        f"{'提醒' if p.kind == 'reminder' else '跟进'} #{p.number} {states[p.status]} · "
+        + (p.calendar.describe(p.max_runs) + " · " if p.calendar else "")
+        + f"/schedule show {p.number}"
         for p in plans
     ]
     if not plans:
         lines.append("本轮未登记跟进。")
     if any(p.status == "active" for p in plans):
         lines.append(
-            "请保持 /schedule watch 运行，或到点执行 /schedule run。结果见 /inbox。"
+            "用 /runtime start 开启后台调度，或保持 /schedule watch 运行。到点也可执行 /schedule run。结果见 /inbox。"
         )
     return _answer(result, result.answer + "\n\n" + "\n".join(lines))
 

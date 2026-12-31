@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from lepus_agent.learning import teaching
+from lepus_agent.learning.lineage import rejected_demonstrations
 from lepus_agent.learning.observation import classify_user, procedure_steps
 from lepus_agent.learning.sources import UserSource
 from lepus_agent.storage.transaction import write_transaction
@@ -125,6 +126,7 @@ def procedures(
     cursor = registry.db.cursor()
     cursor.row_factory = sqlite3.Row
     groups = {}
+    rejected = rejected_demonstrations(registry.db, registry.workspace)
     for row in cursor.execute(
         _EVIDENCE,
         {"workspace": registry.workspace, "session": session_id, "turn": turn_id},
@@ -156,7 +158,7 @@ def procedures(
                 row["number"],
                 row["source"] == "correction",
                 (row["passed"] or 0) > row["event_id"],
-                (row["failed"] or 0) >= row["event_id"],
+                row["task_id"] in rejected or (row["failed"] or 0) >= row["event_id"],
                 row["mark"] if row["marked"] == fingerprint else None,
             ),
         )

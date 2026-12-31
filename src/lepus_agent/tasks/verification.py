@@ -29,6 +29,20 @@ class Verification:
     write_confirmed: bool = False
 
 
+def completion_outcome(verification: str, unmet: bool) -> str:
+    """Summarize a committed answer without treating a read as proof of success."""
+    if unmet:
+        return "unmet"
+    return {
+        "none": "answered",
+        "executed": "answered",
+        "applied": "applied",
+        "pending": "pending",
+        "unverified": "pending",
+        "partial": "partial",
+    }.get(verification, "blocked")
+
+
 def verify(
     points: tuple[Checkpoint, ...], receipts: tuple[ToolReceipt, ...]
 ) -> Verification:
@@ -81,7 +95,7 @@ _PENDING = re.compile(
 )
 _SUCCESS = re.compile(
     r"已(?:经)?(?:成功)?(?:完成|执行|保存|更新|修改|写入|写回|应用|通过|创建|删除|发送|记住)"
-    r"|(?:测试|检查|任务|操作|执行|写入|写回|修改|保存)(?:全部|均|都)?(?:成功|通过|完成)"
+    r"|(?:测试|检查|任务|操作|执行|查询|写入|写回|修改|保存)(?:全部|均|都)?(?:成功|通过|完成)"
     r"|\b(?:done|success(?:ful(?:ly)?)?|succeeded|passed|completed|saved|applied|written)\b",
     re.IGNORECASE,
 )
@@ -108,6 +122,60 @@ def claims_release(text: str, *, creation: bool = False) -> bool:
     return bool(_RELEASE.search(plain) or creation and _HOST_WRITE.search(plain))
 
 
+# Only direct requests to change a file activate the extra guard. Instructions,
+# quoted examples and questions about an existing file are normal conversation.
+_ARTIFACT = re.compile(
+    r"文件|目录|工作区|文件夹|[\w-]+\.[a-z][a-z0-9]{0,11}(?![a-z0-9])|\b(?:file|folder|directory|workspace)\b",
+    re.IGNORECASE,
+)
+_CHANGE = re.compile(
+    r"写入|写回|修改|更新|保存|创建|新建|删除|移除|追加|覆盖|重命名"
+    r"|\b(?:write|save|create|remove|delete|update|rename|edit|append|overwrite)\b",
+    re.IGNORECASE,
+)
+_ADVICE = re.compile(
+    r"如何|怎么|是否|有没有|示例|举例|解释|翻译|不要|无需|不需要|不用|禁止"
+    r"|\b(?:how (?:do|can|to)|example|explain|translate|do not|don't)\b",
+    re.IGNORECASE,
+)
+_DECLINED = re.compile(
+    r"^(?:(?:抱歉|很遗憾|对不起)[，,。 ]*)?(?:我|本次|任务)?(?:目前|暂时|仍然|还)?"
+    r"(?:没能|未能|无法|不能|没有|未)(?:成功)?(?:完成|执行|写入|写回|保存|生成|提交|获取|确认|查询)"
+    r"|^(?:sorry[, ]+)?(?:i|we) (?:could not|couldn't|cannot|can't|failed to|was unable to|were unable to) "
+    r"(?:complete|execute|write|save|generate|submit|retrieve|verify|confirm|find)\b",
+    re.IGNORECASE,
+)
+_BRIEF_SUCCESS = re.compile(
+    r"(?:已(?:经)?|操作|任务)?(?:完成|成功|搞定|做好了)|done|completed|success",
+    re.IGNORECASE,
+)
+
+
+def requests_file_change(prompt: str) -> bool:
+    """Conservative hint, never an authorization or proof of success."""
+    return bool(
+        _ARTIFACT.search(prompt)
+        and _CHANGE.search(prompt)
+        and not _ADVICE.search(prompt)
+    )
+
+
+def assess_answer(
+    answer: str, result: Verification, *, file_change: bool
+) -> tuple[str, bool]:
+    """Keep an honest refusal. No application-state receipt can attest a file write."""
+    text = answer.strip().strip("*").strip()
+    unmet = bool(_DECLINED.match(text))
+    if file_change and result.status in {"none", "executed", "partial"}:
+        if _HOST_WRITE.search(_NEGATED.sub("", text)) or _BRIEF_SUCCESS.fullmatch(
+            text.rstrip("。.!！")
+        ):
+            return "没有确认写入工作区的记录。请检查目标文件或重新执行。", True
+        # Even an excellent draft is not a completed file operation.
+        unmet = True
+    return checked_answer(answer, result), unmet
+
+
 def checked_answer(answer: str, result: Verification) -> str:
     status = result.status
     if status in {"none", "executed"}:
@@ -129,7 +197,11 @@ def checked_answer(answer: str, result: Verification) -> str:
         return "已按用户核对结果跳过此前的操作，未重复执行。"
     if status == "sandbox" and wrote:
         return "命令已在沙箱执行，没有可确认的工作区写回记录。"
-    if status in {"failed", "denied"} and not (wrote or _SUCCESS.search(claims)):
+    if status in {"failed", "denied"} and not (
+        wrote
+        or _SUCCESS.search(claims)
+        or _BRIEF_SUCCESS.fullmatch(claims.strip(" 。.!！"))
+    ):
         return answer
     if status == "unverified":
         return "工具执行结果尚无法确认。请先核对实际状态，避免重复操作。"

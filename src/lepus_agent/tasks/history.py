@@ -12,7 +12,7 @@ from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
 
 from .evidence import Checkpoint, Evidence, ToolReceipt
-from .verification import Verification, verify
+from .verification import Verification, completion_outcome, verify
 
 
 @dataclass(frozen=True)
@@ -27,10 +27,20 @@ class Task:
     receipts: tuple[ToolReceipt, ...]
     resumable: bool = False
     expires_at: float | None = None
+    feedback: str | None = None
 
     @property
     def verification(self) -> str:
         return verify(self.checkpoints, self.receipts).status
+
+    @property
+    def outcome(self) -> str:
+        """Project what the evidence supports, including later sandbox decisions."""
+        if self.status != "completed":
+            return self.status
+        return completion_outcome(
+            self.verification, any(point.unmet for point in self.checkpoints)
+        )
 
     @property
     def loop_period(self) -> int:
@@ -105,17 +115,28 @@ def _tasks(home: Path, workspace: Path, number: int | None, limit: int) -> list[
                 if schema_version(db) >= 33
                 else "NULL"
             )
+            feedback = "t.feedback" if schema_version(db) >= 73 else "NULL"
             rows = db.execute(
                 f"""SELECT t.number,t.turn_id,t.status,t.step,t.last_event,
                      (SELECT max(r.number) FROM diagnostic_runs r
-                       WHERE r.turn_id=t.turn_id AND r.workspace_key=?),t.lock_name,{expiry}
+                       WHERE r.turn_id=t.turn_id AND r.workspace_key=?),t.lock_name,{expiry},{feedback}
                    FROM task_checkpoints t
                    WHERE t.workspace=? AND (? IS NULL OR t.number=?)
                    ORDER BY t.number DESC LIMIT ?""",
                 (scope_key(project), project, number, number, limit),
             )
             result = []
-            for identifier, turn, status, step, last, run, lock_name, expires in rows:
+            for (
+                identifier,
+                turn,
+                status,
+                step,
+                last,
+                run,
+                lock_name,
+                expires,
+                rating,
+            ) in rows:
                 if status in {"running", "waiting"} and not lock_held(home, lock_name):
                     status = "interrupted"
                 points, by_call = _progress(db, turn, last)
@@ -139,6 +160,7 @@ def _tasks(home: Path, workspace: Path, number: int | None, limit: int) -> list[
                         receipts,
                         resumable,
                         expires,
+                        rating,
                     )
                 )
             return result

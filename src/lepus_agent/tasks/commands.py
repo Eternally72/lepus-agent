@@ -6,12 +6,13 @@ from pathlib import Path
 
 from lepus_agent.application.task_lifecycle import discard_task
 
-from .controls import resolve_task
+from .controls import record_task_feedback, resolve_task
 from .report import render_tasks
 from .snapshots import request_pause, task_target
 
 HELP = """/task start 问题  开始可恢复任务，未完成内容在本地暂存 24 小时
 /tasks [编号]  查看进度和工具回执
+/task feedback 编号 helpful|unhelpful|clear  评价本次结果，负面评价阻止该任务作为成功示范
 /task pause 编号  请求在下一处安全边界暂停
 /task resume 编号  回到原会话继续
 /task resolve 编号 done|skip  核对未知操作已完成或跳过
@@ -40,11 +41,18 @@ async def task_command(
     if (
         not token.isdecimal()
         or len(token) > 19
-        or len(items) != (2 if action == "resolve" else 1)
+        or len(items) != (2 if action in {"resolve", "feedback"} else 1)
     ):
         raise ValueError(HELP)
     number = int(token)
     workspace = Path.cwd()
+    if action == "feedback":
+        labels = {"helpful": "有帮助", "unhelpful": "无帮助", "clear": "已清除评价"}
+        if items[1] not in labels:
+            raise ValueError("用法 /task feedback 编号 helpful|unhelpful|clear")
+        rating = items[1] if items[1] != "clear" else None
+        record_task_feedback(number, rating, home=home, workspace=workspace)
+        return f"任务 #{number} · {labels[items[1]]}"
     if action == "pause":
         request_pause(number, home=home, workspace=workspace)
         return f"已请求暂停任务 #{number}，当前操作会先完成。"

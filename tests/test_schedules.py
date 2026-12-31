@@ -134,7 +134,7 @@ from lepus_agent import api
 class Model:
     async def complete(self,*args,**kwargs):
         return api.AssistantMessage("committed")
-asyncio.run(api.run_due_schedules(Model(),home=Path(sys.argv[1]),workspace=Path(sys.argv[2]),
+asyncio.run(api.serve_runtime(Model(),home=Path(sys.argv[1]),workspace=Path(sys.argv[2]),
     now=lambda:float(sys.argv[3]),on_event=lambda e: os._exit(47) if e.kind==sys.argv[4] else None))
 """,
                     str(self.home),
@@ -148,6 +148,7 @@ asyncio.run(api.run_due_schedules(Model(),home=Path(sys.argv[1]),workspace=Path(
                 timeout=12,
             )
             self.assertEqual(killed.returncode, 47, killed.stderr)
+            self.assertEqual(api.runtime_status(**self.scope).state, "interrupted")
             (run,) = api.list_schedule_runs(number, **self.scope)
             self.assertEqual(run.status, expected)
             (notice,) = api.list_schedule_notices(**self.scope)

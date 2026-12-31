@@ -16,11 +16,13 @@ from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.observability.limits import TokenLimitExceeded, TokenLimits
 from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.provider.base import ModelProvider, ProviderError
-from lepus_agent.schedules.store import claim, due_plans
+from lepus_agent.schedules.dispatch import claim, due_plans
+from lepus_agent.schedules.watch import inspect_change
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.locks import try_exclusive_lock
 from lepus_agent.tools import Permission, ToolPolicy
 
+from .deferred import ReviewRequired, ceiling
 from .followups import restrict_followup
 from .schedule_history import (
     ScheduleRun,
@@ -43,7 +45,7 @@ def _timestamp(now: Callable[[], float]) -> float:
 
 
 async def run_due_schedules(
-    provider: ModelProvider,
+    provider: ModelProvider | None = None,
     *,
     home: Path,
     workspace: Path,
@@ -58,6 +60,7 @@ async def run_due_schedules(
     memory_policy: MemoryPolicy = DEFAULT_POLICY,
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
     price: ModelPrice | None = None,
+    runtime_id: str | None = None,
 ) -> list[ScheduleRun]:
     """Claim each eligible plan at most once per pass. Never prompt for approval."""
     if (
@@ -95,15 +98,40 @@ async def run_due_schedules(
             return []
         recover(db, project)
         results = []
-        for number in due_plans(db, project, cutoff):
-            item = claim(db, project, number, _timestamp(now))
+        for number, kind in due_plans(db, project, cutoff, local_only=provider is None):
+            change = (
+                inspect_change(db, number, workspace, home, unattended)
+                if kind in ("file_task", "file_notice")
+                else None
+            )
+            item = claim(
+                db,
+                project,
+                number,
+                _timestamp(now),
+                runtime_id=runtime_id,
+                local_only=provider is None,
+                change=change,
+                review_access=ceiling(unattended) if kind == "review" else None,
+            )
             if item is None:
                 continue
-            prompt, session, access = item
+            prompt, session, access = item.prompt, item.session, item.access
+            if prompt is None:
+                results.extend(
+                    list_schedule_runs(number, home=home, workspace=workspace, limit=1)
+                )
+                continue
             status = "failed"
             try:
                 policies = unattended, memory_policy, skill_policy
-                if access is not None:
+                if item.file:
+                    policies = (
+                        ToolPolicy(file_scope=item.file),
+                        replace(memory_policy, read="off"),
+                        replace(skill_policy, activation="off"),
+                    )
+                elif access is not None:
                     policies = restrict_followup(access, workspace, *policies)
                 active_tools, active_memory, active_skills = policies
                 await run_agent(
@@ -112,6 +140,7 @@ async def run_due_schedules(
                     home=home,
                     workspace=workspace,
                     session_id=session,
+                    resumable=kind == "review",
                     now=now,
                     policy=active_tools,
                     limits=limits,
@@ -124,6 +153,8 @@ async def run_due_schedules(
                     skill_policy=active_skills,
                     price=price,
                 )
+            except ReviewRequired:
+                status = "review"
             except TokenLimitExceeded:
                 status = "blocked"
             except asyncio.CancelledError, KeyboardInterrupt:

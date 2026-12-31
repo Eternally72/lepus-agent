@@ -91,6 +91,87 @@ class FollowUpTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.model.complete.await_count, 3)
 
+    async def test_plain_reminder_keeps_exact_preview_and_no_future_provider_access(
+        self,
+    ):
+        text = "记得给阳台浇水"
+        result = await self.ask(request(mode="reminder", task=text, delay_minutes=5))
+        (call,) = self.confirm.await_args.args
+        self.assertIn(text, tool_arguments(call))
+        self.assertIn("本地提醒", tool_arguments(call))
+        self.assertIn("不调用模型", tool_arguments(call))
+        self.assertNotIn("读文件", tool_arguments(call))
+        self.assertIn("提醒 #1", self.answer)
+        self.assertIn("/runtime start", self.answer)
+        self.assertIn("/inbox", result)
+        [plan] = api.list_schedules(**self.scope)
+        self.assertEqual(plan.kind, "reminder")
+        self.assertTrue(plan.followup)
+        self.instant = plan.next_at
+        with api.open_state(self.scope["home"]) as db:
+            self.assertEqual(
+                db.execute("SELECT followup_access FROM schedules").fetchone()[0], "{}"
+            )
+        (run,) = await api.run_due_schedules(now=self.now, **self.scope)
+        self.assertEqual((run.status, run.task_number), ("reminded", None))
+        self.assertEqual(api.schedule_result(plan.number, **self.scope), text)
+        self.assertEqual(self.model.complete.await_count, 2)
+        self.assertFalse(
+            await api.run_due_schedules(self.model, now=self.now, **self.scope)
+        )
+
+    async def test_recurring_reminder_is_previewed_and_never_replays_the_model(self):
+        rule = {
+            "days": "weekdays",
+            "clock": "08:30",
+            "zone": "Asia/Shanghai",
+            "max_runs": 2,
+        }
+        text = "早会上报进度"
+        result = await self.ask(request(task=text, mode="reminder", repeat=rule))
+        self.confirm.assert_awaited_once()
+        preview = tool_arguments(self.confirm.await_args.args[0])
+        for detail in (
+            text,
+            "周一至周五",
+            "08:30",
+            "Asia/Shanghai",
+            "共 2 次",
+            "不调用模型",
+        ):
+            self.assertIn(detail, preview)
+        self.assertNotIn("仅一次", preview)
+        self.assertIn("共 2 次", self.answer)
+        self.assertIn("/schedule cancel 1", result)
+        (plan,) = api.list_schedules(**self.scope)
+        self.assertEqual(plan.next_at, datetime(2030, 4, 22, 0, 30, tzinfo=UTC))
+        self.assertEqual(
+            (plan.kind, plan.remaining, plan.followup), ("reminder", 2, True)
+        )
+        for offset in (0, 1, 2):
+            self.instant = plan.next_at + timedelta(days=offset)
+            runs = await api.run_due_schedules(self.model, now=self.now, **self.scope)
+            self.assertEqual(
+                [r.status for r in runs], ["reminded"] if offset < 2 else []
+            )
+        (plan,) = api.list_schedules(**self.scope)
+        self.assertEqual((plan.status, plan.remaining), ("finished", 0))
+        self.assertEqual(api.schedule_result(plan.number, **self.scope), text)
+        self.assertEqual(self.model.complete.await_count, 2)
+
+    async def test_daily_reminder_includes_no_end_date_and_can_be_refused(self):
+        self.confirm.return_value = False
+        await self.ask(
+            request(
+                task="浇水", mode="reminder", repeat={"days": "daily", "clock": "18:00"}
+            )
+        )
+        self.confirm.assert_awaited_once()
+        preview = tool_arguments(self.confirm.await_args.args[0])
+        for detail in ("每天", "本机时区", "持续至取消"):
+            self.assertIn(detail, preview)
+        self.assertFalse(api.list_schedules(**self.scope))
+
     async def test_without_confirmation_or_after_refusal_no_job_is_saved(self):
         call = request(task="检查截图清单", delay_minutes=1)
         grants = {"schedule_followup": api.Permission.ALLOW}
@@ -111,6 +192,34 @@ class FollowUpTests(unittest.IsolatedAsyncioTestCase):
         for args in (
             {},
             {"delay_minutes": True},
+            {"delay_minutes": 1, "mode": "repeat"},
+            {"mode": "check", "repeat": {"days": "daily", "clock": "09:00"}},
+            {
+                "mode": "reminder",
+                "delay_minutes": 5,
+                "repeat": {"days": "daily", "clock": "09:00"},
+            },
+            {
+                "mode": "reminder",
+                "repeat": {"days": "daily", "clock": "09:00", "max_runs": 0},
+            },
+            {
+                "mode": "reminder",
+                "repeat": {"days": "daily", "clock": "09:00", "max_runs": True},
+            },
+            {
+                "mode": "reminder",
+                "repeat": {"days": "daily", "clock": "09:00", "use_model": True},
+            },
+            {"mode": "reminder", "repeat": {"clock": "09:00"}},
+            {"mode": "reminder", "repeat": {"days": "daily", "clock": "09:75"}},
+            {"mode": "reminder", "repeat": {"days": "weekly", "clock": "08:30"}},
+            {
+                "mode": "reminder",
+                "repeat": {"days": "daily", "clock": "09:00", "zone": "No/Such"},
+            },
+            {"mode": "reminder", "repeat": "every hour"},
+            {"delay_minutes": 1, "mode": True},
             {"delay_minutes": 0},
             {"at": "2030-04-21T10:01:00"},
             {"at": "2030-04-21T18:00:00+08:00"},

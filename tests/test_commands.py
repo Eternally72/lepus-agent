@@ -46,6 +46,232 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             status = main()
         return status, out.getvalue(), err.getvalue()
 
+    def test_runtime_controls_are_local_and_need_no_model(self):
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        code, output, _ = self.cli("runtime", "status")
+        self.assertEqual(code, 0)
+        self.assertIn("未运行", output)
+        self.assertFalse(self.home.exists())
+        self.assertIn("未运行", self.cli("/runtime")[1])
+        self.assertNotEqual(self.cli("/runtime sleep bad")[0], 0)
+        self.assertNotEqual(self.cli("/runtime unknown")[0], 0)
+        self.complete.assert_not_awaited()
+
+    def test_runtime_overview_does_not_expose_reminder_text_or_open_a_chat(self):
+        self.assertEqual(
+            self.cli("/remind every 1d --at 2000-01-01T00:00Z private")[0], 0
+        )
+        self.assertEqual(self.cli("/remind 30m private")[0], 0)
+        self.assertEqual(self.cli("/schedule pause 2")[0], 0)
+        self.assertEqual(self.cli("/schedule run")[0], 0)
+        overview = self.cli("runtime", "status")[1]
+        self.assertNotIn("private", overview)
+        for part in ("已启用 1", "暂停 1", "下次", "未读 1", "/inbox"):
+            self.assertIn(part, overview)
+        self.assertEqual(self.cli("/inbox 1")[0], 0)
+        self.assertNotIn("未读 1", self.cli("/runtime")[1])
+        self.complete.assert_not_awaited()
+
+    def test_file_watch_is_local_and_honors_tool_configuration(self):
+        Path("进度 表.md").write_text("v1")
+        self.assertIn("文件变动提醒", self.cli("/schedule on-change 30m 进度 表.md")[1])
+        self.assertIn(
+            "允许模型",
+            self.cli(
+                "schedule", "on-change", "30m", "进度 表.md", "--then", "核对负责人"
+            )[1],
+        )
+        self.assertNotIn("进度 表", self.cli("/schedule list")[1])
+        self.assertIn("进度 表.md", self.cli("/schedule show 2")[1])
+        self.assertNotEqual(
+            self.cli(
+                "--tool-permission",
+                "read_file=deny",
+                "/schedule on-change 5m 进度 表.md",
+            )[0],
+            0,
+        )
+        self.complete.assert_not_awaited()
+
+    def test_plan_flags_do_not_hide_terminal_permissions(self):
+        Path("notes.txt").write_text("v1")
+        deny = ["--tool-permission", "read_file=deny"]
+        watch = ["schedule", "on-change", "15m", "notes.txt", "--then", "整理"]
+        for argv in [deny + watch, watch + deny]:
+            with self.assertLogs("lepus", level="ERROR") as errors:
+                code, _, _ = self.cli(*argv)
+            self.assertNotEqual(code, 0)
+            self.assertIn("只读权限", errors.output[0])
+        self.assertIn("暂无计划", self.cli("schedule", "list")[1])
+        code, _, _ = self.cli(
+            "--tools",
+            "none",
+            "/remind",
+            "daily",
+            "08:00",
+            "--tz",
+            "UTC",
+            "--runs",
+            "2",
+            "检查 --tool-permission 参数",
+        )
+        self.assertEqual(code, 0)
+        detail = self.cli("schedule", "show", "1")[1]
+        self.assertIn("检查 --tool-permission 参数", detail)
+        self.assertIn("08:00 UTC", detail)
+        self.complete.assert_not_awaited()
+
+    def test_deferred_schedule_is_explicit_and_only_resumes_interactively(self):
+        from lepus_agent.api import ToolCall
+
+        call = ToolCall("m1", "web_fetch", '{"url":"https://example.org/calendar"}')
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(call,)),
+            AssistantMessage("今天是空闲日"),
+        ]
+        with (
+            patch(
+                "lepus_agent.tools.web._fetch", new=AsyncMock(return_value="今天空闲")
+            ) as fetch,
+            patch(
+                "lepus_agent.lepus_cli.main._confirm_local",
+                new=AsyncMock(return_value=True),
+            ) as confirm,
+        ):
+            code, out, _ = self.cli(
+                "schedule", "at", "2000-01-01T00:00Z", "--review", "查日历"
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("需确认时暂停", out)
+            self.assertNotIn("--review", self.cli("/schedule show 1")[1])
+            self.assertIn("等待本人确认", self.cli("/schedule run")[1])
+            self.assertIn("/task resume 1", self.cli("/inbox 1")[1])
+            self.assertIn("/task resume 1", self.cli("inbox", "pending")[1])
+            confirm.assert_not_awaited()
+            fetch.assert_not_awaited()
+            status, answer, error = self.cli("/task resume 1")
+            self.assertEqual(status, 0, error)
+            self.assertIn("今天是空闲日", answer)
+            confirm.assert_awaited_once()
+            fetch.assert_awaited_once()
+            self.assertIn("今天是空闲日", self.cli("inbox", "1")[1])
+            self.assertNotIn("/task resume", self.cli("inbox", "pending")[1])
+        self.assertNotEqual(self.cli("/schedule in 30m --review")[0], 0)
+        self.assertNotEqual(self.cli("/remind 5m --review 提醒")[0], 0)
+
+    async def test_tui_deferred_schedule_shows_review_mode_and_actual_prompt(self):
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            for line, expected in [
+                (
+                    "/schedule weekdays 08:30 --tz Asia/Shanghai --review 看日历",
+                    "需确认时暂停",
+                ),
+                ("/schedule show 1", "问题 · 看日历"),
+            ]:
+                app.editor.load_text(line)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn(expected, app.screen.text)
+                await pilot.press("escape")
+                await pilot.pause()
+        self.complete.assert_not_awaited()
+
+    def test_reminders_work_without_credentials_and_never_select_a_chat(self):
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        self.assertEqual(self.cli("remind", "at", "2000-01-01T00:00Z", "取快递")[0], 0)
+        self.assertIn("本地提醒", self.cli("/remind 15m 站起来")[1])
+        self.assertIn(
+            "周一至周五", self.cli("/remind weekdays 09:30 --tz Asia/Shanghai 开会")[1]
+        )
+        self.assertIn("每天", self.cli("/schedule daily 08:20 今日安排")[1])
+        self.assertNotIn("取快递", self.cli("/schedule list")[1])
+        self.assertIn("提醒已送达", self.cli("schedule", "run")[1])
+        self.assertNotIn("取快递", self.cli("/inbox")[1])
+        self.assertIn("取快递", self.cli("/inbox 1")[1])
+        self.assertIn("暂无", self.cli("/sessions")[1])
+        self.complete.assert_not_awaited()
+
+    def test_schedule_limit_flags_may_precede_time_options_but_not_free_text(self):
+        for mode, label in [("schedule", "需确认时暂停"), ("remind", "本地提醒")]:
+            args = ["--review"] if mode == "schedule" else []
+            status, output, error = self.cli(
+                mode,
+                "every",
+                "2h",
+                "--runs",
+                "4",
+                *args,
+                "--at",
+                "2030-01-01T00:00:00Z",
+                "检查 --runs 50",
+            )
+            self.assertEqual(status, 0, error)
+            self.assertIn(label, output)
+            self.assertIn("已触发 0/4 次", output)
+        self.assertIn("检查 --runs 50", self.cli("/schedule show 2")[1])
+        for bad in (
+            "/remind 20m --runs 3 浇水",
+            "/schedule weekdays 08:00 --tz Asia/Shanghai --runs 0 读文件",
+            "/schedule every 1h --runs 1 --runs 2 看进度",
+            "/schedule in 10m --review --review 吃饭",
+        ):
+            self.assertNotEqual(self.cli(bad)[0], 0)
+        self.complete.assert_not_awaited()
+
+    def test_task_feedback_is_local_and_separate_from_skill_feedback(self):
+        self.assertEqual(self.cli("今天读什么？")[0], 0)
+        self.complete.reset_mock()
+        self.assertIn("无帮助", self.cli("/task feedback 1 unhelpful")[1])
+        self.assertIn("评价无帮助", self.cli("/tasks 1")[1])
+        self.assertEqual(self.cli("/task feedback #1 clear")[0], 0)
+        self.assertNotIn("评价无帮助", self.cli("/tasks")[1])
+        self.assertNotEqual(self.cli("/task feedback 1 ok")[0], 0)
+        self.complete.assert_not_awaited()
+
+    async def test_tui_can_rate_a_completed_task_without_selecting_its_session(self):
+        from lepus_agent import api
+        from lepus_agent.commands.completion import Menu
+        from tests.test_general_tools import Scenario
+
+        await api.run_agent("private", Scenario(), home=self.home, workspace=Path.cwd())
+        menu = Menu("tui", self.home)
+        for prefix, expected in [
+            ("/task feedback ", ["1"]),
+            ("/task feedback #1 ", ["helpful", "unhelpful", "clear"]),
+            ("/task feedback 1 un", ["unhelpful"]),
+        ]:
+            menu.update(prefix, len(prefix))
+            self.assertEqual([c.value for c in menu.items], expected)
+            self.assertNotIn("private", str(menu.items))
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/task feedback 1 helpful")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("有帮助", app.screen.text)
+            self.assertEqual(app.chat.history, [])
+        self.assertEqual(
+            api.read_task(number=1, home=self.home, workspace=Path.cwd()).feedback,
+            "helpful",
+        )
+        self.complete.assert_not_awaited()
+
+    async def test_tui_runtime_status_is_local(self):
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.editor.load_text("/runtime status")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("未运行", app.screen.text)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(app.chat.history, [])
+            self.complete.assert_not_awaited()
+
     def test_one_shot_unknown_commands_are_local_and_slash_text_can_be_escaped(self):
         with self.assertLogs("lepus", level="ERROR") as logs:
             status, _, _ = self.cli("/taskz private")
@@ -261,7 +487,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("暂无", app.screen.text)
             self.complete.assert_not_awaited()
 
-    def test_interactive_cli_uses_the_same_keys_and_keeps_plain_prompts(self):
+    async def test_interactive_cli_uses_the_same_keys_and_keeps_plain_prompts(self):
         from prompt_toolkit.application import create_app_session
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
@@ -274,17 +500,17 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         ):
             prompt = command_prompt()
             source.send_text("/t\t\t\r")
-            self.assertEqual(prompt(), "/task")
+            self.assertEqual(await prompt(), "/task")
             source.send_text("/t\t\x1b[Z\r")
-            self.assertEqual(prompt(), "/tools")
+            self.assertEqual(await prompt(), "/tools")
             source.send_text("/tas\x1b[B\r\r")
-            self.assertEqual(prompt(), "/task")
+            self.assertEqual(await prompt(), "/task")
             source.send_text("normal text /t\r")
-            self.assertEqual(prompt(), "normal text /t")
+            self.assertEqual(await prompt(), "normal text /t")
             source.send_text("/skill\r")
-            self.assertEqual(prompt(), "/skill")
+            self.assertEqual(await prompt(), "/skill")
             source.send_text("/skills hist\t guide\r")
-            self.assertEqual(prompt(), "/skills history guide")
+            self.assertEqual(await prompt(), "/skills history guide")
 
     def test_subcommands_follow_the_selected_parent_and_ui_capabilities(self):
         from lepus_agent.commands.completion import Menu
@@ -303,7 +529,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(menu.key("space"), ("/task ", 6))
         self.assertEqual(
             [item.value for item in menu.items],
-            ["start", "pause", "resume", "resolve", "discard"],
+            ["start", "feedback", "pause", "resume", "resolve", "discard"],
         )
         menu.update("/task res", 9)
         self.assertEqual(menu.key("tab"), ("/task resume", 12))

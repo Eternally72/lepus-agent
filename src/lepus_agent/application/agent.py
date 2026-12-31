@@ -3,14 +3,13 @@
 import asyncio
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from time import perf_counter_ns
 from uuid import uuid4
 
-from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
+from lepus_agent.core.context import DEFAULT_BUDGET, DEFAULT_MAX_STEPS, ContextBudget
 from lepus_agent.core.loop import run_turn
-from lepus_agent.core.prompt import build_system_prompt
 from lepus_agent.events import RunEvent
 from lepus_agent.learning import teaching
 from lepus_agent.learning.pipeline import (
@@ -20,7 +19,6 @@ from lepus_agent.learning.pipeline import (
     queue_allowed,
     withdrawal_allowed,
 )
-from lepus_agent.memory.engine import MemoryEngine
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.memory.store import Clock, system_time
 from lepus_agent.observability.history import recording
@@ -29,22 +27,23 @@ from lepus_agent.observability.pricing import ModelPrice
 from lepus_agent.observability.scope import scope_key
 from lepus_agent.provider.base import ModelProvider
 from lepus_agent.provider.observed import LimitedProvider
-from lepus_agent.provider.runtime import subscription_search
 from lepus_agent.provider.streaming import StreamSink
 from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.tasks.snapshots import MAX_BYTES, Journal, task_target
-from lepus_agent.tools import ToolPolicy, build_tools
-from lepus_agent.tools.base import Permission, ToolResultSink
+from lepus_agent.tools import ToolPolicy
+from lepus_agent.tools.base import ToolResultSink
 from lepus_agent.tools.memory import after_note_edit
-from lepus_agent.tools.search import AUTO_SEARCH
 from lepus_agent.tracing import Observer, Trace
 
-from .answers import with_followup_status, with_learning_status, with_search_links
-from .delegation import with_delegation
-from .followups import with_followup
-from .resume import bind_context
-from .runtime import open_session
-from .skill_binding import bind_skills, offer_learning
+from .answers import (
+    with_file_status,
+    with_followup_status,
+    with_learning_status,
+    with_search_links,
+)
+from .deferred import review_policy
+from .preparation import TurnOptions, prepare_turn
+from .runtime import open_turn_session
 from .turns import TurnRecorder
 
 
@@ -76,7 +75,7 @@ async def run_agent(
     memory_policy: MemoryPolicy = DEFAULT_POLICY,
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
     observation_provider: ModelProvider | None = None,
-    max_steps: int = 3,
+    max_steps: int = DEFAULT_MAX_STEPS,
     detect_loops: bool = True,
     now: Clock = system_time,
     on_trace: Observer | None = None,
@@ -121,13 +120,28 @@ async def run_agent(
     start = perf_counter_ns() if trace else 0
     with trace.span("agent.total", committed=False) as total, ExitStack() as stack:
         with trace.span("database.open"):
-            session = stack.enter_context(open_session(home, session_id, workspace))
+            session, release_writer = stack.enter_context(
+                open_turn_session(home, session_id, workspace)
+            )
             if resume_number is not None:
                 journal = Journal.restore(
                     session.db, workspace, session_id, resume_number
                 )
                 journal.check_receipts()
                 prompt = journal.prompt
+            if resumable and (
+                restricted := review_policy(
+                    session.db,
+                    workspace,
+                    session_id,
+                    policy,
+                    resumed_turn=journal.turn_id if journal else None,
+                )
+            ):
+                policy = restricted
+                select_session = False
+                memory_policy = replace(memory_policy, read="off", write="off")
+                skill_policy = replace(skill_policy, activation="off", learning="off")
             recorder = TurnRecorder(
                 session,
                 turn_id=journal.turn_id if journal else None,
@@ -187,109 +201,37 @@ async def run_agent(
             )
             if journal and journal.has_pending_calls():
                 meter.check_available()
-            memory = MemoryEngine(
-                session.db,
-                home,
-                workspace,
-                events.turn_id,
-                memory_policy,
-                session_id=session_id,
-                on_trace=trace,
-            )
-            tool_policy = (policy or ToolPolicy()).for_memory(memory_policy)
-            tools = build_tools(
-                memory=memory.notes,
-                workspace=workspace,
-                home=home,
-                engine=memory,
-                policy=tool_policy,
-                hosted_search=subscription_search(provider, trace)
-                if tool_policy.search_url == AUTO_SEARCH
-                and tool_policy.confirm is not None
-                and tool_policy.optional_permission("web_search") == Permission.ASK
-                else None,
-                tool_event_id=recorder.tool_event_id,
-                now=now,
-            )
-            tools = with_followup(
-                tools,
-                tool_policy,
-                db=session.db,
-                workspace=workspace,
-                turn_id=events.turn_id,
-                memory=memory_policy,
-                skills=skill_policy,
-                now=now,
-            )
-            tools = with_delegation(
-                tools,
-                tool_policy,
+            prepared = await prepare_turn(
+                prompt,
                 provider,
-                budget=budget,
-                max_steps=max_steps,
-                detect_loops=detect_loops,
+                TurnOptions(
+                    home=home,
+                    workspace=workspace,
+                    policy=policy,
+                    memory_policy=memory_policy,
+                    skill_policy=skill_policy,
+                    max_steps=max_steps,
+                    detect_loops=detect_loops,
+                    budget=budget,
+                    now=now,
+                ),
+                scope=scope,
+                recorder=recorder,
+                events=events,
                 trace=trace,
+                journal=journal,
                 execution=execution,
             )
-            binding = await bind_skills(
-                prompt,
-                tools,
-                tool_policy,
-                skills=skill_policy,
-                db=session.db,
-                home=home,
-                workspace=workspace,
-                events=events,
-            )
+            memory, binding = prepared.memory, prepared.binding
             prompt = binding.prompt
-            with trace.span("memory.prepare"):
-                if (
-                    tool_policy.overrides.get("memory_search", Permission.ALLOW)
-                    == Permission.ALLOW
-                ):
-                    memory.prepare(prompt)
-            with trace.span("history.load"):
-                history = recorder.history()
-            overrides = policy.overrides if policy else {}
-            system = build_system_prompt(
-                home,
-                workspace,
-                summary_memory=memory_policy.read != "off",
-                automatic_memory=memory_policy.write == "auto"
-                and memory_policy.read != "off"
-                and memory_policy.can_extract(overrides),
-            )
-            if scope.active and skill_policy.learning == "auto" and max_steps > 1:
-                binding = offer_learning(
-                    binding,
-                    system,
-                    budget,
-                    db=session.db,
-                    workspace=workspace,
-                    session_id=session_id,
-                    workflows=scope.workflows,
-                    observation_calls=skill_policy.observation_calls,
-                )
-                system += binding.guidance
-            if journal:
-                await bind_context(
-                    journal,
-                    workspace,
-                    system,
-                    history,
-                    binding.tools,
-                    binding.policy,
-                    memory,
-                    binding.skill,
-                )
             result = await run_turn(
                 prompt,
                 provider,
-                history=history,
+                history=prepared.history,
                 max_steps=max_steps,
                 detect_loops=detect_loops,
                 on_trace=trace,
-                system_prompt=system,
+                system_prompt=prepared.system,
                 tools=binding.tools,
                 skill=binding.skill,
                 references=memory.context_references,
@@ -309,6 +251,8 @@ async def run_agent(
                 verification=recorder.verification,
                 execution=execution,
             )
+            if policy and policy.file_scope:
+                result = with_file_status(result)
             result = with_learning_status(
                 result, deferred=binding.lesson_mode == "deferred"
             )
@@ -341,6 +285,7 @@ async def run_agent(
                     ),
                 )
             completed = True
+            release_writer()
             total["committed"] = True
             if trace:
                 total["answer_latency_ms"] = (perf_counter_ns() - start) / 1e6

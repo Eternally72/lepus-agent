@@ -1,6 +1,6 @@
 """The native terminal keeps the conversation. Only the active prompt is redrawn."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
@@ -44,7 +44,7 @@ def _fragments(text: Text) -> FormattedText:
 
 def command_prompt(
     menu: Menu | None = None, *, chat: Conversation | None = None
-) -> Callable[[], str]:
+) -> Callable[[], Coroutine[None, None, str]]:
     menu = menu or Menu("cli")
     bindings = KeyBindings()
     initial_model = model_label(chat) if chat and not chat.history else ""
@@ -203,7 +203,7 @@ def command_prompt(
 
     session.default_buffer.on_text_changed += close_on_edit
 
-    def read() -> str:
+    async def read() -> str:
         nonlocal panel, current_session
         if chat and current_session != chat.session_id:
             current_session = chat.session_id
@@ -212,6 +212,6 @@ def command_prompt(
             )
         panel = ""
         menu.update("", 0)
-        return session.prompt()
+        return await session.prompt_async()
 
     return read

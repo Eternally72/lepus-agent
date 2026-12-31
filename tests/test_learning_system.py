@@ -77,6 +77,63 @@ class LearningSystemTests(unittest.IsolatedAsyncioTestCase):
     def inbox(self, **kw):
         return describe_inbox(self.registry, AUTO, tools=self.policy, **kw)
 
+    async def test_task_feedback_holds_skill_and_workflow_but_keeps_independent_memory(
+        self,
+    ):
+        await self.pair()
+        [proposal] = proposals(self.registry)
+        [flow] = api.suggest_workflows(**self.scope)
+        task = api.read_task(number=2, **self.scope)
+        api.record_task_feedback(2, "unhelpful", **self.scope)
+        current = api.read_task(number=2, **self.scope)
+        self.assertEqual(current.feedback, "unhelpful")
+        self.assertEqual(
+            (current.status, current.outcome, current.receipts),
+            (task.status, task.outcome, task.receipts),
+        )
+        self.assertFalse(proposals(self.registry))
+        [held] = proposals(self.registry, include_waiting=True)
+        self.assertEqual(held.action, "hold")
+        self.assertFalse(api.suggest_workflows(**self.scope))
+        with self.assertRaises(ValueError):
+            api.propose_workflow("handover", flow.tasks, authorized=True, **self.scope)
+        self.assertIn(FACT, (await self.fact()).summary)
+        self.assertNotIn(PRIVATE, self.inbox())
+        api.record_task_feedback(2, None, **self.scope)
+        [restored] = proposals(self.registry)
+        self.assertEqual(restored.procedure, proposal.procedure)
+        self.assertEqual(api.suggest_workflows(**self.scope), [flow])
+        self.assertFalse(self.registry.list())
+
+    async def test_task_ratings_cannot_create_permission_or_evidence(self):
+        await api.run_agent(QUERY, Scenario(*FLOW), policy=self.policy, **self.scope)
+        for rating in ("helpful", "helpful", "unhelpful", None, "helpful"):
+            api.record_task_feedback(1, rating, **self.scope)
+            self.assertEqual(api.read_task(number=1, **self.scope).feedback, rating)
+        for number, rating in [
+            (True, "helpful"),
+            (0, None),
+            (2, None),
+            (1, "great"),
+            (1, []),
+        ]:
+            with self.assertRaises(ValueError):
+                api.record_task_feedback(number, rating, **self.scope)
+        with self.assertRaises(ValueError):
+            api.record_task_feedback(
+                1, "unhelpful", home=self.home, workspace=self.work / "other"
+            )
+        self.assertEqual(api.list_tasks(**self.scope)[0].feedback, "helpful")
+        for table in (
+            "skill_observed_turns",
+            "workflow_samples",
+            "skill_usage",
+            "memory_inbox",
+        ):
+            self.assertEqual(
+                self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0
+            )
+
     async def test_model_identifies_a_repeat_and_each_domain_retains_its_own_consent(
         self,
     ):

@@ -10,6 +10,8 @@ if TYPE_CHECKING:
     from lepus_agent.memory.policy import MemoryPolicy
     from lepus_agent.skills import ReviewInstall
 
+    from .read_file import FileSnapshot
+
 
 _GROUPS = {
     "workspace": ("list_files", "search_files", "search_text", "current_time"),
@@ -85,6 +87,7 @@ class ToolPolicy:
     confirm: Callable[[ToolCall], Awaitable[bool]] | None = None
     review_install: ReviewInstall | None = None
     search_url: str | None = field(default=None, repr=False)
+    file_scope: FileSnapshot | None = field(default=None, repr=False)
 
     def optional_permission(self, name: str) -> Permission | None:
         """Distinguish a disabled optional tool from an unknown tool."""

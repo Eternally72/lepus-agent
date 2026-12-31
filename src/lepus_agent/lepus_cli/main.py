@@ -1,8 +1,9 @@
+import argparse
 import asyncio
 import json
 import logging
 import sys
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
@@ -221,7 +222,7 @@ class _Answer:
         self.delivered = True
 
 
-def _interactive(chat: Conversation, trace: bool) -> int:
+def _interactive(chat: Conversation, trace: bool, runner: asyncio.Runner) -> int:
     tty = sys.stdin.isatty()
     prompt = None
     menu = None
@@ -267,7 +268,9 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 last_notice = notices[0].number
                 print("有新的定时任务结果 · /inbox 查看", file=sys.stderr)
         try:
-            line = (prompt() if prompt else input(" ❯ " if terminal else "")).strip()
+            line = (
+                runner.run(prompt()) if prompt else input(" ❯ " if terminal else "")
+            ).strip()
         except EOFError, KeyboardInterrupt:
             return 0
         finally:
@@ -294,7 +297,7 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 continue
             if transcript:
                 transcript.question(line)
-            asyncio.run(
+            runner.run(
                 chat.send(
                     line,
                     lambda call: _confirm(call, chat.home),
@@ -305,6 +308,7 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                     if transcript and not trace
                     else None,
                     on_answer=output,
+                    interactive=prompt is not None and not trace,
                     resumable=task is not None,
                     resume_number=task.resume if task else None,
                 )
@@ -326,16 +330,30 @@ def _interactive(chat: Conversation, trace: bool) -> int:
                 transcript.clear()
 
 
-def main() -> int:
-    parser = terminal_parser("lepus", "输入问题获取一次回答，省略问题进入交互模式。")
+def _arguments(parser: argparse.ArgumentParser) -> argparse.Namespace:
+    parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
+    argv = sys.argv[1:]
+    plans = {"schedule", "/schedule", "remind", "/remind"}
+    if plans.intersection(argv):
+        # Extract terminal options on either side of a plan before joining the
+        # remaining tokens. Quoted text and schedule flags belong to the plan.
+        options, words = parser.parse_known_args(argv)
+        if words and words[0] in plans:
+            options.prompt = "/" + " ".join(words).removeprefix("/")
+            options.arguments = []
+            return options
     parser.add_argument(
         "prompt",
         nargs="?",
-        help="问题、login 登录订阅、model 切换模型、logout 退出、setup 配置或 info 查看路径",
+        help="问题、login 登录订阅、model 切换模型、logout 退出、setup 配置、runtime 管理运行或 info 查看路径",
     )
-    parser.add_argument("arguments", nargs="*", help="login、logout、model 的可选参数")
-    parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
-    args = parser.parse_args()
+    parser.add_argument("arguments", nargs="*", help="本地命令的可选参数")
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    parser = terminal_parser("lepus", "输入问题获取一次回答，省略问题进入交互模式。")
+    args = _arguments(parser)
     if args.prompt is not None and not args.prompt.strip():
         parser.error("请输入非空问题")
     logging.basicConfig(format="%(name)s: %(message)s")
@@ -343,12 +361,35 @@ def main() -> int:
     task = None
     try:
         shortcuts = {
-            name: "/" + name for name in ("setup", "login", "logout", "model", "usage")
+            name: "/" + name
+            for name in (
+                "setup",
+                "login",
+                "logout",
+                "model",
+                "usage",
+                "runtime",
+                "inbox",
+                "task",
+                "tasks",
+                "remind",
+                "schedule",
+            )
         }
         shortcuts["info"] = "/home"
         command = shortcuts.get(args.prompt, args.prompt or "")
         if args.arguments:
-            if command not in {"/login", "/logout", "/model"}:
+            if command not in {
+                "/login",
+                "/logout",
+                "/model",
+                "/runtime",
+                "/inbox",
+                "/task",
+                "/tasks",
+                "/remind",
+                "/schedule",
+            }:
                 parser.error("请用引号把一条问题括起来")
             command = " ".join([command, *args.arguments])
         request = parse(command, "once")
@@ -388,7 +429,9 @@ def main() -> int:
                     prepare_home(chat.home)
                 chat.memory_jobs.start_cli()
                 try:
-                    return _interactive(chat, args.trace)
+                    # Leave the loop unopened for purely local, piped commands.
+                    with closing(asyncio.Runner()) as runner:
+                        return _interactive(chat, args.trace, runner)
                 finally:
                     chat.memory_jobs.stop()
             _command(chat, request, "once")

@@ -180,3 +180,16 @@ def bind_summary_quotes(
                 "INSERT INTO skill_memory_inputs(turn_id,version_id) VALUES(?,NULL)",
                 (turn_id,),
             )
+
+
+def rejected_demonstrations(db: sqlite3.Connection, workspace: str) -> set[str]:
+    """A retry shares the same observed task. Never infer a rating for its skill."""
+    if schema_version(db) < 73:
+        return set()
+    return {
+        key
+        for (key,) in db.execute(
+            "SELECT task_id FROM learning_rejected_tasks WHERE workspace=?",
+            (workspace,),
+        )
+    }

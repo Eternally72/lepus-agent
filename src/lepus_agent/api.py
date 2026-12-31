@@ -13,6 +13,7 @@ from .application.schedule_history import (
     schedule_result,
 )
 from .application.scheduling import run_due_schedules
+from .application.service import serve_runtime
 from .application.session_memory import forget_summary, search_history, session_memory
 from .application.task_lifecycle import discard_task
 from .config import Settings
@@ -56,9 +57,19 @@ from .provider.base import (
 from .provider.openai import OpenAIProvider, openai_provider
 from .provider.runtime import memory_evaluation_provider, model_provider
 from .provider.streaming import StreamDelta
+from .schedules.calendar import Daily
+from .schedules.runtime import (
+    RuntimeStatus,
+    runtime_status,
+    sleep_runtime,
+    stop_runtime,
+    wake_runtime,
+)
 from .schedules.store import (
     Schedule,
     cancel_schedule,
+    create_file_watch,
+    create_reminder,
     create_schedule,
     list_schedules,
     pause_schedule,
@@ -78,7 +89,7 @@ from .skills.releases import preview_release as preview_skill_release
 from .skills.releases import publish_release as publish_skill
 from .skills.reviews import decide as decide_skill_proposal
 from .skills.reviews import pending as pending_skill_reviews
-from .tasks.controls import resolve_task
+from .tasks.controls import record_task_feedback, resolve_task
 from .tasks.history import Checkpoint, Task, ToolReceipt, list_tasks, read_task
 from .tasks.snapshots import TaskPaused, request_pause
 from .tools import Permission, Tool, ToolCall, ToolDefinition, ToolPolicy, ToolResult
@@ -125,6 +136,7 @@ __all__ = [
     "Clock",
     "ContextBudget",
     "ContextBudgetExceeded",
+    "Daily",
     "Edge",
     "ExecutionEntry",
     "ExtractionConfig",
@@ -148,6 +160,7 @@ __all__ = [
     "RetrievalConfig",
     "RunEvent",
     "RunSummary",
+    "RuntimeStatus",
     "SandboxResult",
     "SandboxStatus",
     "SandboxUnavailable",
@@ -191,6 +204,8 @@ __all__ = [
     "assess",
     "cancel_schedule",
     "consolidate_memory",
+    "create_file_watch",
+    "create_reminder",
     "create_schedule",
     "create_skill_draft",
     "decide_skill_proposal",
@@ -226,6 +241,7 @@ __all__ = [
     "read_schedule_notice",
     "read_task",
     "recall",
+    "record_task_feedback",
     "remove_plugin",
     "request_pause",
     "resolve_task",
@@ -239,18 +255,23 @@ __all__ = [
     "run_due_schedules",
     "run_sandbox",
     "run_turn",
+    "runtime_status",
     "sandbox_status",
     "schedule_result",
     "search_history",
+    "serve_runtime",
     "session_collection",
     "session_memory",
     "set_plugin_enabled",
     "skill_material_from_turns",
     "skill_proposals",
+    "sleep_runtime",
+    "stop_runtime",
     "suggest_workflows",
     "token_balance",
     "tool_grants",
     "usage_summary",
+    "wake_runtime",
     "workflow_evaluation",
     "workflow_rollback_target",
 ]

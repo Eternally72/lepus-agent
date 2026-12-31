@@ -12,7 +12,8 @@
 | 切换会话、查找命令 | [命令补全](usage.md#命令补全) · [CLI](usage.md#cli) · [TUI 快捷键](usage.md#tui) |
 | 搜索网页或启动应用 | [搜索、链接与 Windows 应用](usage.md#搜索与桌面启动) |
 | 查看工具权限、在隔离环境中执行命令 | [工具组](usage.md#可选工具组) · [Linux 沙箱](usage.md#断网沙箱) · [变更审批](usage.md#工具权限和运行事件) |
-| 继续中断的任务、安排定时任务 | [暂停与恢复](usage.md#暂停和恢复长任务) · [定时执行](usage.md#定时执行) |
+| 继续中断的任务、反馈结果 | [任务记录](usage.md#任务状态与检查点) · [暂停与恢复](usage.md#暂停和恢复长任务) |
+| 离开终端后安排提醒或检查文件 | [后台调度](usage.md#定时执行) · [文件变动](usage.md#文件变动) · [结果与审批](usage.md#结果收件箱) |
 | 排查用量或上下文不足 | [运行诊断](usage.md#运行诊断) · [Token 配额](usage.md#可选-token-配额) · [上下文预算](usage.md#上下文预算) |
 
 ## 记忆与技能
@@ -30,4 +31,5 @@
 | [Python API](python-api.md) · [追踪字段](observability.md) | 调用模型、设置权限、查询执行记录和费用 |
 | [记忆架构](memory-architecture.md) · [技能架构](skills-plan.md) · [存储与事务](storage-refactor.md) | 数据来源、版本、事务和权限边界 |
 | [测试与发布](engineering.md) | 本地检查、CI、构建和安装验收 |
+| [个人助理的运行与验收](personal-runtime.md) | 后台进程、日历、任务回执和跨月回放 |
 | [设计与实验记录](development-plan.md) | 方案沿革、评测范围和历史报告 |

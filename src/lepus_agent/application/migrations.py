@@ -118,6 +118,12 @@ MIGRATIONS = (
     schedules.FOLLOWUPS,
     memory.SESSION_INDEX,
     lineage.SUMMARY_INPUTS,
+    schedules.RUNTIME,
+    schedules.LOCAL_DELIVERY,
+    schedules.WATCHES,
+    schedules.REVIEWS,
+    tasks.FEEDBACK + lineage.TASK_FEEDBACK,
+    schedules.RUN_LIMITS,
 )
 
 

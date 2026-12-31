@@ -77,8 +77,12 @@ COMMANDS = (
     Command("/collection", "本会话的自动整理权限，skip 跳过下一轮", "[on|off|skip]"),
     Command("/consolidate", "整理一批已授权对话，更新会话摘要", route="consolidate"),
     Command("/profile", "查看手写笔记，edit 编辑个人偏好", "[edit]"),
+    Command("/runtime", "管理后台运行、休眠和唤醒", "[操作 …]", "schedule"),
+    Command("/remind", "设置本地提醒，无需模型", "时间 内容", "schedule"),
     Command("/schedule", "管理定时计划与执行结果", "[操作 …]", "schedule"),
-    Command("/inbox", "查看当前项目的定时结果和失败通知", "[编号|all]", "schedule"),
+    Command(
+        "/inbox", "查看当前项目的定时结果和失败通知", "[编号|all|pending]", "schedule"
+    ),
     Command("/plugin", "管理隔离插件", "[操作 …]", "plugin"),
     Command("/workflow", "学习和审核只读工作流", "[操作 …]", "workflow"),
     Command("/sandbox", "检查沙箱与管理工作区变更", "[操作]", "sandbox"),

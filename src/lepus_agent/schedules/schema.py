@@ -44,3 +44,56 @@ FOLLOWUPS = (
     """CREATE UNIQUE INDEX schedule_followup ON schedules(workspace,followup_turn,followup_key)
        WHERE followup_turn IS NOT NULL""",
 )
+
+# Ownership comes from the process lock. The row carries commands and progress,
+# never a PID to kill, a model credential, a prompt, or a serialized callback.
+RUNTIME = (
+    """CREATE TABLE schedule_runtime (
+        workspace TEXT PRIMARY KEY,
+        instance TEXT NOT NULL,
+        desired TEXT NOT NULL CHECK(desired IN ('run','sleep','stop')),
+        wake_at REAL,
+        phase TEXT NOT NULL,
+        heartbeat REAL NOT NULL
+    )""",
+)
+
+LOCAL_DELIVERY = (
+    "ALTER TABLE schedules ADD COLUMN kind TEXT NOT NULL DEFAULT 'agent'",
+    "ALTER TABLE schedules ADD COLUMN calendar TEXT",
+    """CREATE TABLE schedule_deliveries (
+        session_id TEXT PRIMARY KEY REFERENCES schedule_runs(session_id) ON DELETE CASCADE,
+        body TEXT NOT NULL
+    )""",
+)
+
+WATCHES = (
+    """CREATE TABLE schedule_files (
+        number INTEGER PRIMARY KEY REFERENCES schedules(number) ON DELETE CASCADE,
+        path TEXT NOT NULL, root TEXT NOT NULL, digest TEXT NOT NULL,
+        pending TEXT, pending_session TEXT
+    )""",
+)
+
+# This is a ceiling on available tools, never a confirmation. Only the original
+# checkpoint may resolve the occurrence, even if its chat is later reopened.
+REVIEWS = (
+    "ALTER TABLE schedule_runs ADD COLUMN review_access TEXT",
+    """CREATE TRIGGER close_schedule_review AFTER UPDATE OF status ON task_checkpoints
+    WHEN new.status IN ('completed','discarded','expired') AND new.status != old.status
+    BEGIN
+        UPDATE schedule_runs SET status=new.status,review_access=NULL
+        WHERE session_id=(SELECT session_id FROM run_events WHERE id=new.last_event)
+        AND review_access IS NOT NULL AND new.turn_id=(
+            SELECT turn_id FROM run_events e WHERE e.session_id=schedule_runs.session_id
+              AND kind='turn.started' ORDER BY id LIMIT 1
+        );
+    END""",
+)
+
+
+RUN_LIMITS = (
+    "ALTER TABLE schedules ADD COLUMN max_runs INTEGER CHECK(max_runs BETWEEN 1 AND 10000)",
+    """ALTER TABLE schedules ADD COLUMN remaining INTEGER
+       CHECK((remaining IS NULL)=(max_runs IS NULL) AND remaining BETWEEN 0 AND max_runs)""",
+)

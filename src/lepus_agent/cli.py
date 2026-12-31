@@ -4,9 +4,10 @@ from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from pathlib import Path
+from time import time
 
 from lepus_agent.application.agent import run_agent
-from lepus_agent.application.schedule_history import ScheduleRun
+from lepus_agent.application.schedule_history import ScheduleRun, has_work
 from lepus_agent.application.scheduling import run_due_schedules
 from lepus_agent.config import Settings
 from lepus_agent.events import RunEvent
@@ -87,16 +88,32 @@ async def ask(
 
 
 async def scheduled_turns(
-    settings: Settings, *, policy: ToolPolicy, detect_loops: bool
+    settings_for_request: Callable[[], Settings],
+    *,
+    home: Path,
+    workspace: Path,
+    policy: ToolPolicy,
+    detect_loops: bool,
+    runtime_id: str | None = None,
 ) -> list[ScheduleRun]:
-    settings = settings.for_background()
+    """Deliver reminders even when background models are disabled or unavailable."""
+    local = await run_due_schedules(
+        home=home, workspace=workspace, policy=policy, runtime_id=runtime_id
+    )
+    if not has_work(home, workspace, time()):
+        return local
+    settings = settings_for_request().for_background()
     if settings is None:
         raise ValueError("定时任务尚未执行。请通过 /model background 启用后台模型")
+    if settings.home != home or workspace != Path.cwd():
+        raise ValueError("项目或资料目录已变化")
     async with openai_provider(settings) as provider:
-        return await run_due_schedules(
+        runs = await run_due_schedules(
             provider,
+            runtime_id=runtime_id,
             **_turn_options(settings, policy, detect_loops),
         )
+    return local + runs
 
 
 async def draft_from_model(

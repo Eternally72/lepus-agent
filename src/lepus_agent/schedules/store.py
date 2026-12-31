@@ -4,12 +4,15 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
+from time import time
 
 from lepus_agent.application.migrations import open_state
+from lepus_agent.schedules.calendar import Daily, validate_limit
+from lepus_agent.schedules.watch import WatchedFile, inspect_file
 from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
+from lepus_agent.tools import ToolPolicy
 
 
 @dataclass(frozen=True)
@@ -19,24 +22,39 @@ class Schedule:
     next_at: datetime | None
     interval_seconds: int | None
     followup: bool = False
+    kind: str = "agent"
+    calendar: Daily | None = None
+    max_runs: int | None = None
+    remaining: int | None = None
 
 
 _COLUMNS = "number,status,next_at,interval_seconds"
-_FIELDS = _COLUMNS + ",followup_key IS NOT NULL"
+_PREVIOUS = _COLUMNS + ",followup_key IS NOT NULL"
+_KINDS = _PREVIOUS + ",kind,calendar"
+_FIELDS = _KINDS + ",max_runs,remaining"
 
 
 def _fields(db: sqlite3.Connection) -> str:
-    return _FIELDS if schema_version(db) >= 66 else _COLUMNS + ",0"
+    version = schema_version(db)
+    if version >= 74:
+        return _FIELDS
+    if version >= 70:
+        return _KINDS + ",NULL,NULL"
+    return (_PREVIOUS if version >= 66 else _COLUMNS + ",0") + ",'agent',NULL,NULL,NULL"
 
 
 def _plan(row) -> Schedule:
-    number, status, due, interval, followup = row
+    number, status, due, interval, followup, kind, calendar, max_runs, remaining = row
     return Schedule(
         number,
         status,
         datetime.fromtimestamp(due, UTC) if due is not None else None,
         interval,
         bool(followup),
+        kind,
+        Daily.load(calendar),
+        max_runs,
+        remaining,
     )
 
 
@@ -47,7 +65,94 @@ def create_schedule(
     home: Path,
     workspace: Path,
     interval_seconds: int | None = None,
+    calendar: Daily | None = None,
+    review: bool = False,
+    max_runs: int | None = None,
 ) -> Schedule:
+    if type(review) is not bool:
+        raise ValueError("review 应为布尔值")
+    return _create(
+        prompt,
+        at,
+        home,
+        workspace,
+        interval_seconds,
+        calendar,
+        "review" if review else "agent",
+        max_runs=max_runs,
+    )
+
+
+def create_reminder(
+    text: str,
+    *,
+    at: datetime,
+    home: Path,
+    workspace: Path,
+    interval_seconds: int | None = None,
+    calendar: Daily | None = None,
+    max_runs: int | None = None,
+) -> Schedule:
+    """Store a local message. It will never enter a model conversation."""
+    return _create(
+        text,
+        at,
+        home,
+        workspace,
+        interval_seconds,
+        calendar,
+        "reminder",
+        max_runs=max_runs,
+    )
+
+
+def create_file_watch(
+    path: str,
+    *,
+    at: datetime,
+    home: Path,
+    workspace: Path,
+    interval_seconds: int = 300,
+    question: str | None = None,
+    max_runs: int | None = None,
+    policy: ToolPolicy | None = None,
+) -> Schedule:
+    """Start with the current contents as baseline. Only a future change can trigger."""
+    if type(interval_seconds) is not int:
+        raise ValueError("请指定监控间隔")
+    watched = inspect_file(path, workspace, home, policy)
+    return _create(
+        question if question is not None else path,
+        at,
+        home,
+        workspace,
+        interval_seconds,
+        None,
+        "file_task" if question is not None else "file_notice",
+        watched,
+        max_runs=max_runs,
+    )
+
+
+def _create(
+    prompt: str,
+    at: datetime,
+    home: Path,
+    workspace: Path,
+    interval_seconds: int | None,
+    calendar: Daily | None,
+    kind: str,
+    watched: WatchedFile | None = None,
+    *,
+    max_runs: int | None = None,
+) -> Schedule:
+    validate_limit(
+        max_runs, recurring=calendar is not None or interval_seconds is not None
+    )
+    if calendar is not None and (
+        not isinstance(calendar, Daily) or interval_seconds is not None
+    ):
+        raise ValueError("日历计划和固定间隔不能同时使用")
     if (
         not isinstance(prompt, str)
         or not prompt.strip()
@@ -62,15 +167,32 @@ def create_schedule(
         raise ValueError("执行间隔应为 1 分钟至 365 天之间的整数秒")
     try:
         at = at.astimezone(UTC)
-        datetime.fromtimestamp(at.timestamp() + (interval_seconds or 0), UTC)
+        due = calendar.occurrence(at.timestamp()) if calendar else at.timestamp()
+        datetime.fromtimestamp(due + (interval_seconds or 0), UTC)
+        if calendar:
+            calendar.occurrence(due, inclusive=False)
     except (OverflowError, OSError, ValueError) as exc:
         raise ValueError("触发时间超出范围") from exc
     with open_state(home) as db, new_transaction(db, write=True):
         row = db.execute(
-            f"""INSERT INTO schedules(workspace,prompt,status,next_at,interval_seconds)
-                VALUES (?,?,'active',?,?) RETURNING {_FIELDS}""",
-            (str(workspace.resolve()), prompt, at.timestamp(), interval_seconds),
+            f"""INSERT INTO schedules(workspace,prompt,status,next_at,interval_seconds,kind,calendar,max_runs,remaining)
+                VALUES (?,?,'active',?,?,?,?,?,?) RETURNING {_FIELDS}""",
+            (
+                str(workspace.resolve()),
+                prompt,
+                due,
+                interval_seconds,
+                kind,
+                calendar.pack() if calendar else None,
+                max_runs,
+                max_runs,
+            ),
         ).fetchone()
+        if watched:
+            db.execute(
+                "INSERT INTO schedule_files(number,path,root,digest) VALUES(?,?,?,?)",
+                (row[0], watched.snapshot.path, watched.root, watched.digest),
+            )
         return _plan(row)
 
 
@@ -81,17 +203,34 @@ def save_followup(
     task: str,
     due: datetime,
     key: str,
-    access: str,
+    access: str | None,
+    *,
+    calendar: Daily | None = None,
+    max_runs: int | None = None,
 ) -> int:
-    """Persist a confirmed one-shot request once, including across turn recovery."""
+    """Only local reminders can recur. A recovery cannot re-arm a past request."""
+    if access is not None and calendar is not None:
+        raise ValueError("模型只能申请一次只读跟进")
+    validate_limit(max_runs, recurring=calendar is not None)
     with new_transaction(db, write=True):
         row = db.execute(
             """INSERT INTO schedules(workspace,prompt,status,next_at,followup_turn,
-                                     followup_key,followup_access)
-               VALUES (?,?,'active',?,?,?,?)
+                                     followup_key,followup_access,kind,calendar,max_runs,remaining)
+               VALUES (?,?,'active',?,?,?,?,?,?,?,?)
                ON CONFLICT(workspace,followup_turn,followup_key) WHERE followup_turn IS NOT NULL
                DO NOTHING RETURNING number""",
-            (str(workspace), task, due.timestamp(), turn_id, key, access),
+            (
+                str(workspace),
+                task,
+                due.timestamp(),
+                turn_id,
+                key,
+                access or "{}",
+                "reminder" if access is None else "agent",
+                calendar.pack() if calendar else None,
+                max_runs,
+                max_runs,
+            ),
         ).fetchone()
         if row is None:
             raise ValueError("本轮已创建相同的跟进，未重复安排。请查看 /schedule list")
@@ -123,57 +262,6 @@ def list_schedules(*, home: Path, workspace: Path) -> list[Schedule]:
         ]
 
 
-def due_plans(db: sqlite3.Connection, project: str, cutoff: float) -> list[int]:
-    """Materialize the queue before dispatch so no query stays open while waiting."""
-    return [
-        n
-        for (n,) in db.execute(
-            """SELECT number FROM schedules WHERE workspace=? AND status='active'
-           AND next_at<=? ORDER BY next_at,number""",
-            (project, cutoff),
-        )
-    ]
-
-
-def claim(
-    db: sqlite3.Connection, project: str, number: int, now: float
-) -> tuple[str, str, str | None] | None:
-    """Advance and record the slot together before making any external request."""
-    with new_transaction(db, write=True):
-        item = db.execute(
-            """SELECT prompt,next_at,interval_seconds,followup_access FROM schedules
-                WHERE workspace=? AND number=?
-                AND status='active' AND next_at<=?""",
-            (project, number, now),
-        ).fetchone()
-        if not item:
-            return None
-        prompt, due, interval, access = item
-        if interval:
-            # Another task may have taken several periods since the initial scan.
-            due += ((now - due) // interval) * interval
-            db.execute(
-                "UPDATE schedules SET next_at=? WHERE number=?",
-                (due + interval, number),
-            )
-        else:
-            db.execute(
-                "UPDATE schedules SET status='finished',prompt=NULL,next_at=NULL WHERE number=?",
-                (number,),
-            )
-        session = uuid4().hex
-        db.execute(
-            """INSERT INTO schedule_runs(schedule_number,due_at,session_id,status)
-                      VALUES (?,?,?,'running')""",
-            (number, due, session),
-        )
-        db.execute(
-            "INSERT INTO schedule_notices(workspace,session_id) VALUES(?,?)",
-            (project, session),
-        )
-        return prompt, session, access
-
-
 def validate_number(number: int) -> None:
     if type(number) is not int or not 0 < number < 1 << 63:
         raise ValueError("请输入有效计划编号")
@@ -181,7 +269,22 @@ def validate_number(number: int) -> None:
 
 def _change(number: int, status: str, home: Path, workspace: Path) -> Schedule:
     validate_number(number)
+    project = str(workspace.resolve())
     with open_state(home) as db, new_transaction(db, write=True):
+        if status == "active" and (
+            pending := db.execute(
+                """SELECT t.number FROM schedule_runs r JOIN schedules s ON s.number=r.schedule_number
+                JOIN run_events e ON e.session_id=r.session_id AND e.kind='turn.started'
+                JOIN task_checkpoints t ON t.turn_id=e.turn_id
+                JOIN task_snapshots c ON c.turn_id=t.turn_id
+                WHERE s.number=? AND s.workspace=? AND r.status='review'
+                AND (c.expires>? OR t.status IN ('running','waiting')) LIMIT 1""",
+                (number, project, time()),
+            ).fetchone()
+        ):
+            raise ValueError(
+                f"上次执行还在等待确认。请先 /task resume {pending[0]} 或 /task discard {pending[0]}"
+            )
         row = db.execute(
             f"""UPDATE schedules SET status=:status,
                    prompt=CASE WHEN :status!='cancelled' THEN prompt END,
@@ -189,10 +292,12 @@ def _change(number: int, status: str, home: Path, workspace: Path) -> Schedule:
                 WHERE number=:number AND workspace=:workspace
                   AND status IN ('active','paused') AND status!=:status
                 RETURNING {_FIELDS}""",
-            {"status": status, "number": number, "workspace": str(workspace.resolve())},
+            {"status": status, "number": number, "workspace": project},
         ).fetchone()
         if not row:
             raise ValueError("当前项目没有该计划或状态已变化，请查看 /schedule list")
+        if status == "cancelled":
+            db.execute("DELETE FROM schedule_files WHERE number=?", (number,))
         return _plan(row)
 
 
@@ -219,5 +324,11 @@ def schedule_detail(
                 (number, str(workspace.resolve())),
             ).fetchone()
             if row:
-                return _plan(row[:-1]), row[-1]
+                plan, prompt = _plan(row[:-1]), row[-1]
+                if plan.kind == "file_task" and prompt:
+                    (path,) = db.execute(
+                        "SELECT path FROM schedule_files WHERE number=?", (number,)
+                    ).fetchone()
+                    prompt = f"{path} · {prompt}"
+                return plan, prompt
     raise ValueError("当前项目没有该计划")

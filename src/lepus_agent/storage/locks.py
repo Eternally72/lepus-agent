@@ -5,13 +5,23 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import FileLock, Timeout, lock_descriptor, unlock_descriptor
 
 
 def lock_held(home: Path, name: str) -> bool:
     """Observe an existing local lock. Never create a profile or truncate the file."""
     try:
         file = home / "locks" / f"{name}.lock"
+        if os.name == "nt":
+            # A crashed Windows process leaves its marker behind. Only the OS
+            # lock establishes ownership. Never create, truncate or delete it.
+            if file.is_symlink() or file.is_junction():
+                return True
+            with file.open("rb") as marker:
+                if not lock_descriptor(marker.fileno(), blocking=False):
+                    return True
+                unlock_descriptor(marker.fileno())
+                return False
         if os.name != "posix":
             return file.exists()
         import fcntl

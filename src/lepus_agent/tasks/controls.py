@@ -50,3 +50,20 @@ def resolve_task(
             "UPDATE task_checkpoints SET last_event=?,status='paused' WHERE number=?",
             (position, number),
         )
+
+
+def record_task_feedback(
+    number: int, rating: str | None, *, home: Path, workspace: Path
+) -> None:
+    """Rate the result without changing the conversation, permissions or tool receipts."""
+    if type(number) is not int or not 0 < number < 1 << 63:
+        raise ValueError("请输入有效任务编号")
+    if rating not in ("helpful", "unhelpful", None):
+        raise ValueError("任务评价应为 helpful、unhelpful 或 None")
+    with open_state(home) as db, new_transaction(db, write=True):
+        if not db.execute(
+            """UPDATE task_checkpoints SET feedback=? WHERE workspace=? AND number=?
+               AND status='completed'""",
+            (rating, str(workspace.resolve()), number),
+        ).rowcount:
+            raise ValueError("只能评价当前项目中已保存回答的任务")

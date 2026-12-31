@@ -138,11 +138,21 @@ def arguments(
                 ):
                     continue
                 yield ref, f"技能 v{version} · {'已启用' if enabled else '未启用'}"
-        case ("/tasks",) | ("/task", "resume" | "pause" | "resolve" | "discard"):
+        case ("/task", "feedback", number) if re.fullmatch(
+            r"#?[1-9][0-9]{0,18}", number
+        ):
+            yield "helpful", "任务有帮助"
+            yield "unhelpful", "任务无帮助，暂停使用这次示范"
+            yield "clear", "清除本次任务评价"
+        case ("/tasks",) | (
+            "/task",
+            "resume" | "pause" | "resolve" | "discard" | "feedback",
+        ):
             action = path[-1]
             for task in list_tasks(home=home, workspace=workspace, limit=40):
                 if (
                     action == "/tasks"
+                    or (action == "feedback" and task.status == "completed")
                     or task.resumable
                     and (
                         (action == "pause" and task.action == "wait")

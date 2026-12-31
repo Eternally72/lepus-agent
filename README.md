@@ -65,6 +65,20 @@ lepus-tui --session atlas
 
 下次在同一目录运行 `lepus`，会自动回到上次选中的会话。用 `lepus --new` 或 `lepus-tui --new` 另开对话。[新会话](assets/terminal/start-ink.png)开头显示当前模型和工作目录，随对话滚动。[CLI](assets/terminal/cli-ink.png) 保留终端滚动记录，TUI 将输入框固定在底部。按 `F1` 查看快捷键，输入框为空时按 `/` 查找命令。TUI 还可以按 `F2` 切换主题。
 
+## 让 Lepus 在后台等你
+
+[从 GitHub 安装](docs/install.md#从-github-安装)后，在项目目录里试试一个无需模型的提醒。
+
+```sh
+lepus remind 30m 起来走走
+lepus runtime start
+lepus runtime status
+```
+
+可以关掉聊天终端。半小时后回到同一项目，运行 `lepus inbox` 查看本地通知。用 `lepus runtime sleep 2h` 暂停调度两小时，`lepus runtime wake` 提前唤醒，`lepus runtime stop` 停止。电脑关机或 WSL 退出后需重新启动调度器。
+
+调度器会处理该项目的所有到期计划。提醒和文件变动通知不使用模型，自动分析需使用[后台模型](docs/usage.md#账户和后台模型)。[日历、文件监控和审批](docs/usage.md#定时执行) · [运行与验收](docs/personal-runtime.md)
+
 ## 常用命令
 
 在对话中输入 `/` 查找命令，按 `Tab` 补全。输入 `/记忆` 等中文关键词也能查找。
@@ -76,8 +90,10 @@ lepus-tui --session atlas
 | [搜索并查看网页链接](docs/usage.md#搜索与桌面启动) | `/search Python asyncio 中文文档` |
 | [在 Windows 或 WSL 中打开应用](docs/usage.md#搜索与桌面启动) | `/open vscode` |
 | [查看任务进度和检查点](docs/usage.md#任务状态与检查点) | `/tasks` |
-| [安排一次跟进，确认后在同一项目运行调度器](docs/usage.md#让-lepus-稍后跟进) | “15 分钟后检查 TODO.md” → `/schedule watch` |
-| [查看定时执行的结果和失败通知](docs/usage.md#结果收件箱) | `/inbox` |
+| [给任务结果打分](docs/usage.md#任务状态与检查点) | `/task feedback 3 unhelpful` |
+| [提醒与跟进](docs/usage.md#让-lepus-稍后跟进) | “每个工作日早上八点半提醒我看日历” 或 “15 分钟后检查 TODO.md” |
+| [文件发生变化时收到通知](docs/usage.md#文件变动) | `/schedule on-change 10m TODO.md` |
+| [查看执行结果和待确认操作](docs/usage.md#结果收件箱) | `/inbox`、`/inbox pending` |
 | [查看记忆](docs/session-memory.md) | `/memory index`、`/summary`、`/profile edit` |
 | 在本地核对原话 | `/history 关键词` |
 | [把最近一轮问答保存为技能草稿](docs/skills.md#创建技能草稿) | `/learn --turns last` |

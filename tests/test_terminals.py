@@ -418,6 +418,69 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.provider = connect.return_value.__aenter__.return_value
         self.provider.complete = self.complete
 
+    async def test_tui_accepts_next_turn_before_learning_and_keeps_receipts_separate(
+        self,
+    ):
+        release = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def observe(db, home, workspace, events, prompt, *args, **kwargs):
+            if prompt == "第一轮":
+                await release.wait()
+                events.emit("skill.observation_skipped")
+                finished.set()
+
+        self.complete.side_effect = [
+            AssistantMessage("第一答"),
+            AssistantMessage("第二答"),
+        ]
+        app = LepusApp(Conversation("two-turns"))
+        with patch("lepus_agent.application.agent.after_turn", observe):
+            async with app.run_test() as pilot:
+                for question in ("第一轮", "第二轮"):
+                    app.editor.load_text(question)
+                    await pilot.press("enter")
+                    for _ in range(40):
+                        if app.turn is None:
+                            break
+                        await pilot.pause(0.02)
+                    self.assertIsNone(app.turn)
+                self.assertEqual(
+                    app.chat.history,
+                    [
+                        ("user", "第一轮"),
+                        ("assistant", "第一答"),
+                        ("user", "第二轮"),
+                        ("assistant", "第二答"),
+                    ],
+                )
+                events = app.chat.events.copy()
+                release.set()
+                await asyncio.wait_for(finished.wait(), 2)
+                self.assertEqual(app.chat.events, events)
+                self.assertEqual(len({event.turn_id for event in events}), 1)
+
+    async def test_closing_interactive_chat_cancels_optional_work_after_commit(self):
+        finished = asyncio.Event()
+
+        async def observe(*args, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                finished.set()
+
+        self.complete.return_value = AssistantMessage("已保存")
+        with patch("lepus_agent.application.agent.after_turn", observe):
+            app = LepusApp(Conversation("quit"))
+            async with app.run_test() as pilot:
+                app.editor.load_text("问候")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.chat.history[-1], ("assistant", "已保存"))
+                self.assertIsNone(app.turn)
+            self.assertTrue(finished.is_set())
+        self.assertEqual(Conversation("quit").history, app.chat.history)
+
     def test_cli_history_and_usage_are_local_even_without_credentials(self):
         from lepus_agent.api import TokenUsage
 
@@ -933,6 +996,56 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.complete.await_count, 3)
         self.assertEqual(len(list_sessions(self.home)), 1)
         self.assertIn("已完成", run("/tasks 1"))
+
+    async def test_tui_inbox_inspects_and_resumes_a_schedule_without_hijacking_current_chat(
+        self,
+    ):
+        from datetime import UTC, datetime
+
+        from lepus_agent import api
+        from tests.test_general_tools import Scenario
+
+        scope = {"workspace": Path.cwd(), "home": self.home}
+        grants = api.tool_grants("workspace,web")
+        api.create_schedule(
+            "查日历", at=datetime(2000, 1, 1, tzinfo=UTC), review=True, **scope
+        )
+        model = Scenario(("web_fetch", {"url": "https://example.org/calendar"}))
+        [run] = await api.run_due_schedules(
+            model, **scope, policy=api.ToolPolicy(grants)
+        )
+        self.assertEqual(run.status, "review")
+        self.complete.return_value = AssistantMessage("周四放假")
+        chat = Conversation("current", grants)
+        chat.select("current")
+        app = LepusApp(chat)
+        with patch(
+            "lepus_agent.tools.web._fetch", new=AsyncMock(return_value="Thursday")
+        ) as fetch:
+            async with app.run_test() as pilot:
+                app.editor.load_text("/inbox 1")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn("等待本人确认", app.screen.text)
+                self.assertIn("核对", app.screen.question)
+                await pilot.press("y")
+                for _ in range(40):
+                    if isinstance(app.screen, Approval):
+                        break
+                    await pilot.pause(0.025)
+                self.assertIsInstance(app.screen, Approval)
+                self.complete.assert_not_awaited()
+                fetch.assert_not_awaited()
+                await pilot.press("y")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertEqual(
+                    (app.chat.session_id, app.chat.history), ("current", [])
+                )
+                self.assertEqual(Conversation(None, grants).session_id, "current")
+                self.assertIn("周四放假", api.read_schedule_notice(1, **scope).answer)
+                fetch.assert_awaited_once()
+                self.complete.assert_awaited_once()
 
     async def test_tui_resumes_with_original_session_and_no_commands_in_history(self):
         self.complete.side_effect = [

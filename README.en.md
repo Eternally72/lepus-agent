@@ -67,6 +67,20 @@ The GitHub version [streams replies](docs/usage.md#开始对话) and shows each 
 
 Next time you run `lepus` in the same directory, it opens the last selected session. Use `lepus --new` or `lepus-tui --new` to start a [new conversation](assets/terminal/start-ink.png). The model and working directory scroll away with the first messages. The [CLI](assets/terminal/cli-ink.png) keeps your terminal’s scrollback. The TUI keeps the prompt at the bottom. Press `F1` for shortcuts or `/` at an empty prompt to find commands. In the TUI, press `F2` to switch themes.
 
+## Leave a reminder running
+
+[Install the GitHub version](docs/install.md#从-github-安装) and run these commands in the project directory. Local reminders need no model credentials.
+
+```sh
+lepus remind 30m "Take a short walk"
+lepus runtime start
+lepus runtime status
+```
+
+You can close the chat terminal. Run `lepus inbox` in the same project to read local notifications. Use `lepus runtime sleep 2h` to pause automatic checks, `lepus runtime wake` to resume early, and `lepus runtime stop` to stop the worker. Restart the worker after shutting down your computer or WSL.
+
+The worker handles **all due plans in this project**. Run `lepus schedule list` to check them first. Model tasks can use your [background model](docs/usage.md#账户和后台模型) and consume quota. See the [scheduling guide](docs/usage.md#定时执行) for calendar rules, file changes and approvals.
+
 ## Everyday commands
 
 Type `/` to see available commands. Press `Tab` to cycle through matches.
@@ -78,8 +92,10 @@ Type `/` to see available commands. Press `Tab` to cycle through matches.
 | [Search the web and get links](docs/usage.md#搜索与桌面启动) | `/search Python asyncio` |
 | [Open an app on Windows or WSL](docs/usage.md#搜索与桌面启动) | `/open vscode` |
 | [Check task progress](docs/usage.md#任务状态与检查点) | `/tasks` |
-| [Approve a one-time check and run the scheduler in the same project](docs/usage.md#让-lepus-稍后跟进) | “Check TODO.md in 15 minutes” → `/schedule watch` |
-| [Read scheduled results and failure notices](docs/usage.md#结果收件箱) | `/inbox` |
+| [Rate a result](docs/usage.md#评价结果) | `/task feedback 3 unhelpful` |
+| [Arrange a reminder or a check](docs/usage.md#让-lepus-稍后跟进) | “Remind me every weekday at 08:30” or “Check TODO.md in 15 minutes” |
+| [Get a local notice when a file changes](docs/usage.md#文件变动) | `/schedule on-change 10m TODO.md` |
+| [Read scheduled results or pending approvals](docs/usage.md#结果收件箱) | `/inbox`, `/inbox pending` |
 | [Inspect memory](docs/session-memory.md) | `/memory index`, `/summary`, `/profile edit` |
 | Check the original wording locally | `/history keyword` |
 | [Draft a skill from the last exchange](docs/skills.md#创建技能草稿) | `/learn --turns last` |

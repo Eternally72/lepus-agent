@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
-from lepus_agent.core.context import DEFAULT_BUDGET, ContextBudget
+from lepus_agent.core.context import DEFAULT_BUDGET, DEFAULT_MAX_STEPS, ContextBudget
 from lepus_agent.memory.policy import DEFAULT_POLICY, MemoryPolicy
 from lepus_agent.observability.limits import TokenLimits
 from lepus_agent.observability.pricing import ModelPrice
@@ -141,7 +141,7 @@ class Settings:
     output_parameter: str = "max_completion_tokens"
     memory: MemoryPolicy = DEFAULT_POLICY
     skills: SkillPolicy = DEFAULT_SKILL_POLICY
-    max_steps: int = 3
+    max_steps: int = DEFAULT_MAX_STEPS
     record_runs: bool = False
     price: ModelPrice | None = None
     limits: TokenLimits | None = None
@@ -195,7 +195,7 @@ class Settings:
         )
         budget = context_budget(values)
         try:
-            max_steps = int(values.get("LEPUS_MAX_STEPS") or "3")
+            max_steps = int(values.get("LEPUS_MAX_STEPS") or DEFAULT_MAX_STEPS)
         except ValueError as exc:
             raise ValueError("LEPUS_MAX_STEPS 应为正整数") from exc
         parameter = values.get("LEPUS_OUTPUT_PARAMETER") or "max_completion_tokens"
