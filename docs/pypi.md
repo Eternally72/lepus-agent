@@ -31,6 +31,10 @@ lepus-tui --session guide
 
 按 `Ctrl+T` 核对工具读取的文件和原文。输入 `/` 浏览命令，按 `Tab` 补全。用 `/learn --turns last` 将这轮问答保存为本地技能草稿。
 
+## 提醒和计划
+
+在工作目录运行 `lepus remind 30m 起身活动`，再用 `lepus runtime start` 开启后台调度。用 `lepus inbox` 查看本地通知，`lepus runtime stop` 停止。启动后会检查本项目所有到期计划。本地提醒不调用模型，自动分析可能消耗额度。详见[日历、文件变动与审批](https://github.com/Eternally72/lepus-agent/blob/main/docs/usage.md#定时执行)。
+
 ## 本地数据和模型请求
 
 API 密钥和 ChatGPT 授权分别保存在 `~/.lepus/.env` 和 `~/.lepus/.env.chatgpt.json`。两者均为本地明文，切勿分享。会话和记忆保存在 `~/.lepus/state.db`。模型服务会收到问题和选入上下文的项目说明、历史、记忆、技能与工具结果。

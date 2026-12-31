@@ -25,7 +25,10 @@ uv run --locked python tests/scenarios/memory_evidence.py
 uv run --locked python tests/scenarios/memory_concurrency.py
 uv run --locked python tests/scenarios/performance.py
 uv run --locked python tests/scenarios/runtime_observability.py
+uv run --locked python tests/scenarios/personal_runtime.py
 ```
+
+[跨月回放](personal-runtime.md#复现验收)使用模拟响应和临时资料库。需要验证模型是否选对工具时，可按该页步骤主动运行前台订阅小测。离线检查和 CI 不执行真实模型请求。
 
 性能测试在本地记录耗时，比较前后结果时保持机器、解释器和输入相同。排查会话恢复、模型拒收和并发占用时，可以单独运行这些测试。
 
@@ -64,7 +67,7 @@ sha256sum "$out"/*.whl "$out"/*.tar.gz
 
 检查还会搜索当前环境与仓库 `.env` 中长度至少为 8 的 `LEPUS_API_KEY`。发布前仍应检查是否有其他敏感信息。
 
-脚本会在独立环境中安装 wheel，清除继承的模型配置，在空工作区验证 `lepus`、`lepus-tui`、`lepus-memory` 和 `lepus-skill`。随后使用本地回调、临时签发的测试身份和模拟服务，验证安装版 CLI 和 TUI 可以登录、选模型、查看用量及退出，无需真实账户。单独检查已有 wheel 可以使用以下命令。
+脚本会在独立环境中安装 wheel，清除继承的模型配置，在空工作区验证 `lepus`、`lepus-tui`、`lepus-memory` 和 `lepus-skill`。随后核对无密钥提醒只投递一次、不会创建聊天轮次，再使用本地回调、临时签发的测试身份和模拟服务，验证安装版 CLI 和 TUI 可以登录、选模型、查看用量及退出，无需真实账户。单独检查已有 wheel 可以使用以下命令。
 
 ```sh
 uv build --wheel

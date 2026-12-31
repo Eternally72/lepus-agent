@@ -142,6 +142,10 @@ task = api.read_task(number=1, **scope)  # 不存在或属于其他项目时返�
 
 `turn_id` 可关联本轮事件。`run_number` 仅在对应运行诊断可用时返回。`checkpoints` 为按提交顺序排列的事件类型、步骤和时间。`receipts` 按工具真正启动的顺序排列，`event_id` 是启动事件编号。`outcome=unknown` 表示没有收到终态。`change` 指示沙箱提案的最新状态，可能为 `pending`、`applied`、`discarded`、`undone`、`uncertain` 或 `None`。`uncertain` 需先使用 `await api.review_sandbox("check", **scope)` 核对文件，确认后调用 `await api.review_sandbox("reconcile", confirm=review, **scope)` 更新记录。
 
+任务的 `outcome` 描述已有记录能支持的[结果判断](personal-runtime.md#如何理解任务结果)，与单次工具的 `receipt.outcome` 分开。已保存的回答可能是 `unmet` 或 `blocked`。沙箱写回或撤销后重新读取任务，可以得到更新后的判断。
+
+使用 `api.record_task_feedback(3, "unhelpful", **scope)` 排除本次示范。仅接受当前项目中已保存回答的任务。传入 `"helpful"` 记录正面评价，传入 `None` 清除。重新读取 `task.feedback` 查看当前值。评价不提供写权限，也不会自动发布技能或工作流。
+
 ### 可恢复任务
 
 `run_agent(..., resumable=True)` 开启[本地暂存](usage.md#暂停和恢复长任务)。由受信宿主在另一进程、界面回调或事件监听中调用 `api.request_pause(number, **scope)`。任务在安全边界抛出 `api.TaskPaused`，异常的 `number` 是原任务编号。强制取消和模型故障仍抛出原异常，检查 `list_tasks` 判断能否继续。
@@ -216,15 +220,56 @@ async def example():
 asyncio.run(example())
 ```
 
-- `create_schedule(prompt, at=..., interval_seconds=..., **scope)` 要求带时区的 `datetime`。省略间隔只执行一次，周期接受 60 至 31,536,000 的整数秒。`list_schedules(**scope)` 返回当前项目的 `Schedule` 列表，包含 `number`、`status`、`next_at` 和 `interval_seconds`，不含问题正文。
-- `pause_schedule`、`resume_schedule`、`cancel_schedule` 接收计划编号和 `**scope`，返回更新后的计划。状态为 `active`、`paused`、`cancelled` 或 `finished`。最后两种不能重新启用。暂停和取消只影响尚未领取的触发。
-- `run_due_schedules(provider, **scope)` 串行执行本批到期计划，返回 `ScheduleRun` 列表。没有可领取项或其他调度器持有项目锁时返回空列表。可传 `now` 提供 Unix 秒时钟。可用 `policy`、`limits`、`max_steps`、`detect_loops`、`budget`、`memory_policy`、`skill_policy`、`on_event`、`record_runs` 和 `price` 复用宿主策略。无人值守时忽略交互审批回调，保留已有记忆的读取策略和技能激活策略，强制关闭记忆写入与技能学习。宿主传入的策略对象不变。
-- `list_schedule_runs(number, **scope)` 默认按时间倒序返回最近 10 次触发，`limit` 范围为 1～100。`schedule_number` 表示计划，`due_at` 为本次计划触发时刻，`task_number` 关联原任务，尚未建立任务时为 `None`。`status` 可为 `running`、`completed`、`blocked`、`failed`、`cancelled` 或 `interrupted`。`blocked` 表示 Token 配额阻止了模型请求。
-- `schedule_result(number, **scope)` 读取该计划最近一次触发的回答。传 `task_number` 可查看指定执行。当前项目中找不到对应回答时抛出 `ValueError`。后续续聊不会改变原回答。`completed` 仅代表回答已提交，具体操作请检查 `Task.verification`。
-- `list_schedule_notices(**scope)` 按通知编号从新到旧返回当前项目的未读 `ScheduleNotice`。每条包含 `number`、`unread` 和对应的 `run`，列表中 `answer` 为空。默认 `limit=20`，接受 1～100。传 `unread_only=False` 包含已读，传 `before=编号` 向前翻页。
-- `read_schedule_notice(number, **scope)` 读取该通知对应的原始回答。无回答时 `answer` 为 `None`，可查看 `run.status`。默认只读。使用 `mark_read=True` 可同时确认已读，重复确认无副作用。任务仍在执行、编号不存在或不属于当前项目时抛出 `ValueError`。
+### 本地提醒和持续运行
 
-`Schedule.followup` 标记经用户确认的单次跟进。要允许模型提出跟进，在 `run_agent` 传入 `api.ToolPolicy(api.tool_grants("workspace,schedule"), confirm=confirm)`。在可信界面按纯文本展示 `call.target`，由用户核对完整任务与时间。缺少确认回调时不提供 `schedule_followup`。默认的 Python 工具集保持不变。
+下面用同一个时钟检查工作日提醒。只需时间和本地 SQLite。
+
+```python
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from lepus_agent import api
+
+
+async def demo():
+    with TemporaryDirectory() as folder:
+        scope = {"home": Path(folder) / "profile", "workspace": Path(folder)}
+        start = datetime(2030, 4, 21, 10, tzinfo=UTC)  # 周日
+        plan = api.create_reminder(
+            "看日历", at=start, max_runs=2,
+            calendar=api.Daily("08:30", "Asia/Shanghai", weekdays=True),
+            **scope,
+        )
+        assert plan.next_at == datetime(2030, 4, 22, 0, 30, tzinfo=UTC)
+        runs = await api.run_due_schedules(now=plan.next_at.timestamp, **scope)
+        assert runs[0].status == "reminded" and runs[0].task_number is None
+        notice, = api.list_schedule_notices(**scope)
+        assert api.read_schedule_notice(notice.number, **scope).answer == "看日历"
+        assert api.runtime_status(**scope).active_plans == 1
+
+
+asyncio.run(demo())
+```
+
+- `await api.serve_runtime(provider, **scope)` 持续检查，直至收到停止请求或宿主取消。Provider 和事件循环由宿主管理。省略 Provider 时只投递本地提醒和本地文件通知。测试可传 `now` 和异步的 `wait(seconds)`。
+- `api.runtime_status(**scope)` 只读，返回 `state`、`busy`、`heartbeat`、`wake_at`、`active_plans`、`paused_plans`、`next_at`、`unread`。可从另一协程或进程调用 `api.sleep_runtime(until=..., **scope)`、`api.wake_runtime(**scope)`、`api.stop_runtime(**scope)`。省略 `until` 持续休眠，传入时需带时区。停止和休眠只约束自动领取。
+- `create_reminder(text, at=..., **scope)` 和 `create_schedule(...)` 可传 `calendar=api.Daily("08:30", zone="local", weekdays=False)`，首个触发时间不会早于 `at`。`calendar` 和 `interval_seconds` 二选一。周期计划可传 `max_runs=1` 到 `10000`，用 `Schedule.remaining` 看剩余次数。
+- `api.create_file_watch("进度.md", at=start, interval_seconds=300, **scope)` 记录文件摘要。有变化才通知，未变化不扣次数。传 `question` 后会允许模型在触发时读取该文件快照。传入 `policy` 限制创建时的读取，调度时还会按执行策略复核。读取失败暂停。详见[文件变动](usage.md#文件变动)。
+- `api.create_schedule(..., review=True)` 为允许的网页工具和工作流保留待确认任务。收到 `run.status == "review"` 后在交互环境调用 `api.resume_task(run.task_number, provider, policy=policy, **scope)`。需提供 `policy.confirm`，工具仍受本次执行开始时和当前权限共同限制。忽略或放弃不会代为批准。
+
+### 计划和结果查询
+
+- `create_schedule(prompt, at=..., interval_seconds=..., **scope)` 要求带时区的 `datetime`。省略间隔与日历只执行一次，周期接受 60 至 31,536,000 的整数秒。`list_schedules(**scope)` 返回当前项目的 `Schedule` 列表，包含 `number`、`status`、`next_at` 和 `interval_seconds`，不含问题正文。
+- `pause_schedule`、`resume_schedule`、`cancel_schedule` 接收计划编号和 `**scope`，返回更新后的计划。状态为 `active`、`paused`、`cancelled` 或 `finished`。最后两种不能重新启用。暂停和取消只影响尚未领取的触发。
+- `run_due_schedules(provider, **scope)` 串行执行本批到期计划，返回 `ScheduleRun` 列表。没有可领取项或其他调度器持有项目锁时返回空列表。可传 `now` 提供 Unix 秒时钟。省略 Provider 时只处理本地工作。此函数默认每个任务最多 3 步，终端和 `api.run_agent` 默认 6 步。可用 `policy`、`limits`、`max_steps`、`detect_loops`、`budget`、`memory_policy`、`skill_policy`、`on_event`、`record_runs` 和 `price` 复用宿主策略。无人值守时忽略交互审批回调，保留已有记忆的读取策略和技能激活策略，强制关闭记忆写入与技能学习。宿主传入的策略对象不变。
+- `list_schedule_runs(number, **scope)` 默认按时间倒序返回最近 10 次触发，`limit` 范围为 1～100。`schedule_number` 表示计划，`due_at` 为本次计划触发时刻，`task_number` 关联原任务，尚未建立任务时为 `None`。`status` 可为 `running`、`completed`、`blocked`、`failed`、`cancelled` 或 `interrupted`。`blocked` 表示 Token 配额阻止了模型请求。`reminded`、`changed`、`inaccessible` 对应提醒、文件变动与文件不可读。等待确认的任务可能是 `review`、`discarded` 或 `expired`。`run.outcome` 保留回答提交时的判断。
+- `schedule_result(number, **scope)` 读取该计划最近一次触发的回答或本地通知。传 `task_number` 可查看指定执行。当前项目中找不到对应回答时抛出 `ValueError`。后续续聊不会改变原回答。`completed` 仅代表回答已提交，具体操作请检查 `Task.verification`。
+- `list_schedule_notices(**scope)` 按通知编号从新到旧返回当前项目的未读 `ScheduleNotice`。每条包含 `number`、`unread` 和对应的 `run`，列表中 `answer` 为空。默认 `limit=20`，接受 1～100。传 `unread_only=False` 包含已读，传 `before=编号` 向前翻页。要获取所有仍待处理的审批，传 `review_only=True, unread_only=False` 并按需翻页。
+- `read_schedule_notice(number, **scope)` 读取该通知对应的原始回答或本地投递内容。无回答时 `answer` 为 `None`，可查看 `run.status`。默认只读。使用 `mark_read=True` 可同时确认已读，重复确认无副作用。任务仍在执行、编号不存在或不属于当前项目时抛出 `ValueError`。
+
+`Schedule.followup` 标记经用户确认的模型提议。`schedule_followup` 的 `mode=check` 只允许一次只读检查，`mode=reminder` 可申请单次提醒或带时区、次数的日历提醒。要允许模型提出跟进，在 `run_agent` 传入 `api.ToolPolicy(api.tool_grants("workspace,schedule"), confirm=confirm)`。在可信界面按纯文本展示 `call.target`，由用户核对完整任务与时间。缺少确认回调时不提供 `schedule_followup`。默认的 Python 工具集保持不变。
 
 执行时由宿主再次传入本轮可用的 `policy`、`memory_policy` 和 `skill_policy`。跟进使用两次授权的交集，工作区身份已变或授权记录无效时本次执行失败。相同轮次内重复的请求不会生成第二个计划。计划时间统一返回 UTC。终端调度、暂停和重启行为见[定时执行](usage.md#定时执行)。
 
