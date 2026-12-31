@@ -21,6 +21,8 @@ PR 和主分支推送触发离线检查。版本标签、手动 CI 和发布工�
 ## 本地诊断
 
 ```sh
+uv run --locked python tests/scenarios/memory_evidence.py
+uv run --locked python tests/scenarios/memory_concurrency.py
 uv run --locked python tests/scenarios/performance.py
 uv run --locked python tests/scenarios/runtime_observability.py
 ```

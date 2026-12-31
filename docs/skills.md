@@ -274,7 +274,7 @@ lepus '$global/project-guide 请阅读 README.md'
 
 检索只使用本轮问题，范围为当前项目和全局库中已启用的技能。名称、别名、描述、适用条件、正文和分类均可用于匹配。索引和排序在本地完成。开启自动模式后，候选名称与简介可能发给模型，只有选中的技能会发送正文。自动选择受工具权限和上下文预算约束，空间不足时跳过。
 
-从[对话教学](skill-learning.md#在对话里教步骤)生成的技能会保留场景名称。提到“交接日报”可以让模型看到候选简介，单凭这个标签不会自动载入全文。如果词法检索没有命中且已安装[本地 MiniLM](session-memory.md#本地-minilm)，还会在本项目最近的 64 项已启用学习技能中找相近说法。模型缺失或不可用时跳过这一步，不下载权重。语义匹配也只提供简介，模型可以决定是否查看步骤。
+从[对话教学](skill-learning.md#在对话里教步骤)生成的技能会保留场景名称。提到“交接日报”可以让模型看到候选简介，单凭这个标签不会自动载入全文。如果词法检索没有命中且已安装[本地 MiniLM](#本地-minilm)，还会在本项目最近的 64 项已启用学习技能中找相近说法。模型缺失或不可用时跳过这一步，不下载权重。语义匹配也只提供简介，模型可以决定是否查看步骤。
 
 可给英文技能单独维护中文触发短语。将下面的代码放在[本地注册](#本地注册)示例的 `with` 块内。
 
@@ -289,6 +289,18 @@ for hit in search_skills(registry, "请整理项目启动指南"):
 ```
 
 `set_local_aliases` 替换这项技能的本地别名列表，传入 `[]` 即可清空。原始 `SKILL.md`、文档别名和版本号保持不变。跨语言匹配依赖已有的词语或别名，词法检索可能漏掉未登记的同义表达。
+
+### 本地 MiniLM
+
+技能的语义匹配是可选功能。源码安装可执行 `uv sync --locked --extra semantic`，发布包可执行 `python -m pip install "lepus-agent[semantic]"`。将 `Xenova/paraphrase-multilingual-MiniLM-L12-v2` 的量化模型和分词器放在[资料目录](install.md#配置与数据目录)下。
+
+```text
+models/2c4055b12046f11709e9df2c122e59ffbdc2f900/
+├── onnx/model_quantized.onnx
+└── tokenizer.json
+```
+
+Lepus 核对[文件摘要](../src/lepus_agent/shared/embedding.py)后在本机 CPU 上生成向量。会话摘要和本地原文查找均使用 SQLite，无需安装此模型。
 
 ## 技能使用记录与反馈
 

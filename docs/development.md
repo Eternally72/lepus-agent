@@ -54,7 +54,7 @@ flowchart LR
 | --- | --- |
 | 交互和命令 | [CLI](../src/lepus_agent/lepus_cli/main.py) · [TUI](../src/lepus_agent/lepus_tui/app.py) · [命令补全](../src/lepus_agent/commands/completion.py) |
 | 提示和协议 | [提示组装](../src/lepus_agent/core/prompt.py) · [Chat Completions](../src/lepus_agent/provider/openai.py) · [ChatGPT 套餐和 Responses](../src/lepus_agent/provider/chatgpt/) |
-| 记忆 | [检索和写入](memory-architecture.md) · [候选](../src/lepus_agent/memory/read_plan.py) · [来源复核](../src/lepus_agent/memory/admission.py) · [证据顺序](../src/lepus_agent/memory/assembly.py) |
+| 记忆 | [存储与检索](memory-architecture.md) · [会话摘要](../src/lepus_agent/memory/digest.py) · [项目索引](../src/lepus_agent/memory/session_index.py) · [每步复核](../src/lepus_agent/memory/engine.py) · [本地原文查找](../src/lepus_agent/memory/transcript.py) |
 | 技能 | [注册与学习](skills-plan.md) · [选择与激活](../src/lepus_agent/skills/engine.py) · [版本](../src/lepus_agent/skills/store.py) |
 | 任务 | [检查点与恢复](../src/lepus_agent/tasks/) · [定时任务](../src/lepus_agent/schedules/) |
 | 诊断 | [追踪字段](observability.md) · [用量](../src/lepus_agent/provider/observed.py) · [配额](../src/lepus_agent/observability/limits.py) |
