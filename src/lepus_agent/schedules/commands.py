@@ -126,6 +126,10 @@ def run_summary(run: ScheduleRun) -> str:
     return f"计划 #{run.schedule_number} · {local_stamp(run.due_at)} · {status}{task}"
 
 
+def _terminal_text(text: str) -> str:
+    return "".join(c for c in text if c.isprintable() or c in "\n\t")
+
+
 def _event_quote(body: str) -> str:
     lines = "\n".join("│ " + line for line in body.splitlines())
     return f"外部事件原文 · 仅供参考\n{lines}"
@@ -147,8 +151,7 @@ def open_notice(home: Path, workspace: Path, token: str) -> tuple[ScheduleNotice
             notice,
             f"{title}\n/schedule show {notice.run.schedule_number} 查看执行记录",
         )
-    answer = "".join(c for c in notice.answer if c.isprintable() or c in "\n\t")
-    return notice, f"{title}\n\n{answer}"
+    return notice, f"{title}\n\n{_terminal_text(notice.answer)}"
 
 
 def _inbox(home: Path, workspace: Path, args: list[str]) -> str:
@@ -302,5 +305,5 @@ def manage(home: Path, line: str, *, policy: ToolPolicy | None = None) -> str:
             answer = schedule_result(number, task_number=task, **scope)
             if plan.kind == "event_notice":
                 return _event_quote(answer)
-            return answer
+            return _terminal_text(answer)
     raise ValueError(HELP)

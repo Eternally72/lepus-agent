@@ -133,6 +133,19 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
         self.complete.assert_awaited_once()
 
+    def test_event_result_is_plain_terminal_text_in_both_views(self):
+        self.complete.return_value = AssistantMessage(
+            "分析完成\x1b[0m\r\u202e\n两项通过"
+        )
+        self.cli("/schedule on-event build --then 检查状态")
+        self.cli("/event send build job-42 两项通过")
+        self.assertIn("已保存", self.cli("/schedule run")[1])
+        for command in ("/inbox 1", "/schedule result 1"):
+            output = self.cli(command)[1]
+            self.assertIn("分析完成", output)
+            self.assertIn("\n两项通过", output)
+            self.assertNotRegex(output, r"[\x1b\r\u202e]")
+
     def test_event_analysis_does_not_turn_external_text_into_a_user_session(self):
         self.cli("/schedule on-event checks --then 提取检查名")
         self.cli("/event send checks build-9 外部脚本内容")
