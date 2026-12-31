@@ -479,11 +479,11 @@ Python 默认 `MemoryPolicy(read="auto", write="explicit")`。收集新轮次时
 
 ### 用订阅检查 Lepus 记忆
 
-在本机主动发起记忆评测时，可以用 `api.memory_evaluation_provider(settings, model="gpt-6.2-sol", effort="low")` 打开一次评测连接。它与 `api.model_provider` 使用相同的异步上下文管理方式。可选思考强度为 `low` 和 `medium`。订阅须已登录，且模型必须出现在该账户返回的可用列表中。评测不会改写终端的模型选择或打开后台整理。
+在本机主动发起记忆或[个人助理评测](personal-runtime.md#可选的前台订阅小测)时，可以用 `api.evaluation_provider(settings, model="gpt-6.2-sol", effort="low")` 打开一次评测连接。原有脚本可以继续使用同一入口的旧名 `api.memory_evaluation_provider`。它与 `api.model_provider` 使用相同的异步上下文管理方式。可选思考强度为 `low` 和 `medium`。订阅须已登录，且模型必须出现在该账户返回的可用列表中。评测不会改写终端的模型选择或打开后台整理。
 
 认证沿用当前资料目录，评测数据应单独存放。调用 `api.run_agent` 或 `api.consolidate_memory` 时显式传入隔离的 `home` 和 `workspace`，避免引入日常记忆和项目说明。调用方应在发送公开样本前获得确认，并在整个试验中累计请求次数和用量。订阅服务不接受单次输出上限，预留值可能低于实际消耗。
 
-更换终端模型、切换账户或退出登录会使已有评测连接停止。收到 `api.SubscriptionLimitExceeded` 时应暂停派发并保存进度。用量可在 [ChatGPT 设置](https://chatgpt.com/settings/usage)查看。该入口仅供当前用户在 Lepus 内进行记忆评测，不提供通用转发服务。适用范围见[连接应用的使用条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)。
+更换终端模型、切换账户或退出登录会使已有评测连接停止。收到 `api.SubscriptionLimitExceeded` 时应暂停派发并保存进度。用量可在 [ChatGPT 设置](https://chatgpt.com/settings/usage)查看。该入口仅供当前用户在 Lepus 内评测自身的个人助理功能，不提供通用转发服务。适用范围见[连接应用的使用条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)。
 
 ### 接入新的订阅服务
 

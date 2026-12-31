@@ -59,7 +59,11 @@ from .provider.base import (
     TransientProviderError,
 )
 from .provider.openai import OpenAIProvider, openai_provider
-from .provider.runtime import memory_evaluation_provider, model_provider
+from .provider.runtime import (
+    evaluation_provider,
+    memory_evaluation_provider,
+    model_provider,
+)
 from .provider.streaming import StreamDelta
 from .schedules.alerts import (
     DesktopNotice,
@@ -235,6 +239,7 @@ __all__ = [
     "enqueue_event",
     "evaluate_skill_candidate",
     "evaluate_workflow",
+    "evaluation_provider",
     "event_status",
     "forget_summary",
     "generate_skill_candidate",

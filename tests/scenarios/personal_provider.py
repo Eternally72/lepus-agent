@@ -283,7 +283,7 @@ async def main():
     if not settings.subscription:
         raise ValueError("需要前台订阅。不会切换到 API。")
     logging.disable(logging.CRITICAL)
-    async with api.memory_evaluation_provider(
+    async with api.evaluation_provider(
         settings, model=args.model, effort="low"
     ) as provider:
         model = Meter(provider, 2 if args.calendar or args.events else 6)

@@ -167,7 +167,7 @@ class ChatGPTProvider:
     def web_search_provider(self) -> ChatGPTProvider:
         return ChatGPTProvider(self.client, self.model, search_only=True)
 
-    def for_memory_evaluation(self, model: str, effort: str) -> ChatGPTProvider:
+    def for_evaluation(self, model: str, effort: str) -> ChatGPTProvider:
         return ChatGPTProvider(self.client, model, effort=effort)
 
     async def complete(

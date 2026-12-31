@@ -44,13 +44,13 @@ class _BoundProvider:
 
 
 @asynccontextmanager
-async def memory_evaluation_provider(
+async def evaluation_provider(
     settings: Settings, *, model: str, effort: Literal["low", "medium"]
 ) -> AsyncIterator[ModelProvider]:
-    """Run an explicitly requested Lepus memory evaluation on the connected plan."""
+    """Run an explicitly requested Lepus evaluation on the connected plan."""
     plan = settings.subscription
     if plan is None or settings.background_request or settings.api_key:
-        raise ValueError("记忆评测需要已授权的前台订阅，不会切换到 API")
+        raise ValueError("Lepus 评测需要已授权的前台订阅，不会切换到 API")
     if effort not in ("low", "medium"):
         raise ValueError("评测思考强度只支持 low 或 medium")
     check_request(settings.home, plan, settings.model, background=False)
@@ -59,12 +59,16 @@ async def memory_evaluation_provider(
         raise ProviderError("评测模型未出现在当前订阅的可用模型列表中")
     # Reuse the normal grant lifecycle. Never persist a temporary model selection.
     async with model_provider(settings) as active:
-        factory = getattr(active.provider, "for_memory_evaluation", None)
+        factory = getattr(active.provider, "for_evaluation", None)
         if not callable(factory):
-            raise ProviderError("当前订阅尚未支持记忆评测")
+            raise ProviderError("当前订阅尚未支持前台评测")
         yield _BoundProvider(
             settings, plan, factory(model, effort), evaluation_model=model
         )
+
+
+# Keep the public entry used by existing memory benchmark runners.
+memory_evaluation_provider = evaluation_provider
 
 
 def subscription_search(provider: ModelProvider, trace: Trace) -> HostedSearch | None:

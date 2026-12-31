@@ -117,3 +117,13 @@ class EvaluationTests(ChatGPTCase, unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(api.ProviderError):
                 await provider.complete(self.messages)
         self.assertEqual(len(self.bodies), 1)
+
+    async def test_personal_agent_and_memory_use_the_same_foreground_grant(self):
+        async with api.evaluation_provider(
+            self.settings, model="experiment", effort="low"
+        ) as model:
+            self.assertIsNone(subscription_search(model, Trace(None, "local")))
+            await model.complete(self.messages)
+        self.assertEqual(len(self.bodies), 1)
+        self.assertEqual(self.bodies[0]["model"], "experiment")
+        self.assertEqual(api.Settings.load(terminal=True).model, "daily")
