@@ -92,14 +92,14 @@ def with_followup_status(
         "finished": "已结束",
     }
     lines = [
-        f"跟进 #{p.number} {states[p.status]} · /schedule show {p.number}"
+        f"{'提醒' if p.kind == 'reminder' else '跟进'} #{p.number} {states[p.status]} · /schedule show {p.number}"
         for p in plans
     ]
     if not plans:
         lines.append("本轮未登记跟进。")
     if any(p.status == "active" for p in plans):
         lines.append(
-            "请保持 /schedule watch 运行，或到点执行 /schedule run。结果见 /inbox。"
+            "用 /runtime start 开启后台调度，或保持 /schedule watch 运行。到点也可执行 /schedule run。结果见 /inbox。"
         )
     return _answer(result, result.answer + "\n\n" + "\n".join(lines))
 

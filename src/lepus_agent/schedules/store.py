@@ -24,22 +24,27 @@ class Schedule:
     followup: bool = False
     kind: str = "agent"
     calendar: Daily | None = None
+    max_runs: int | None = None
+    remaining: int | None = None
 
 
 _COLUMNS = "number,status,next_at,interval_seconds"
 _PREVIOUS = _COLUMNS + ",followup_key IS NOT NULL"
-_FIELDS = _PREVIOUS + ",kind,calendar"
+_KINDS = _PREVIOUS + ",kind,calendar"
+_FIELDS = _KINDS + ",max_runs,remaining"
 
 
 def _fields(db: sqlite3.Connection) -> str:
     version = schema_version(db)
-    if version >= 70:
+    if version >= 74:
         return _FIELDS
-    return (_PREVIOUS if version >= 66 else _COLUMNS + ",0") + ",'agent',NULL"
+    if version >= 70:
+        return _KINDS + ",NULL,NULL"
+    return (_PREVIOUS if version >= 66 else _COLUMNS + ",0") + ",'agent',NULL,NULL,NULL"
 
 
 def _plan(row) -> Schedule:
-    number, status, due, interval, followup, kind, calendar = row
+    number, status, due, interval, followup, kind, calendar, max_runs, remaining = row
     return Schedule(
         number,
         status,
@@ -48,6 +53,8 @@ def _plan(row) -> Schedule:
         bool(followup),
         kind,
         Daily.load(calendar),
+        max_runs,
+        remaining,
     )
 
 
@@ -60,6 +67,7 @@ def create_schedule(
     interval_seconds: int | None = None,
     calendar: Daily | None = None,
     review: bool = False,
+    max_runs: int | None = None,
 ) -> Schedule:
     if type(review) is not bool:
         raise ValueError("review 应为布尔值")
@@ -71,6 +79,7 @@ def create_schedule(
         interval_seconds,
         calendar,
         "review" if review else "agent",
+        max_runs=max_runs,
     )
 
 
@@ -82,9 +91,19 @@ def create_reminder(
     workspace: Path,
     interval_seconds: int | None = None,
     calendar: Daily | None = None,
+    max_runs: int | None = None,
 ) -> Schedule:
     """Store a local message. It will never enter a model conversation."""
-    return _create(text, at, home, workspace, interval_seconds, calendar, "reminder")
+    return _create(
+        text,
+        at,
+        home,
+        workspace,
+        interval_seconds,
+        calendar,
+        "reminder",
+        max_runs=max_runs,
+    )
 
 
 def create_file_watch(
@@ -95,6 +114,7 @@ def create_file_watch(
     workspace: Path,
     interval_seconds: int = 300,
     question: str | None = None,
+    max_runs: int | None = None,
     policy: ToolPolicy | None = None,
 ) -> Schedule:
     """Start with the current contents as baseline. Only a future change can trigger."""
@@ -110,6 +130,7 @@ def create_file_watch(
         None,
         "file_task" if question is not None else "file_notice",
         watched,
+        max_runs=max_runs,
     )
 
 
@@ -122,7 +143,15 @@ def _create(
     calendar: Daily | None,
     kind: str,
     watched: WatchedFile | None = None,
+    *,
+    max_runs: int | None = None,
 ) -> Schedule:
+    if max_runs is not None and (
+        type(max_runs) is not int
+        or not 1 <= max_runs <= 10000
+        or (calendar is None and interval_seconds is None)
+    ):
+        raise ValueError("仅周期计划或文件监控可限制次数，范围为 1～10000")
     if calendar is not None and (
         not isinstance(calendar, Daily) or interval_seconds is not None
     ):
@@ -149,8 +178,8 @@ def _create(
         raise ValueError("触发时间超出范围") from exc
     with open_state(home) as db, new_transaction(db, write=True):
         row = db.execute(
-            f"""INSERT INTO schedules(workspace,prompt,status,next_at,interval_seconds,kind,calendar)
-                VALUES (?,?,'active',?,?,?,?) RETURNING {_FIELDS}""",
+            f"""INSERT INTO schedules(workspace,prompt,status,next_at,interval_seconds,kind,calendar,max_runs,remaining)
+                VALUES (?,?,'active',?,?,?,?,?,?) RETURNING {_FIELDS}""",
             (
                 str(workspace.resolve()),
                 prompt,
@@ -158,6 +187,8 @@ def _create(
                 interval_seconds,
                 kind,
                 calendar.pack() if calendar else None,
+                max_runs,
+                max_runs,
             ),
         ).fetchone()
         if watched:
@@ -175,17 +206,25 @@ def save_followup(
     task: str,
     due: datetime,
     key: str,
-    access: str,
+    access: str | None,
 ) -> int:
     """Persist a confirmed one-shot request once, including across turn recovery."""
     with new_transaction(db, write=True):
         row = db.execute(
             """INSERT INTO schedules(workspace,prompt,status,next_at,followup_turn,
-                                     followup_key,followup_access)
-               VALUES (?,?,'active',?,?,?,?)
+                                     followup_key,followup_access,kind)
+               VALUES (?,?,'active',?,?,?,?,?)
                ON CONFLICT(workspace,followup_turn,followup_key) WHERE followup_turn IS NOT NULL
                DO NOTHING RETURNING number""",
-            (str(workspace), task, due.timestamp(), turn_id, key, access),
+            (
+                str(workspace),
+                task,
+                due.timestamp(),
+                turn_id,
+                key,
+                access or "{}",
+                "reminder" if access is None else "agent",
+            ),
         ).fetchone()
         if row is None:
             raise ValueError("本轮已创建相同的跟进，未重复安排。请查看 /schedule list")

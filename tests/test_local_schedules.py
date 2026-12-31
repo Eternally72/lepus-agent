@@ -18,6 +18,95 @@ class LocalSchedules(unittest.IsolatedAsyncioTestCase):
         self.at = datetime(2030, 1, 4, 23, 0, tzinfo=UTC)
         self.model = Mock(complete=AsyncMock(return_value=api.AssistantMessage("完成")))
 
+    async def test_limited_work_cannot_reset_its_count_on_restart_or_catchup(self):
+        plan = api.create_schedule(
+            "查单", at=self.at, interval_seconds=60, max_runs=2, **self.scope
+        )
+        self.assertEqual((plan.max_runs, plan.remaining), (2, 2))
+        for elapsed in (600, 1200):
+            calls = await asyncio.gather(
+                *[
+                    api.run_due_schedules(
+                        self.model,
+                        now=(self.at + timedelta(seconds=elapsed)).timestamp,
+                        **self.scope,
+                    )
+                    for _ in range(2)
+                ]
+            )
+            self.assertEqual(sum(map(len, calls)), 1)
+            if elapsed == 600:
+                api.pause_schedule(plan.number, **self.scope)
+                resumed = api.resume_schedule(plan.number, **self.scope)
+                self.assertEqual((resumed.status, resumed.remaining), ("active", 1))
+        self.assertFalse(
+            await api.run_due_schedules(
+                self.model, now=lambda: self.at.timestamp() + 1800, **self.scope
+            )
+        )
+        self.assertEqual(self.model.complete.await_count, 2)
+        [done] = api.list_schedules(**self.scope)
+        self.assertEqual(
+            (done.remaining, done.next_at, done.status), (0, None, "finished")
+        )
+        self.assertEqual(len(api.list_schedule_runs(plan.number, **self.scope)), 2)
+        with self.assertRaises(ValueError):
+            api.resume_schedule(plan.number, **self.scope)
+        with api.open_state(self.scope["home"]) as db:
+            self.assertIsNone(db.execute("SELECT prompt FROM schedules").fetchone()[0])
+
+    async def test_daily_limited_reminders_and_empty_or_invalid_budgets(self):
+        for limit in (True, 0, -1, 10001, 2.5):
+            with self.assertRaises(ValueError):
+                api.create_schedule(
+                    "检查",
+                    at=self.at,
+                    interval_seconds=60,
+                    max_runs=limit,
+                    **self.scope,
+                )
+        with self.assertRaises(ValueError):
+            api.create_reminder("一次", at=self.at, max_runs=3, **self.scope)
+        reminder = api.create_reminder(
+            "三次",
+            at=self.at,
+            calendar=api.Daily("23:00", "UTC"),
+            max_runs=3,
+            **self.scope,
+        )
+        for n in (0, 1, 6, 7):
+            runs = await api.run_due_schedules(
+                now=(self.at + timedelta(days=n)).timestamp, **self.scope
+            )
+            self.assertEqual(len(runs), int(n < 7))
+        self.assertEqual(len(api.list_schedule_runs(reminder.number, **self.scope)), 3)
+        self.assertEqual(api.list_schedules(**self.scope)[0].status, "finished")
+
+    async def test_limits_count_failures_once_and_ignore_unchanged_polls(self):
+        path = self.scope["workspace"] / "计划.md"
+        path.write_text("v1")
+        api.create_file_watch(
+            path.name, at=self.at, interval_seconds=60, max_runs=1, **self.scope
+        )
+        api.create_schedule(
+            "模型工作", at=self.at, interval_seconds=60, max_runs=1, **self.scope
+        )
+        self.model.complete.side_effect = api.ProviderError("offline")
+        [run] = await api.run_due_schedules(
+            self.model, now=self.at.timestamp, **self.scope
+        )
+        self.assertEqual(run.status, "failed")
+        failed, watch = api.list_schedules(**self.scope)
+        self.assertEqual((failed.remaining, failed.status), (0, "finished"))
+        self.assertEqual(watch.remaining, 1)
+        path.write_text("v2")
+        [delivery] = await api.run_due_schedules(
+            self.model, now=lambda: self.at.timestamp() + 61, **self.scope
+        )
+        self.assertEqual(delivery.status, "changed")
+        self.assertEqual(api.list_schedules(**self.scope)[1].status, "finished")
+        self.model.complete.assert_awaited_once()
+
     async def test_one_time_delivery_without_model_or_synthetic_chat(self):
         plan = api.create_reminder("取快递", at=self.at, **self.scope)
         self.assertEqual(plan.kind, "reminder")

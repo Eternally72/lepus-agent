@@ -1,7 +1,7 @@
 """Local command parsing and presentation shared by both terminals."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from lepus_agent.application.schedule_history import (
@@ -13,7 +13,7 @@ from lepus_agent.application.schedule_history import (
 )
 from lepus_agent.tools import ToolPolicy
 
-from .calendar import Daily
+from .requests import parse_request
 from .store import (
     Schedule,
     cancel_schedule,
@@ -29,7 +29,8 @@ from .store import (
 HELP = """/schedule at 2030-03-01T08:30+08:00 问题    指定带时区的时间
 /schedule in 30m 问题    延迟执行一次
 /schedule in 30m --review 查询进度    按时间执行的计划可在问题前加 --review，联网或调用工作流时暂停等你确认
-/schedule every 1d [--at 首次时间] 问题    按固定间隔执行，支持 m、h、d
+/schedule every 1d [--at 首次时间] [--runs 5] 问题    固定间隔，支持 m、h、d
+周期计划和文件监控可加 --runs 次数 限制总触发次数，默认不限。
 /schedule daily 08:30 [--tz Asia/Shanghai] 问题    每日按当地时间执行
 /schedule weekdays 09:00 问题    周一至周五执行
 /remind 30m 提醒内容    只送到本地收件箱，不调用模型
@@ -45,7 +46,7 @@ HELP = """/schedule at 2030-03-01T08:30+08:00 问题    指定带时区的时间
 
 REMIND_HELP = """/remind 30m 取快递
 /remind at 2030-03-01T08:30+08:00 预约复诊
-/remind every 2h 起身活动
+/remind every 2h --runs 4 起身活动
 /remind daily 08:30 [--tz Asia/Shanghai] 查看日历
 /remind weekdays 09:00 早会
 用 /schedule list 查看计划，/inbox 查看已到期提醒。"""
@@ -78,26 +79,6 @@ def _number(token: str) -> int:
     return int(token.removeprefix("#"))
 
 
-def parse_interval(token: str) -> int:
-    match = re.fullmatch(r"([1-9][0-9]{0,5})([mhd])", token)
-    if not match:
-        raise ValueError("请使用 30m、2h 或 1d 这样的时间间隔")
-    seconds = int(match[1]) * {"m": 60, "h": 3600, "d": 86400}[match[2]]
-    if seconds > 365 * 86400:
-        raise ValueError("执行间隔最多为 365 天")
-    return seconds
-
-
-def _instant(token: str) -> datetime:
-    try:
-        at = datetime.fromisoformat(token)
-        if at.utcoffset() is not None:
-            return at
-    except ValueError:
-        pass
-    raise ValueError("请提供带时区的触发时间，例如 2030-03-01T08:30+08:00")
-
-
 def _stamp(at: datetime) -> str:
     try:
         local = at.astimezone()
@@ -108,7 +89,7 @@ def _stamp(at: datetime) -> str:
 
 def _summary(plan: Schedule) -> str:
     when = f" · 下次 {_stamp(plan.next_at)}" if plan.next_at else ""
-    interval = "单次只读跟进" if plan.followup else "单次"
+    interval = "单次只读跟进" if plan.followup and plan.kind != "reminder" else "单次"
     if seconds := plan.interval_seconds:
         for scale, label in [(86400, "天"), (3600, "小时"), (60, "分钟"), (1, "秒")]:
             if seconds % scale == 0:
@@ -118,6 +99,8 @@ def _summary(plan: Schedule) -> str:
         days = "周一至周五" if day.weekdays else "每天"
         zone = "本机时区" if day.zone == "local" else day.zone
         interval = f"{days} {day.clock} {zone}"
+    if plan.max_runs is not None:
+        interval += f" · 已触发 {plan.max_runs - plan.remaining}/{plan.max_runs} 次"
     label = {
         "reminder": "本地提醒 · ",
         "review": "需确认时暂停 · ",
@@ -199,68 +182,47 @@ def manage(home: Path, line: str, *, policy: ToolPolicy | None = None) -> str:
     if len(parts) != 3:
         raise ValueError(HELP)
     args = parts[2]
-    if action == "on-change":
-        fields = args.split(maxsplit=1)
-        if len(fields) != 2 or fields[1].endswith(" --then"):
-            raise ValueError("用法 /schedule on-change 10m 路径 [--then 问题]")
-        seconds = parse_interval(fields[0])
-        path, analyze, prompt = fields[1].partition(" --then ")
-        plan = create_file_watch(
-            path.strip(),
-            at=datetime.now(UTC) + timedelta(seconds=seconds),
-            interval_seconds=seconds,
-            question=prompt.strip() if analyze else None,
-            policy=policy,
-            **scope,
-        )
-        note = (
-            "内容变化后允许模型读取该文件的快照，并保存本次问答。"
-            if analyze
-            else "只在内容变化时发送本地提醒。"
-        )
-        return _summary(plan) + "\n" + note + "用 /runtime start 开启后台调度。"
-    if action in {"at", "every", "in", "daily", "weekdays"}:
-        fields = args.split(maxsplit=1)
-        if len(fields) != 2:
-            raise ValueError(HELP)
-        token, prompt = fields
-        interval = None
-        calendar = None
-        if action in {"daily", "weekdays"}:
-            zone = "local"
-            fields = prompt.split(maxsplit=2)
-            if fields[0] == "--tz":
-                if len(fields) != 3:
-                    raise ValueError("请在 --tz 后提供时区名称和计划内容")
-                zone, prompt = fields[1:]
-            calendar = Daily(token, zone, action == "weekdays")
-            at = datetime.now(UTC)
-        elif action == "at":
-            at = _instant(token)
+    if action in {"at", "every", "in", "daily", "weekdays", "on-change"}:
+        request = parse_request(action, args, reminder=reminder)
+        timing = {
+            "at": request.at,
+            "interval_seconds": request.interval_seconds,
+            "max_runs": request.max_runs,
+        }
+        note = ""
+        if action == "on-change":
+            if request.body.rstrip().endswith(" --then"):
+                raise ValueError("用法 /schedule on-change 10m 路径 [--then 问题]")
+            path, analyze, prompt = request.body.partition(" --then ")
+            plan = create_file_watch(
+                path.strip(),
+                question=prompt.strip() if analyze else None,
+                policy=policy,
+                **timing,
+                **scope,
+            )
+            note = (
+                "内容变化后允许模型读取该文件的快照，并保存本次问答。"
+                if analyze
+                else "只在内容变化时发送本地提醒。"
+            )
+        elif reminder:
+            plan = create_reminder(
+                request.body, calendar=request.calendar, **timing, **scope
+            )
         else:
-            delay = parse_interval(token)
-            at = datetime.now(UTC) + timedelta(seconds=delay)
-            if action == "every":
-                interval = delay
-                fields = prompt.split(maxsplit=2)
-                if fields[0] == "--at":
-                    if len(fields) != 3:
-                        raise ValueError(HELP)
-                    at, prompt = _instant(fields[1]), fields[2]
-        fields = prompt.split(maxsplit=1)
-        review = fields[0] == "--review"
-        if review:
-            if reminder or len(fields) != 2:
-                raise ValueError("--review 仅用于模型计划，请在它后面写明问题")
-            prompt = fields[1]
-        timing = {"at": at, "interval_seconds": interval, "calendar": calendar}
-        if reminder:
-            plan = create_reminder(prompt, **timing, **scope)
-        else:
-            plan = create_schedule(prompt, review=review, **timing, **scope)
+            plan = create_schedule(
+                request.body,
+                calendar=request.calendar,
+                review=request.review,
+                **timing,
+                **scope,
+            )
         return (
             _summary(plan)
-            + "\n用 /runtime start 开启后台调度，或用 /schedule run 执行到期计划。"
+            + "\n"
+            + note
+            + "用 /runtime start 开启后台调度，或用 /schedule run 执行到期计划。"
         )
     change = {
         "pause": pause_schedule,

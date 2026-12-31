@@ -90,3 +90,10 @@ REVIEWS = (
         );
     END""",
 )
+
+
+RUN_LIMITS = (
+    "ALTER TABLE schedules ADD COLUMN max_runs INTEGER CHECK(max_runs BETWEEN 1 AND 10000)",
+    """ALTER TABLE schedules ADD COLUMN remaining INTEGER
+       CHECK((remaining IS NULL)=(max_runs IS NULL) AND remaining BETWEEN 0 AND max_runs)""",
+)

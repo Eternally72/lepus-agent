@@ -1,4 +1,4 @@
-"""An exact preview for a single delayed check. The host owns persistence."""
+"""An exact preview for a single delayed check or local reminder. The host owns persistence."""
 
 import json
 from collections.abc import Callable
@@ -35,51 +35,73 @@ def _request(task: str, *, delay_minutes: int | None = None, at: str | None = No
 
 
 def followup_tool(
-    save: Callable[[str, datetime, str], int],
+    save: Callable[[str, datetime, str, bool], int],
     access: str,
     now: Callable[[], float],
 ) -> Tool:
     asked: set[tuple[str, str]] = set()
 
-    def parse(**arguments):
+    def parse(*, mode="check", **arguments):
+        if mode not in ("check", "reminder"):
+            raise ValueError("只能安排一次只读检查或本地提醒")
         task, when = _request(**arguments)
         start = datetime.fromtimestamp(now(), UTC)
         if isinstance(when, timedelta):
             delay = arguments["delay_minutes"]
-            return task, start + when, f"确认后 {delay} 分钟", f"in:{delay}"
+            return (
+                task,
+                start + when,
+                f"确认后 {delay} 分钟",
+                f"in:{delay}",
+                mode == "reminder",
+            )
         if not timedelta() < when - start <= timedelta(days=365):
             raise ValueError("跟进时间须在未来 365 天内")
-        return task, when, when.isoformat(sep=" "), when.astimezone(UTC).isoformat()
+        return (
+            task,
+            when,
+            when.isoformat(sep=" "),
+            when.astimezone(UTC).isoformat(),
+            mode == "reminder",
+        )
 
     def preview(call: ToolCall) -> str:
-        task, _, label, key = parse(**json.loads(call.arguments))
+        task, _, label, key, reminder = parse(**json.loads(call.arguments))
         if (task, key) in asked:
             raise ToolExecutionError("本轮已询问相同的跟进，未重复安排。请勿再次申请。")
         asked.add((task, key))
+        if reminder:
+            return (
+                f"本地提醒 · 仅一次 · {label}\n到点只投递至 /inbox，不调用模型或读取文件。"
+                "需要 /runtime start 或手动调度。\n\n提醒内容\n" + task
+            )
         return (
             f"仅一次 · {label}\n只读范围 · {access}\n"
-            "由 /schedule watch 或 /schedule run 触发，使用当时的模型和配额。"
+            "由 /runtime start、/schedule watch 或 /schedule run 触发，使用当时的模型和配额。"
             "结果送到 /inbox。\n\n跟进内容\n" + task
         )
 
     def schedule(**arguments) -> str:
-        task, due, label, key = parse(**arguments)
-        number = save(task, due, key)
+        task, due, label, key, reminder = parse(**arguments)
+        number = save(task, due, key, reminder)
+        kind = "本地提醒" if reminder else "跟进计划"
         return (
-            f"已提交跟进计划 #{number} · {label}。最新状态见 /schedule show {number}。"
-            "需要 /schedule watch 或到时运行 /schedule run。"
+            f"已提交{kind} #{number} · {label}。最新状态见 /schedule show {number}。"
+            "需要 /runtime start、/schedule watch 或到时运行 /schedule run。"
             f"结果见 /inbox，取消用 /schedule cancel {number}。"
         )
 
     return Tool(
         ToolDefinition(
             "schedule_followup",
-            "单独请求一次有明确时间的只读跟进，逐次确认。任务应自包含，另开会话，"
-            "不能联网、修改文件或继续安排跟进。delay_minutes 与 at 只选一个。",
+            "申请一次有明确时间的跟进，须用户确认。只需提醒时用 mode=reminder，task 写提醒正文，到时不调用模型。"
+            "默认 mode=check 另开只读会话，任务应自包含，不能联网、修改文件或再安排跟进。"
+            "delay_minutes 与 at 只选一个。工具不启动调度器。",
             {
                 "type": "object",
                 "properties": {
                     "task": {"type": "string", "maxLength": 1200},
+                    "mode": {"type": "string", "enum": ["reminder", "check"]},
                     "delay_minutes": {
                         "type": "integer",
                         "minimum": 1,

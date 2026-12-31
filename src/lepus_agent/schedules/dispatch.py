@@ -99,13 +99,13 @@ def claim(
         if runtime_id is not None and not may_claim(db, project, runtime_id):
             return None
         item = db.execute(
-            """SELECT prompt,next_at,interval_seconds,followup_access,kind,calendar FROM schedules
+            """SELECT prompt,next_at,interval_seconds,followup_access,kind,calendar,remaining FROM schedules
                 WHERE workspace=? AND number=? AND status='active' AND next_at<=?""",
             (project, number, now),
         ).fetchone()
         if not item:
             return None
-        prompt, due, interval, access, kind, packed = item
+        prompt, due, interval, access, kind, packed, remaining = item
         if kind in ("file_task", "file_notice") and change is None:
             return None
         if local_only and (
@@ -116,6 +116,17 @@ def claim(
         due = _advance(db, number, due, now, interval, packed)
         if change and change.state == "unchanged":
             return None
+        # A slot spends its allowance at claim, even if the provider later fails.
+        # Polls without a new readable snapshot do not consume a delivery.
+        if remaining is not None and (change is None or change.state == "changed"):
+            db.execute(
+                """UPDATE schedules SET remaining=remaining-1,
+                    status=CASE WHEN remaining=1 THEN 'finished' ELSE status END,
+                    next_at=CASE WHEN remaining>1 THEN next_at END,
+                    prompt=CASE WHEN remaining>1 THEN prompt END
+                    WHERE number=?""",
+                (number,),
+            )
         session = uuid4().hex
         if kind == "reminder":
             _record(db, project, number, due, session, "reminded", prompt)

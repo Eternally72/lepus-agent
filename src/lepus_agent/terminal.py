@@ -195,7 +195,7 @@ def approval_question(call: ToolCall) -> str:
         "plugin_call": "允许在断网沙箱中把这些参数交给本地插件？",
         "workflow_run": "允许执行下列只读工作流？结果将返回模型。",
         "workflow_propose": "允许使用这些任务和固定参数创建待审工作流候选？不会执行或发布。",
-        "schedule_followup": "允许安排这一次只读跟进？",
+        "schedule_followup": "允许本次定时跟进或提醒？",
         "delegate_task": "允许子代理只读核查？最多额外请求模型 3 次，共用本轮额度。",
     }.get(call.name, f"允许执行 {call.name}？")
 

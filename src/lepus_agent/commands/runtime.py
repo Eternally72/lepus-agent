@@ -13,7 +13,7 @@ from time import time
 from uuid import uuid4
 
 from lepus_agent.application.migrations import validate_home
-from lepus_agent.schedules.commands import parse_interval
+from lepus_agent.schedules.requests import parse_interval
 from lepus_agent.schedules.runtime import (
     RuntimeStatus,
     registered,

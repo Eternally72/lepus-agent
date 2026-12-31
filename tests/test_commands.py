@@ -149,6 +149,33 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("暂无", self.cli("/sessions")[1])
         self.complete.assert_not_awaited()
 
+    def test_schedule_limit_flags_may_precede_time_options_but_not_free_text(self):
+        for mode, label in [("schedule", "需确认时暂停"), ("remind", "本地提醒")]:
+            args = ["--review"] if mode == "schedule" else []
+            status, output, error = self.cli(
+                mode,
+                "every",
+                "2h",
+                "--runs",
+                "4",
+                *args,
+                "--at",
+                "2030-01-01T00:00:00Z",
+                "检查 --runs 50",
+            )
+            self.assertEqual(status, 0, error)
+            self.assertIn(label, output)
+            self.assertIn("已触发 0/4 次", output)
+        self.assertIn("检查 --runs 50", self.cli("/schedule show 2")[1])
+        for bad in (
+            "/remind 20m --runs 3 浇水",
+            "/schedule weekdays 08:00 --tz Asia/Shanghai --runs 0 读文件",
+            "/schedule every 1h --runs 1 --runs 2 看进度",
+            "/schedule in 10m --review --review 吃饭",
+        ):
+            self.assertNotEqual(self.cli(bad)[0], 0)
+        self.complete.assert_not_awaited()
+
     def test_task_feedback_is_local_and_separate_from_skill_feedback(self):
         self.assertEqual(self.cli("今天读什么？")[0], 0)
         self.complete.reset_mock()

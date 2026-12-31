@@ -77,13 +77,15 @@ def with_followup(
         f"工具上限 · {'、'.join(_READERS[n] for n in readers) or '无'}。执行时再次核对权限。"
     )
 
-    def save(task: str, due: datetime, trigger: str) -> int:
+    def save(task: str, due: datetime, trigger: str, reminder: bool) -> int:
         # Retried model calls may carry a fresh tool ID. A relative delay
         # also resolves to a different wall-clock instant on every attempt.
         if root != _identity(workspace):
             raise ValueError("项目目录已更换，请重新确认")
         key = hashlib.sha256(json.dumps([turn_id, task, trigger]).encode()).hexdigest()
-        return save_followup(db, workspace, turn_id, task, due, key, access)
+        return save_followup(
+            db, workspace, turn_id, task, due, key, None if reminder else access
+        )
 
     return (*tools, followup_tool(save, summary, now))
 
