@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from typing import Literal
 
 from lepus_agent.config import Settings
 from lepus_agent.tools.base import ToolExecutionError
@@ -15,14 +16,24 @@ from .selection import Plan, check_request
 
 
 class _BoundProvider:
-    def __init__(self, settings: Settings, plan: Plan, provider: ModelProvider):
+    def __init__(
+        self,
+        settings: Settings,
+        plan: Plan,
+        provider: ModelProvider,
+        *,
+        evaluation_model: str | None = None,
+    ):
         self.settings = settings
-        self.model = settings.model
+        self.model = evaluation_model or settings.model
+        self.evaluating = evaluation_model is not None
         self.plan = plan
         self.provider = provider
 
     async def complete(self, messages, *, tools=()):
         settings = self.settings
+        # Keep checking the original terminal selection even when a foreground
+        # evaluation requested a different model from the same account.
         check_request(
             settings.home,
             self.plan,
@@ -32,10 +43,38 @@ class _BoundProvider:
         return await self.provider.complete(messages, tools=tools)
 
 
+@asynccontextmanager
+async def memory_evaluation_provider(
+    settings: Settings, *, model: str, effort: Literal["low", "medium"]
+) -> AsyncIterator[ModelProvider]:
+    """Run an explicitly requested Lepus memory evaluation on the connected plan."""
+    plan = settings.subscription
+    if plan is None or settings.background_request or settings.api_key:
+        raise ValueError("记忆评测需要已授权的前台订阅，不会切换到 API")
+    if effort not in ("low", "medium"):
+        raise ValueError("评测思考强度只支持 low 或 medium")
+    check_request(settings.home, plan, settings.model, background=False)
+    available = await plan.provider.models(settings.home, plan.account_id)
+    if not any(item.slug == model for item in available):
+        raise ProviderError("评测模型未出现在当前订阅的可用模型列表中")
+    # Reuse the normal grant lifecycle. Never persist a temporary model selection.
+    async with model_provider(settings) as active:
+        factory = getattr(active.provider, "for_memory_evaluation", None)
+        if not callable(factory):
+            raise ProviderError("当前订阅尚未支持记忆评测")
+        yield _BoundProvider(
+            settings, plan, factory(model, effort), evaluation_model=model
+        )
+
+
 def subscription_search(provider: ModelProvider, trace: Trace) -> HostedSearch | None:
     """Use an adapter's optional search model, with the same account and token meter."""
     active = provider.provider if isinstance(provider, LimitedProvider) else provider
-    if not isinstance(active, _BoundProvider) or active.settings.background_request:
+    if (
+        not isinstance(active, _BoundProvider)
+        or active.settings.background_request
+        or active.evaluating
+    ):
         return None
     make_search = getattr(active.provider, "web_search_provider", None)
     if not callable(make_search):

@@ -54,6 +54,10 @@ class ProviderError(Exception):
     usage: TokenUsage | None = None
 
 
+class SubscriptionLimitExceeded(ProviderError):
+    """Plan or app allowance exhausted. Pause dispatch until the user resumes."""
+
+
 class TransientProviderError(ProviderError):
     """A temporary transport or service failure eligible for bounded retries."""
 
