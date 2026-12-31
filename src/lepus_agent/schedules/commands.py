@@ -12,9 +12,11 @@ from lepus_agent.application.schedule_history import (
     schedule_result,
 )
 
+from .calendar import Daily
 from .store import (
     Schedule,
     cancel_schedule,
+    create_reminder,
     create_schedule,
     list_schedules,
     pause_schedule,
@@ -25,6 +27,9 @@ from .store import (
 HELP = """/schedule at 2030-03-01T08:30+08:00 问题    指定带时区的时间
 /schedule in 30m 问题    延迟执行一次
 /schedule every 1d [--at 首次时间] 问题    按固定间隔执行，支持 m、h、d
+/schedule daily 08:30 [--tz Asia/Shanghai] 问题    每日按当地时间执行
+/schedule weekdays 09:00 问题    周一至周五执行
+/remind 30m 提醒内容    只送到本地收件箱，不调用模型
 /schedule list    查看当前项目的计划
 /schedule show 编号    查看问题与最近执行记录
 /schedule result 编号 [任务编号]    查看已保存的回答
@@ -32,7 +37,14 @@ HELP = """/schedule at 2030-03-01T08:30+08:00 问题    指定带时区的时间
 /schedule pause|resume|cancel 编号    暂停、恢复或取消后续触发
 /schedule run    检查并执行一次到期计划
 /schedule watch    前台持续检查，可能消耗模型额度
-创建时不启动调度器。错过多个周期只补最近一次。"""
+创建时不启动调度器。/runtime start 开启后台调度，错过多个周期只补最近一次。"""
+
+REMIND_HELP = """/remind 30m 取快递
+/remind at 2030-03-01T08:30+08:00 预约复诊
+/remind every 2h 起身活动
+/remind daily 08:30 [--tz Asia/Shanghai] 查看日历
+/remind weekdays 09:00 早会
+用 /schedule list 查看计划，/inbox 查看已到期提醒。"""
 
 _STATES = {
     "active": "已启用",
@@ -42,6 +54,7 @@ _STATES = {
 }
 _RUNS = {
     "completed": "回答已保存",
+    "reminded": "提醒已送达",
     "running": "运行中",
     "interrupted": "已中断",
     "failed": "执行失败",
@@ -92,7 +105,12 @@ def _summary(plan: Schedule) -> str:
             if seconds % scale == 0:
                 interval = f"每 {seconds // scale} {label}"
                 break
-    return f"计划 #{plan.number} · {_STATES[plan.status]} · {interval}{when}"
+    if day := plan.calendar:
+        days = "周一至周五" if day.weekdays else "每天"
+        zone = "本机时区" if day.zone == "local" else day.zone
+        interval = f"{days} {day.clock} {zone}"
+    label = "本地提醒 · " if plan.kind == "reminder" else ""
+    return f"计划 #{plan.number} · {label}{_STATES[plan.status]} · {interval}{when}"
 
 
 _OUTCOMES = {
@@ -149,21 +167,41 @@ def manage(home: Path, line: str) -> str:
     if line.split(maxsplit=1)[0] == "/inbox":
         return _inbox(home, scope["workspace"], line.split()[1:])
     parts = line.split(maxsplit=2)
+    reminder = parts[0] == "/remind"
     if len(parts) == 1:
-        return HELP
+        return REMIND_HELP if reminder else HELP
     action = parts[1]
+    if reminder and re.fullmatch(r"[0-9]+[mhd]", action):
+        parts.insert(1, "in")
+        if len(parts) == 4:
+            parts = [parts[0], "in", " ".join(parts[2:])]
+        else:
+            raise ValueError(REMIND_HELP)
+        action = "in"
+    if reminder and action not in {"at", "every", "in", "daily", "weekdays"}:
+        raise ValueError(REMIND_HELP)
     if action == "list" and len(parts) == 2:
         return "\n".join(map(_summary, list_schedules(**scope))) or "当前项目暂无计划"
     if len(parts) != 3:
         raise ValueError(HELP)
     args = parts[2]
-    if action in {"at", "every", "in"}:
+    if action in {"at", "every", "in", "daily", "weekdays"}:
         fields = args.split(maxsplit=1)
         if len(fields) != 2:
             raise ValueError(HELP)
         token, prompt = fields
         interval = None
-        if action == "at":
+        calendar = None
+        if action in {"daily", "weekdays"}:
+            zone = "local"
+            fields = prompt.split(maxsplit=2)
+            if fields[0] == "--tz":
+                if len(fields) != 3:
+                    raise ValueError("请在 --tz 后提供时区名称和计划内容")
+                zone, prompt = fields[1:]
+            calendar = Daily(token, zone, action == "weekdays")
+            at = datetime.now(UTC)
+        elif action == "at":
             at = _instant(token)
         else:
             delay = parse_interval(token)
@@ -175,10 +213,13 @@ def manage(home: Path, line: str) -> str:
                     if len(fields) != 3:
                         raise ValueError(HELP)
                     at, prompt = _instant(fields[1]), fields[2]
-        plan = create_schedule(prompt, at=at, interval_seconds=interval, **scope)
+        create = create_reminder if reminder else create_schedule
+        plan = create(
+            prompt, at=at, interval_seconds=interval, calendar=calendar, **scope
+        )
         return (
             _summary(plan)
-            + "\n用 /schedule run 执行到期计划，或用 /schedule watch 持续检查。"
+            + "\n用 /runtime start 开启后台调度，或用 /schedule run 执行到期计划。"
         )
     change = {
         "pause": pause_schedule,
@@ -192,7 +233,8 @@ def manage(home: Path, line: str) -> str:
         plan, prompt = schedule_detail(number, **scope)
         lines = [_summary(plan)]
         if prompt:
-            lines.append("问题 · " + prompt)
+            label = "内容" if plan.kind == "reminder" else "问题"
+            lines.append(label + " · " + prompt)
         lines.extend(map(run_summary, list_schedule_runs(number, **scope)))
         return "\n".join(lines)
     if action == "result":

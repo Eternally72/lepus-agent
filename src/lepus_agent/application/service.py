@@ -21,7 +21,7 @@ type Dispatch = Callable[[str], Awaitable[None]]
 
 
 async def serve_runtime(
-    provider: ModelProvider,
+    provider: ModelProvider | None = None,
     *,
     home: Path,
     workspace: Path,

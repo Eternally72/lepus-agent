@@ -119,6 +119,7 @@ MIGRATIONS = (
     memory.SESSION_INDEX,
     lineage.SUMMARY_INPUTS,
     schedules.RUNTIME,
+    schedules.LOCAL_DELIVERY,
 )
 
 

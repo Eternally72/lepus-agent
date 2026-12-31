@@ -344,12 +344,28 @@ def main() -> int:
     try:
         shortcuts = {
             name: "/" + name
-            for name in ("setup", "login", "logout", "model", "usage", "runtime")
+            for name in (
+                "setup",
+                "login",
+                "logout",
+                "model",
+                "usage",
+                "runtime",
+                "remind",
+                "schedule",
+            )
         }
         shortcuts["info"] = "/home"
         command = shortcuts.get(args.prompt, args.prompt or "")
         if args.arguments:
-            if command not in {"/login", "/logout", "/model", "/runtime"}:
+            if command not in {
+                "/login",
+                "/logout",
+                "/model",
+                "/runtime",
+                "/remind",
+                "/schedule",
+            }:
                 parser.error("请用引号把一条问题括起来")
             command = " ".join([command, *args.arguments])
         request = parse(command, "once")

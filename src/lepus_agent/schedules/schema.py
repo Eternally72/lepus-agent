@@ -57,3 +57,12 @@ RUNTIME = (
         heartbeat REAL NOT NULL
     )""",
 )
+
+LOCAL_DELIVERY = (
+    "ALTER TABLE schedules ADD COLUMN kind TEXT NOT NULL DEFAULT 'agent'",
+    "ALTER TABLE schedules ADD COLUMN calendar TEXT",
+    """CREATE TABLE schedule_deliveries (
+        session_id TEXT PRIMARY KEY REFERENCES schedule_runs(session_id) ON DELETE CASCADE,
+        body TEXT NOT NULL
+    )""",
+)

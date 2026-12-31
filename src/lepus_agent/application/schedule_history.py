@@ -111,7 +111,7 @@ class ScheduleNotice:
 
 
 # Walk the small, project-local index before resolving individual task receipts.
-_NOTICES = f"""SELECT n.number,n.unread,t.turn_id,r.schedule_number,
+_NOTICES = f"""SELECT n.number,n.unread,t.turn_id,r.session_id,r.schedule_number,
               r.due_at,r.status,t.number,t.status,last.detail
               FROM schedule_notices n CROSS JOIN schedule_runs r ON r.session_id=n.session_id
               {_OCCURRENCE}
@@ -142,7 +142,7 @@ def list_schedule_notices(
             args.append(before)
         rows = db.execute(query + " ORDER BY n.number DESC", args)
         result = []
-        for number, unread, _, *values in rows:
+        for number, unread, _, _, *values in rows:
             run = _run(home, workspace, *values)
             if run.status != "running":
                 result.append(ScheduleNotice(number, run, bool(unread)))
@@ -171,20 +171,27 @@ def read_schedule_notice(
             ).fetchone()
             if not row:
                 raise ValueError(missing)
-            _, unread, turn, *values = row
+            _, unread, turn, session, *values = row
             run = _run(home, workspace, *values)
             if run.status == "running":
                 raise ValueError(missing)
-            answer = (
-                read_answer(db, workspace, turn)
-                if turn and run.status == "completed"
-                else None
-            )
+            answer = _answer(db, workspace, turn, session, run.status)
             if mark_read and unread:
                 db.execute(
                     "UPDATE schedule_notices SET unread=0 WHERE number=?", (number,)
                 )
             return ScheduleNotice(number, run, bool(unread) and not mark_read, answer)
+
+
+def _answer(
+    db, workspace: Path, turn: str | None, session: str, status: str
+) -> str | None:
+    if status == "reminded":
+        row = db.execute(
+            "SELECT body FROM schedule_deliveries WHERE session_id=?", (session,)
+        ).fetchone()
+        return row[0] if row else None
+    return read_answer(db, workspace, turn) if turn and status == "completed" else None
 
 
 def schedule_result(
@@ -197,13 +204,20 @@ def schedule_result(
     with open_readonly(home) as db:
         if db is not None and schema_version(db) >= 34:
             row = db.execute(
-                f"""SELECT t.turn_id {_JOIN}
+                f"""SELECT t.turn_id,r.session_id,r.status,t.status {_JOIN}
                 WHERE s.workspace=? AND s.number=? AND (? IS NULL OR t.number=?)
                 ORDER BY r.due_at DESC LIMIT 1""",
                 (str(workspace.resolve()), number, task_number, task_number),
             ).fetchone()
-            if row and row[0] is not None:
-                answer = read_answer(db, workspace, row[0])
+            if row:
+                turn, session, status, task_status = row
+                answer = _answer(
+                    db,
+                    workspace,
+                    turn,
+                    session,
+                    "completed" if task_status == "completed" else status,
+                )
                 if answer is not None:
                     return answer
     raise ValueError("当前项目的这次计划执行没有已保存的回答")

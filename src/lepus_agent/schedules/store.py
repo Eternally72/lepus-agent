@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from lepus_agent.application.migrations import open_state
+from lepus_agent.schedules.calendar import Daily
 from lepus_agent.schedules.runtime import may_claim
 from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.migration import schema_version
@@ -20,24 +21,32 @@ class Schedule:
     next_at: datetime | None
     interval_seconds: int | None
     followup: bool = False
+    kind: str = "agent"
+    calendar: Daily | None = None
 
 
 _COLUMNS = "number,status,next_at,interval_seconds"
-_FIELDS = _COLUMNS + ",followup_key IS NOT NULL"
+_PREVIOUS = _COLUMNS + ",followup_key IS NOT NULL"
+_FIELDS = _PREVIOUS + ",kind,calendar"
 
 
 def _fields(db: sqlite3.Connection) -> str:
-    return _FIELDS if schema_version(db) >= 66 else _COLUMNS + ",0"
+    version = schema_version(db)
+    if version >= 70:
+        return _FIELDS
+    return (_PREVIOUS if version >= 66 else _COLUMNS + ",0") + ",'agent',NULL"
 
 
 def _plan(row) -> Schedule:
-    number, status, due, interval, followup = row
+    number, status, due, interval, followup, kind, calendar = row
     return Schedule(
         number,
         status,
         datetime.fromtimestamp(due, UTC) if due is not None else None,
         interval,
         bool(followup),
+        kind,
+        Daily.load(calendar),
     )
 
 
@@ -48,7 +57,37 @@ def create_schedule(
     home: Path,
     workspace: Path,
     interval_seconds: int | None = None,
+    calendar: Daily | None = None,
 ) -> Schedule:
+    return _create(prompt, at, home, workspace, interval_seconds, calendar, "agent")
+
+
+def create_reminder(
+    text: str,
+    *,
+    at: datetime,
+    home: Path,
+    workspace: Path,
+    interval_seconds: int | None = None,
+    calendar: Daily | None = None,
+) -> Schedule:
+    """Store a local message. It will never enter a model conversation."""
+    return _create(text, at, home, workspace, interval_seconds, calendar, "reminder")
+
+
+def _create(
+    prompt: str,
+    at: datetime,
+    home: Path,
+    workspace: Path,
+    interval_seconds: int | None,
+    calendar: Daily | None,
+    kind: str,
+) -> Schedule:
+    if calendar is not None and (
+        not isinstance(calendar, Daily) or interval_seconds is not None
+    ):
+        raise ValueError("日历计划和固定间隔不能同时使用")
     if (
         not isinstance(prompt, str)
         or not prompt.strip()
@@ -63,14 +102,24 @@ def create_schedule(
         raise ValueError("执行间隔应为 1 分钟至 365 天之间的整数秒")
     try:
         at = at.astimezone(UTC)
-        datetime.fromtimestamp(at.timestamp() + (interval_seconds or 0), UTC)
+        due = calendar.occurrence(at.timestamp()) if calendar else at.timestamp()
+        datetime.fromtimestamp(due + (interval_seconds or 0), UTC)
+        if calendar:
+            calendar.occurrence(due, inclusive=False)
     except (OverflowError, OSError, ValueError) as exc:
         raise ValueError("触发时间超出范围") from exc
     with open_state(home) as db, new_transaction(db, write=True):
         row = db.execute(
-            f"""INSERT INTO schedules(workspace,prompt,status,next_at,interval_seconds)
-                VALUES (?,?,'active',?,?) RETURNING {_FIELDS}""",
-            (str(workspace.resolve()), prompt, at.timestamp(), interval_seconds),
+            f"""INSERT INTO schedules(workspace,prompt,status,next_at,interval_seconds,kind,calendar)
+                VALUES (?,?,'active',?,?,?,?) RETURNING {_FIELDS}""",
+            (
+                str(workspace.resolve()),
+                prompt,
+                due,
+                interval_seconds,
+                kind,
+                calendar.pack() if calendar else None,
+            ),
         ).fetchone()
         return _plan(row)
 
@@ -124,14 +173,16 @@ def list_schedules(*, home: Path, workspace: Path) -> list[Schedule]:
         ]
 
 
-def due_plans(db: sqlite3.Connection, project: str, cutoff: float) -> list[int]:
+def due_plans(
+    db: sqlite3.Connection, project: str, cutoff: float, *, local_only: bool = False
+) -> list[int]:
     """Materialize the queue before dispatch so no query stays open while waiting."""
     return [
         n
         for (n,) in db.execute(
             """SELECT number FROM schedules WHERE workspace=? AND status='active'
-           AND next_at<=? ORDER BY next_at,number""",
-            (project, cutoff),
+           AND next_at<=? AND (NOT ? OR kind='reminder') ORDER BY next_at,number""",
+            (project, cutoff, local_only),
         )
     ]
 
@@ -143,21 +194,30 @@ def claim(
     now: float,
     *,
     runtime_id: str | None = None,
-) -> tuple[str, str, str | None] | None:
+    local_only: bool = False,
+) -> tuple[str | None, str, str | None] | None:
     """Advance and record the slot together before making any external request."""
     with new_transaction(db, write=True):
         if runtime_id is not None and not may_claim(db, project, runtime_id):
             return None
         item = db.execute(
-            """SELECT prompt,next_at,interval_seconds,followup_access FROM schedules
+            """SELECT prompt,next_at,interval_seconds,followup_access,kind,calendar FROM schedules
                 WHERE workspace=? AND number=?
                 AND status='active' AND next_at<=?""",
             (project, number, now),
         ).fetchone()
         if not item:
             return None
-        prompt, due, interval, access = item
-        if interval:
+        prompt, due, interval, access, kind, packed = item
+        if local_only and kind != "reminder":
+            return None
+        if calendar := Daily.load(packed):
+            due = max(due, calendar.occurrence(now, previous=True))
+            db.execute(
+                "UPDATE schedules SET next_at=? WHERE number=?",
+                (calendar.occurrence(now, inclusive=False), number),
+            )
+        elif interval:
             # Another task may have taken several periods since the initial scan.
             due += ((now - due) // interval) * interval
             db.execute(
@@ -172,13 +232,19 @@ def claim(
         session = uuid4().hex
         db.execute(
             """INSERT INTO schedule_runs(schedule_number,due_at,session_id,status)
-                      VALUES (?,?,?,'running')""",
-            (number, due, session),
+                      VALUES (?,?,?,?)""",
+            (number, due, session, "reminded" if kind == "reminder" else "running"),
         )
         db.execute(
             "INSERT INTO schedule_notices(workspace,session_id) VALUES(?,?)",
             (project, session),
         )
+        if kind == "reminder":
+            db.execute(
+                "INSERT INTO schedule_deliveries(session_id,body) VALUES(?,?)",
+                (session, prompt),
+            )
+            return None, session, None
         return prompt, session, access
 
 

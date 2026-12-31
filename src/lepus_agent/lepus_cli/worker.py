@@ -45,7 +45,7 @@ async def main() -> None:
     if str(home) != launch["home"] or time() > launch["expires"]:
         raise ValueError("启动时资料目录已变化或启动请求过期")
 
-    async def dispatch(instance: str) -> None:
+    def configured() -> Settings:
         settings = Settings.load(terminal=True)
         if settings.home != home or Path.cwd() != project:
             raise ValueError("项目或资料目录已变化")
@@ -57,12 +57,19 @@ async def main() -> None:
             settings.skills.activation,
             key=("off", "explicit", "auto").index,
         )
+        return replace(
+            settings,
+            memory=replace(settings.memory, read=read),
+            skills=replace(settings.skills, activation=skills),
+        )
+
+    async def dispatch(instance: str) -> None:
+        if profile_home() != home or Path.cwd() != project:
+            raise ValueError("项目或资料目录已变化")
         await scheduled_turns(
-            replace(
-                settings,
-                memory=replace(settings.memory, read=read),
-                skills=replace(settings.skills, activation=skills),
-            ),
+            configured,
+            home=home,
+            workspace=project,
             policy=ToolPolicy(grants()),
             detect_loops=launch["detect_loops"],
             runtime_id=instance,

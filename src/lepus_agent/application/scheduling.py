@@ -43,7 +43,7 @@ def _timestamp(now: Callable[[], float]) -> float:
 
 
 async def run_due_schedules(
-    provider: ModelProvider,
+    provider: ModelProvider | None = None,
     *,
     home: Path,
     workspace: Path,
@@ -96,11 +96,23 @@ async def run_due_schedules(
             return []
         recover(db, project)
         results = []
-        for number in due_plans(db, project, cutoff):
-            item = claim(db, project, number, _timestamp(now), runtime_id=runtime_id)
+        for number in due_plans(db, project, cutoff, local_only=provider is None):
+            item = claim(
+                db,
+                project,
+                number,
+                _timestamp(now),
+                runtime_id=runtime_id,
+                local_only=provider is None,
+            )
             if item is None:
                 continue
             prompt, session, access = item
+            if prompt is None:
+                results.extend(
+                    list_schedule_runs(number, home=home, workspace=workspace, limit=1)
+                )
+                continue
             status = "failed"
             try:
                 policies = unattended, memory_policy, skill_policy

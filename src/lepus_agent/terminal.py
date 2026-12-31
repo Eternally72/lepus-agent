@@ -399,7 +399,9 @@ class Conversation:
             if Path.cwd() != project:
                 raise ValueError("工作目录已变更，请在目标项目重新启动调度")
             return await scheduled_turns(
-                self._configured(),
+                self._configured,
+                home=self.home,
+                workspace=project,
                 policy=ToolPolicy(self._scheduled_grants()),
                 detect_loops=self.detect_loops,
                 runtime_id=instance,

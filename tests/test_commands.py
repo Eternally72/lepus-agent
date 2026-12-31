@@ -58,6 +58,22 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.cli("/runtime unknown")[0], 0)
         self.complete.assert_not_awaited()
 
+    def test_reminders_work_without_credentials_and_never_select_a_chat(self):
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        self.assertEqual(self.cli("remind", "at", "2000-01-01T00:00Z", "取快递")[0], 0)
+        self.assertIn("本地提醒", self.cli("/remind 15m 站起来")[1])
+        self.assertIn(
+            "周一至周五", self.cli("/remind weekdays 09:30 --tz Asia/Shanghai 开会")[1]
+        )
+        self.assertIn("每天", self.cli("/schedule daily 08:20 今日安排")[1])
+        self.assertNotIn("取快递", self.cli("/schedule list")[1])
+        self.assertIn("提醒已送达", self.cli("schedule", "run")[1])
+        self.assertNotIn("取快递", self.cli("/inbox")[1])
+        self.assertIn("取快递", self.cli("/inbox 1")[1])
+        self.assertIn("暂无", self.cli("/sessions")[1])
+        self.complete.assert_not_awaited()
+
     async def test_tui_runtime_status_is_local(self):
         app = LepusApp(Conversation(None, {}))
         async with app.run_test() as pilot:
