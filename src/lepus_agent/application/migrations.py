@@ -118,6 +118,7 @@ MIGRATIONS = (
     schedules.FOLLOWUPS,
     memory.SESSION_INDEX,
     lineage.SUMMARY_INPUTS,
+    schedules.RUNTIME,
 )
 
 

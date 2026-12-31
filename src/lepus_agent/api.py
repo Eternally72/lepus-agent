@@ -13,6 +13,7 @@ from .application.schedule_history import (
     schedule_result,
 )
 from .application.scheduling import run_due_schedules
+from .application.service import serve_runtime
 from .application.session_memory import forget_summary, search_history, session_memory
 from .application.task_lifecycle import discard_task
 from .config import Settings
@@ -56,6 +57,13 @@ from .provider.base import (
 from .provider.openai import OpenAIProvider, openai_provider
 from .provider.runtime import memory_evaluation_provider, model_provider
 from .provider.streaming import StreamDelta
+from .schedules.runtime import (
+    RuntimeStatus,
+    runtime_status,
+    sleep_runtime,
+    stop_runtime,
+    wake_runtime,
+)
 from .schedules.store import (
     Schedule,
     cancel_schedule,
@@ -148,6 +156,7 @@ __all__ = [
     "RetrievalConfig",
     "RunEvent",
     "RunSummary",
+    "RuntimeStatus",
     "SandboxResult",
     "SandboxStatus",
     "SandboxUnavailable",
@@ -239,18 +248,23 @@ __all__ = [
     "run_due_schedules",
     "run_sandbox",
     "run_turn",
+    "runtime_status",
     "sandbox_status",
     "schedule_result",
     "search_history",
+    "serve_runtime",
     "session_collection",
     "session_memory",
     "set_plugin_enabled",
     "skill_material_from_turns",
     "skill_proposals",
+    "sleep_runtime",
+    "stop_runtime",
     "suggest_workflows",
     "token_balance",
     "tool_grants",
     "usage_summary",
+    "wake_runtime",
     "workflow_evaluation",
     "workflow_rollback_target",
 ]

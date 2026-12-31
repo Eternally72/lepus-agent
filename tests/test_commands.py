@@ -46,6 +46,31 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             status = main()
         return status, out.getvalue(), err.getvalue()
 
+    def test_runtime_controls_are_local_and_need_no_model(self):
+        os.environ.clear()
+        os.environ["LEPUS_HOME"] = str(self.home)
+        code, output, _ = self.cli("runtime", "status")
+        self.assertEqual(code, 0)
+        self.assertIn("未运行", output)
+        self.assertFalse(self.home.exists())
+        self.assertIn("未运行", self.cli("/runtime")[1])
+        self.assertNotEqual(self.cli("/runtime sleep bad")[0], 0)
+        self.assertNotEqual(self.cli("/runtime unknown")[0], 0)
+        self.complete.assert_not_awaited()
+
+    async def test_tui_runtime_status_is_local(self):
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.editor.load_text("/runtime status")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("未运行", app.screen.text)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(app.chat.history, [])
+            self.complete.assert_not_awaited()
+
     def test_one_shot_unknown_commands_are_local_and_slash_text_can_be_escaped(self):
         with self.assertLogs("lepus", level="ERROR") as logs:
             status, _, _ = self.cli("/taskz private")

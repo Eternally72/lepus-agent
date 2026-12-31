@@ -1,7 +1,6 @@
 """Conversation state shared by the line-oriented and full-screen terminals."""
 
 import argparse
-import asyncio
 import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
@@ -15,9 +14,11 @@ from lepus_agent.application.migrations import open_state
 from lepus_agent.application.runtime import open_local_memory, open_registry
 from lepus_agent.application.schedule_history import (
     ScheduleNotice,
+    ScheduleRun,
     has_work,
     list_schedule_notices,
 )
+from lepus_agent.application.service import serve
 from lepus_agent.cli import (
     ask,
     assess_from_model,
@@ -25,6 +26,7 @@ from lepus_agent.cli import (
     edit_from_model,
     scheduled_turns,
 )
+from lepus_agent.commands import runtime
 from lepus_agent.commands.links import Answer
 from lepus_agent.commands.maintenance import MemoryMaintenance
 from lepus_agent.commands.receipts import Receipt, receipt
@@ -373,29 +375,47 @@ class Conversation:
             return []
 
     async def schedule_command(self, line: str, progress: Callable[[str], None]) -> str:
-        watch = line.split() == ["/schedule", "watch"]
-        if not watch and line.split() != ["/schedule", "run"]:
-            return manage(self.home, line)
-        if watch:
-            if self._configured().for_background() is None:
-                raise ValueError("请通过 /model background 启用后台模型后再启动调度")
-            progress("前台调度已启动 · 每 5 秒检查一次")
         project = Path.cwd()
-        while True:
-            runs = []
-            if Path.cwd() != project:
-                raise ValueError("工作目录已变更，请在目标项目重新启动调度")
-            if has_work(self.home, project, time()):
-                runs = await scheduled_turns(
-                    self._configured(),
-                    policy=ToolPolicy(self._scheduled_grants()),
+        tokens = line.split()
+        if tokens[0] == "/runtime" and tokens[1:] != ["serve"]:
+            if tokens[1:] == ["start"]:
+                return await runtime.launch(
+                    self.home,
+                    project,
+                    self._scheduled_grants(),
+                    memory=self.memory_policy().read,
+                    skills=self.skill_mode,
                     detect_loops=self.detect_loops,
                 )
-            if not watch:
-                return "\n".join(map(run_summary, runs)) or "暂无可领取的到期计划"
-            for run in runs:
-                progress(run_summary(run))
-            await asyncio.sleep(5)
+            return runtime.control(self.home, project, tokens[1:])
+        if tokens not in (
+            ["/runtime", "serve"],
+            ["/schedule", "watch"],
+            ["/schedule", "run"],
+        ):
+            return manage(self.home, line)
+
+        async def run(instance: str | None = None) -> list[ScheduleRun]:
+            if Path.cwd() != project:
+                raise ValueError("工作目录已变更，请在目标项目重新启动调度")
+            return await scheduled_turns(
+                self._configured(),
+                policy=ToolPolicy(self._scheduled_grants()),
+                detect_loops=self.detect_loops,
+                runtime_id=instance,
+            )
+
+        if tokens == ["/schedule", "run"]:
+            runs = await run() if has_work(self.home, project, time()) else []
+            return "\n".join(map(run_summary, runs)) or "暂无可领取的到期计划"
+
+        async def dispatch(instance: str) -> None:
+            for result in await run(instance):
+                progress(run_summary(result))
+
+        progress("前台调度已启动 · 每 5 秒检查一次")
+        await serve(self.home, project, dispatch)
+        return "已停止调度"
 
     @property
     def model(self) -> str:

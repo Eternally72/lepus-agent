@@ -44,3 +44,16 @@ FOLLOWUPS = (
     """CREATE UNIQUE INDEX schedule_followup ON schedules(workspace,followup_turn,followup_key)
        WHERE followup_turn IS NOT NULL""",
 )
+
+# Ownership comes from the process lock. The row carries commands and progress,
+# never a PID to kill, a model credential, a prompt, or a serialized callback.
+RUNTIME = (
+    """CREATE TABLE schedule_runtime (
+        workspace TEXT PRIMARY KEY,
+        instance TEXT NOT NULL,
+        desired TEXT NOT NULL CHECK(desired IN ('run','sleep','stop')),
+        wake_at REAL,
+        phase TEXT NOT NULL,
+        heartbeat REAL NOT NULL
+    )""",
+)

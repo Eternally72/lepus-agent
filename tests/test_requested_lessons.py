@@ -169,6 +169,7 @@ class RequestedLessons(unittest.IsolatedAsyncioTestCase):
             Mock(complete=complete),
             **self.scope,
             session_id="teach",
+            max_steps=3,  # At the explicit cap, the last request cannot call tools.
             policy=api.ToolPolicy(
                 api.tool_grants("workspace,workflows"), confirm=AsyncMock()
             ),

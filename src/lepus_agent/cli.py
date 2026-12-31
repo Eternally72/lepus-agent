@@ -87,7 +87,11 @@ async def ask(
 
 
 async def scheduled_turns(
-    settings: Settings, *, policy: ToolPolicy, detect_loops: bool
+    settings: Settings,
+    *,
+    policy: ToolPolicy,
+    detect_loops: bool,
+    runtime_id: str | None = None,
 ) -> list[ScheduleRun]:
     settings = settings.for_background()
     if settings is None:
@@ -95,6 +99,7 @@ async def scheduled_turns(
     async with openai_provider(settings) as provider:
         return await run_due_schedules(
             provider,
+            runtime_id=runtime_id,
             **_turn_options(settings, policy, detect_loops),
         )
 

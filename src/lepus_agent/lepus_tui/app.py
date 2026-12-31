@@ -686,7 +686,9 @@ class LepusApp(App[None]):
             text = await self.chat.schedule_command(line, progress)
         except TURN_ERRORS as exc:
             text = str(exc)
-        title = "收件箱" if line.split()[0] == "/inbox" else "定时计划"
+        title = {"/inbox": "收件箱", "/runtime": "运行状态"}.get(
+            line.split()[0], "定时计划"
+        )
         await self.push_screen_wait(SkillDetails(f"{title} · 当前项目", text))
 
     async def _task_command(self, line: str) -> None:

@@ -204,6 +204,7 @@ def main() -> None:
             ("lepus", "/help", "/login"),
             ("lepus", "/help model", "/model background"),
             ("lepus", "/help profile", "/profile edit"),
+            ("lepus", "/runtime status", "未运行"),
             ("lepus", "/sessions", "暂无已完成的会话"),
             ("lepus-tui", "--help", "lepus-tui"),
             ("lepus-memory", "--help", "lepus-memory"),

@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from lepus_agent.application.migrations import open_state
+from lepus_agent.schedules.runtime import may_claim
 from lepus_agent.storage.database import open_readonly
 from lepus_agent.storage.migration import schema_version
 from lepus_agent.storage.transaction import new_transaction
@@ -136,10 +137,17 @@ def due_plans(db: sqlite3.Connection, project: str, cutoff: float) -> list[int]:
 
 
 def claim(
-    db: sqlite3.Connection, project: str, number: int, now: float
+    db: sqlite3.Connection,
+    project: str,
+    number: int,
+    now: float,
+    *,
+    runtime_id: str | None = None,
 ) -> tuple[str, str, str | None] | None:
     """Advance and record the slot together before making any external request."""
     with new_transaction(db, write=True):
+        if runtime_id is not None and not may_claim(db, project, runtime_id):
+            return None
         item = db.execute(
             """SELECT prompt,next_at,interval_seconds,followup_access FROM schedules
                 WHERE workspace=? AND number=?

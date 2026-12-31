@@ -58,6 +58,7 @@ async def run_due_schedules(
     memory_policy: MemoryPolicy = DEFAULT_POLICY,
     skill_policy: SkillPolicy = DEFAULT_SKILL_POLICY,
     price: ModelPrice | None = None,
+    runtime_id: str | None = None,
 ) -> list[ScheduleRun]:
     """Claim each eligible plan at most once per pass. Never prompt for approval."""
     if (
@@ -96,7 +97,7 @@ async def run_due_schedules(
         recover(db, project)
         results = []
         for number in due_plans(db, project, cutoff):
-            item = claim(db, project, number, _timestamp(now))
+            item = claim(db, project, number, _timestamp(now), runtime_id=runtime_id)
             if item is None:
                 continue
             prompt, session, access = item

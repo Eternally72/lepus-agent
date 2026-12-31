@@ -331,7 +331,7 @@ def main() -> int:
     parser.add_argument(
         "prompt",
         nargs="?",
-        help="问题、login 登录订阅、model 切换模型、logout 退出、setup 配置或 info 查看路径",
+        help="问题、login 登录订阅、model 切换模型、logout 退出、setup 配置、runtime 管理运行或 info 查看路径",
     )
     parser.add_argument("arguments", nargs="*", help="login、logout、model 的可选参数")
     parser.add_argument("--trace", action="store_true", help="在标准错误显示运行事件")
@@ -343,12 +343,13 @@ def main() -> int:
     task = None
     try:
         shortcuts = {
-            name: "/" + name for name in ("setup", "login", "logout", "model", "usage")
+            name: "/" + name
+            for name in ("setup", "login", "logout", "model", "usage", "runtime")
         }
         shortcuts["info"] = "/home"
         command = shortcuts.get(args.prompt, args.prompt or "")
         if args.arguments:
-            if command not in {"/login", "/logout", "/model"}:
+            if command not in {"/login", "/logout", "/model", "/runtime"}:
                 parser.error("请用引号把一条问题括起来")
             command = " ".join([command, *args.arguments])
         request = parse(command, "once")

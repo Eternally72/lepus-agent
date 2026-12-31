@@ -56,7 +56,7 @@ def _number(token: str) -> int:
     return int(token.removeprefix("#"))
 
 
-def _interval(token: str) -> int:
+def parse_interval(token: str) -> int:
     match = re.fullmatch(r"([1-9][0-9]{0,5})([mhd])", token)
     if not match:
         raise ValueError("请使用 30m、2h 或 1d 这样的时间间隔")
@@ -166,7 +166,7 @@ def manage(home: Path, line: str) -> str:
         if action == "at":
             at = _instant(token)
         else:
-            delay = _interval(token)
+            delay = parse_interval(token)
             at = datetime.now(UTC) + timedelta(seconds=delay)
             if action == "every":
                 interval = delay
