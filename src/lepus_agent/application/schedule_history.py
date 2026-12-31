@@ -4,6 +4,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from time import time
 
 from lepus_agent.observability.scope import scope_key
 from lepus_agent.schedules.store import validate_number
@@ -36,19 +37,22 @@ _OCCURRENCE = """JOIN schedules s ON s.number=r.schedule_number
     LEFT JOIN task_checkpoints t ON t.workspace=s.workspace AND t.turn_id=(
         SELECT e.turn_id FROM run_events e WHERE e.session_id=r.session_id AND e.kind='turn.started'
         ORDER BY e.id LIMIT 1)
-    LEFT JOIN run_events last ON last.id=t.last_event AND last.kind='turn.completed'"""
+    LEFT JOIN run_events last ON last.id=t.last_event
+    LEFT JOIN task_snapshots checkpoint ON checkpoint.turn_id=t.turn_id"""
 _JOIN = "FROM schedule_runs r " + _OCCURRENCE
 
 
 def finish(db: sqlite3.Connection, number: int, session: str, status: str) -> None:
     with new_transaction(db, write=True):
-        terminal = db.execute(
-            f"SELECT last.detail {_JOIN} WHERE r.session_id=? AND t.status='completed'",
+        task = db.execute(
+            f"SELECT t.status,last.kind,last.detail {_JOIN} WHERE r.session_id=?",
             (session,),
         ).fetchone()
-        if terminal:
+        if task and task[0] == "completed":
             status = "completed"
-        accepted = bool(terminal and terminal[0] is None)
+        elif task and task[1:] == ("task.paused", "ReviewRequired"):
+            status = "review"
+        accepted = bool(task and task[0] == "completed" and task[2] is None)
         watched = acknowledge(db, session, accepted)
         db.execute(
             "UPDATE schedule_runs SET status=? WHERE session_id=?", (status, session)
@@ -71,7 +75,16 @@ def recover(db: sqlite3.Connection, project: str) -> None:
         finish(db, number, session, "interrupted")
 
 
-def _run(home, workspace, number, due, state, task, task_state, outcome) -> ScheduleRun:
+def _run(
+    home, workspace, number, due, state, task, task_state, outcome, expires
+) -> ScheduleRun:
+    if state == "review":
+        if task_state in {"completed", "discarded", "expired"}:
+            state = task_state
+        elif task_state not in {"running", "waiting"} and (
+            expires is None or expires <= time()
+        ):
+            state = "expired"
     if state == "running":
         if task_state == "completed":
             state = "completed"
@@ -96,7 +109,7 @@ def list_schedule_runs(
         if db is None or schema_version(db) < 34:
             return []
         rows = db.execute(
-            f"""SELECT r.due_at,r.status,t.number,t.status,last.detail {_JOIN}
+            f"""SELECT r.due_at,r.status,t.number,t.status,last.detail,checkpoint.expires {_JOIN}
             WHERE s.workspace=? AND s.number=? ORDER BY r.due_at DESC LIMIT ?""",
             (str(workspace.resolve()), number, limit),
         )
@@ -113,7 +126,7 @@ class ScheduleNotice:
 
 # Walk the small, project-local index before resolving individual task receipts.
 _NOTICES = f"""SELECT n.number,n.unread,t.turn_id,r.session_id,r.schedule_number,
-              r.due_at,r.status,t.number,t.status,last.detail
+              r.due_at,r.status,t.number,t.status,last.detail,checkpoint.expires
               FROM schedule_notices n CROSS JOIN schedule_runs r ON r.session_id=n.session_id
               {_OCCURRENCE}
               WHERE n.workspace=? AND s.workspace=n.workspace"""

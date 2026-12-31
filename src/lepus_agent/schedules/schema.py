@@ -74,3 +74,19 @@ WATCHES = (
         pending TEXT, pending_session TEXT
     )""",
 )
+
+# This is a ceiling on available tools, never a confirmation. Only the original
+# checkpoint may resolve the occurrence, even if its chat is later reopened.
+REVIEWS = (
+    "ALTER TABLE schedule_runs ADD COLUMN review_access TEXT",
+    """CREATE TRIGGER close_schedule_review AFTER UPDATE OF status ON task_checkpoints
+    WHEN new.status IN ('completed','discarded','expired') AND new.status != old.status
+    BEGIN
+        UPDATE schedule_runs SET status=new.status,review_access=NULL
+        WHERE session_id=(SELECT session_id FROM run_events WHERE id=new.last_event)
+        AND review_access IS NOT NULL AND new.turn_id=(
+            SELECT turn_id FROM run_events e WHERE e.session_id=schedule_runs.session_id
+              AND kind='turn.started' ORDER BY id LIMIT 1
+        );
+    END""",
+)

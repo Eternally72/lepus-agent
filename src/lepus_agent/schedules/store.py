@@ -4,6 +4,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from time import time
 
 from lepus_agent.application.migrations import open_state
 from lepus_agent.schedules.calendar import Daily
@@ -58,8 +59,19 @@ def create_schedule(
     workspace: Path,
     interval_seconds: int | None = None,
     calendar: Daily | None = None,
+    review: bool = False,
 ) -> Schedule:
-    return _create(prompt, at, home, workspace, interval_seconds, calendar, "agent")
+    if type(review) is not bool:
+        raise ValueError("review 应为布尔值")
+    return _create(
+        prompt,
+        at,
+        home,
+        workspace,
+        interval_seconds,
+        calendar,
+        "review" if review else "agent",
+    )
 
 
 def create_reminder(
@@ -212,7 +224,22 @@ def validate_number(number: int) -> None:
 
 def _change(number: int, status: str, home: Path, workspace: Path) -> Schedule:
     validate_number(number)
+    project = str(workspace.resolve())
     with open_state(home) as db, new_transaction(db, write=True):
+        if status == "active" and (
+            pending := db.execute(
+                """SELECT t.number FROM schedule_runs r JOIN schedules s ON s.number=r.schedule_number
+                JOIN run_events e ON e.session_id=r.session_id AND e.kind='turn.started'
+                JOIN task_checkpoints t ON t.turn_id=e.turn_id
+                JOIN task_snapshots c ON c.turn_id=t.turn_id
+                WHERE s.number=? AND s.workspace=? AND r.status='review'
+                AND (c.expires>? OR t.status IN ('running','waiting')) LIMIT 1""",
+                (number, project, time()),
+            ).fetchone()
+        ):
+            raise ValueError(
+                f"上次执行还在等待确认。请先 /task resume {pending[0]} 或 /task discard {pending[0]}"
+            )
         row = db.execute(
             f"""UPDATE schedules SET status=:status,
                    prompt=CASE WHEN :status!='cancelled' THEN prompt END,
@@ -220,7 +247,7 @@ def _change(number: int, status: str, home: Path, workspace: Path) -> Schedule:
                 WHERE number=:number AND workspace=:workspace
                   AND status IN ('active','paused') AND status!=:status
                 RETURNING {_FIELDS}""",
-            {"status": status, "number": number, "workspace": str(workspace.resolve())},
+            {"status": status, "number": number, "workspace": project},
         ).fetchone()
         if not row:
             raise ValueError("当前项目没有该计划或状态已变化，请查看 /schedule list")

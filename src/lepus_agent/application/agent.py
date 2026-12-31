@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from time import perf_counter_ns
 from uuid import uuid4
@@ -41,6 +41,7 @@ from .answers import (
     with_learning_status,
     with_search_links,
 )
+from .deferred import review_policy
 from .preparation import TurnOptions, prepare_turn
 from .runtime import open_turn_session
 from .turns import TurnRecorder
@@ -128,6 +129,19 @@ async def run_agent(
                 )
                 journal.check_receipts()
                 prompt = journal.prompt
+            if resumable and (
+                restricted := review_policy(
+                    session.db,
+                    workspace,
+                    session_id,
+                    policy,
+                    resumed_turn=journal.turn_id if journal else None,
+                )
+            ):
+                policy = restricted
+                select_session = False
+                memory_policy = replace(memory_policy, read="off", write="off")
+                skill_policy = replace(skill_policy, activation="off", learning="off")
             recorder = TurnRecorder(
                 session,
                 turn_id=journal.turn_id if journal else None,

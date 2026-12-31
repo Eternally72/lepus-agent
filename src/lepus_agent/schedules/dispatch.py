@@ -26,7 +26,7 @@ def due_plans(
     """Never leave a cursor open over a model call."""
     return db.execute(
         """SELECT number,kind FROM schedules WHERE workspace=? AND status='active'
-            AND next_at<=? AND (NOT ? OR kind!='agent') ORDER BY next_at,number""",
+            AND next_at<=? AND (NOT ? OR kind NOT IN ('agent','review')) ORDER BY next_at,number""",
         (project, cutoff, local_only),
     ).fetchall()
 
@@ -93,6 +93,7 @@ def claim(
     runtime_id: str | None = None,
     local_only: bool = False,
     change: Change | None = None,
+    review_access: str | None = None,
 ) -> Occurrence | None:
     with new_transaction(db, write=True):
         if runtime_id is not None and not may_claim(db, project, runtime_id):
@@ -108,7 +109,8 @@ def claim(
         if kind in ("file_task", "file_notice") and change is None:
             return None
         if local_only and (
-            kind == "agent" or (kind == "file_task" and change.state == "changed")
+            kind in {"agent", "review"}
+            or (kind == "file_task" and change.state == "changed")
         ):
             return None
         due = _advance(db, number, due, now, interval, packed)
@@ -161,4 +163,11 @@ def claim(
                 file=watched.snapshot,
             )
         _record(db, project, number, due, session, "running")
+        if kind == "review":
+            if not review_access:
+                raise ValueError("缺少计划审核范围")
+            db.execute(
+                "UPDATE schedule_runs SET review_access=? WHERE session_id=?",
+                (review_access, session),
+            )
         return Occurrence(session, prompt, access)

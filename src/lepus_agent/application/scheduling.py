@@ -22,6 +22,7 @@ from lepus_agent.skills.policy import DEFAULT_SKILL_POLICY, SkillPolicy
 from lepus_agent.storage.locks import try_exclusive_lock
 from lepus_agent.tools import Permission, ToolPolicy
 
+from .deferred import ReviewRequired, ceiling
 from .followups import restrict_followup
 from .schedule_history import (
     ScheduleRun,
@@ -111,6 +112,7 @@ async def run_due_schedules(
                 runtime_id=runtime_id,
                 local_only=provider is None,
                 change=change,
+                review_access=ceiling(unattended) if kind == "review" else None,
             )
             if item is None:
                 continue
@@ -138,6 +140,7 @@ async def run_due_schedules(
                     home=home,
                     workspace=workspace,
                     session_id=session,
+                    resumable=kind == "review",
                     now=now,
                     policy=active_tools,
                     limits=limits,
@@ -150,6 +153,8 @@ async def run_due_schedules(
                     skill_policy=active_skills,
                     price=price,
                 )
+            except ReviewRequired:
+                status = "review"
             except TokenLimitExceeded:
                 status = "blocked"
             except asyncio.CancelledError, KeyboardInterrupt:

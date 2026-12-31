@@ -121,6 +121,7 @@ MIGRATIONS = (
     schedules.RUNTIME,
     schedules.LOCAL_DELIVERY,
     schedules.WATCHES,
+    schedules.REVIEWS,
 )
 
 

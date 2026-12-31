@@ -79,6 +79,60 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         )
         self.complete.assert_not_awaited()
 
+    def test_deferred_schedule_is_explicit_and_only_resumes_interactively(self):
+        from lepus_agent.api import ToolCall
+
+        call = ToolCall("m1", "web_fetch", '{"url":"https://example.org/calendar"}')
+        self.complete.side_effect = [
+            AssistantMessage(tool_calls=(call,)),
+            AssistantMessage("今天是空闲日"),
+        ]
+        with (
+            patch(
+                "lepus_agent.tools.web._fetch", new=AsyncMock(return_value="今天空闲")
+            ) as fetch,
+            patch(
+                "lepus_agent.lepus_cli.main._confirm_local",
+                new=AsyncMock(return_value=True),
+            ) as confirm,
+        ):
+            code, out, _ = self.cli(
+                "schedule", "at", "2000-01-01T00:00Z", "--review", "查日历"
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("需确认时暂停", out)
+            self.assertNotIn("--review", self.cli("/schedule show 1")[1])
+            self.assertIn("等待本人确认", self.cli("/schedule run")[1])
+            self.assertIn("/task resume 1", self.cli("/inbox 1")[1])
+            confirm.assert_not_awaited()
+            fetch.assert_not_awaited()
+            status, answer, error = self.cli("/task resume 1")
+            self.assertEqual(status, 0, error)
+            self.assertIn("今天是空闲日", answer)
+            confirm.assert_awaited_once()
+            fetch.assert_awaited_once()
+            self.assertIn("今天是空闲日", self.cli("/inbox 1")[1])
+        self.assertNotEqual(self.cli("/schedule in 30m --review")[0], 0)
+        self.assertNotEqual(self.cli("/remind 5m --review 提醒")[0], 0)
+
+    async def test_tui_deferred_schedule_shows_review_mode_and_actual_prompt(self):
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            for line, expected in [
+                (
+                    "/schedule weekdays 08:30 --tz Asia/Shanghai --review 看日历",
+                    "需确认时暂停",
+                ),
+                ("/schedule show 1", "问题 · 看日历"),
+            ]:
+                app.editor.load_text(line)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn(expected, app.screen.text)
+                await pilot.press("escape")
+                await pilot.pause()
+        self.complete.assert_not_awaited()
+
     def test_reminders_work_without_credentials_and_never_select_a_chat(self):
         os.environ.clear()
         os.environ["LEPUS_HOME"] = str(self.home)

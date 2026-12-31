@@ -28,11 +28,13 @@ from .store import (
 
 HELP = """/schedule at 2030-03-01T08:30+08:00 问题    指定带时区的时间
 /schedule in 30m 问题    延迟执行一次
+/schedule in 30m --review 查询进度    按时间执行的计划可在问题前加 --review，联网或调用工作流时暂停等你确认
 /schedule every 1d [--at 首次时间] 问题    按固定间隔执行，支持 m、h、d
 /schedule daily 08:30 [--tz Asia/Shanghai] 问题    每日按当地时间执行
 /schedule weekdays 09:00 问题    周一至周五执行
 /remind 30m 提醒内容    只送到本地收件箱，不调用模型
-/schedule on-change 10m 进度.md [--then 问题]    内容变化时提醒，指定问题后调用模型分析\n/schedule list    查看当前项目的计划
+/schedule on-change 10m 进度.md [--then 问题]    内容变化时提醒，指定问题后调用模型分析
+/schedule list    查看当前项目的计划
 /schedule show 编号    查看问题与最近执行记录
 /schedule result 编号 [任务编号]    查看已保存的回答
 /inbox    查看未读结果和失败通知
@@ -57,6 +59,9 @@ _STATES = {
 _RUNS = {
     "completed": "回答已保存",
     "reminded": "提醒已送达",
+    "review": "等待本人确认",
+    "expired": "确认已过期",
+    "discarded": "已放弃",
     "changed": "文件有更新",
     "inaccessible": "文件无法读取，已暂停",
     "running": "运行中",
@@ -115,6 +120,7 @@ def _summary(plan: Schedule) -> str:
         interval = f"{days} {day.clock} {zone}"
     label = {
         "reminder": "本地提醒 · ",
+        "review": "需确认时暂停 · ",
         "file_notice": "文件变动提醒 · ",
         "file_task": "文件变动分析 · ",
     }.get(plan.kind, "")
@@ -132,6 +138,8 @@ _OUTCOMES = {
 
 def run_summary(run: ScheduleRun) -> str:
     task = f" · /tasks {run.task_number}" if run.task_number else ""
+    if run.status == "review" and run.task_number:
+        task = f" · /task resume {run.task_number} 核对 · /task discard {run.task_number} 放弃"
     status = _OUTCOMES.get(run.outcome, _RUNS[run.status])
     return f"计划 #{run.schedule_number} · {_stamp(run.due_at)} · {status}{task}"
 
@@ -180,11 +188,9 @@ def manage(home: Path, line: str, *, policy: ToolPolicy | None = None) -> str:
         return REMIND_HELP if reminder else HELP
     action = parts[1]
     if reminder and re.fullmatch(r"[0-9]+[mhd]", action):
-        parts.insert(1, "in")
-        if len(parts) == 4:
-            parts = [parts[0], "in", " ".join(parts[2:])]
-        else:
+        if len(parts) != 3:
             raise ValueError(REMIND_HELP)
+        parts = [parts[0], "in", f"{action} {parts[2]}"]
         action = "in"
     if reminder and action not in {"at", "every", "in", "daily", "weekdays"}:
         raise ValueError(REMIND_HELP)
@@ -241,10 +247,17 @@ def manage(home: Path, line: str, *, policy: ToolPolicy | None = None) -> str:
                     if len(fields) != 3:
                         raise ValueError(HELP)
                     at, prompt = _instant(fields[1]), fields[2]
-        create = create_reminder if reminder else create_schedule
-        plan = create(
-            prompt, at=at, interval_seconds=interval, calendar=calendar, **scope
-        )
+        fields = prompt.split(maxsplit=1)
+        review = fields[0] == "--review"
+        if review:
+            if reminder or len(fields) != 2:
+                raise ValueError("--review 仅用于模型计划，请在它后面写明问题")
+            prompt = fields[1]
+        timing = {"at": at, "interval_seconds": interval, "calendar": calendar}
+        if reminder:
+            plan = create_reminder(prompt, **timing, **scope)
+        else:
+            plan = create_schedule(prompt, review=review, **timing, **scope)
         return (
             _summary(plan)
             + "\n用 /runtime start 开启后台调度，或用 /schedule run 执行到期计划。"
