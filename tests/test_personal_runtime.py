@@ -31,6 +31,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         await api.serve_runtime(self.model, **self.scope, now=self.now, wait=tick)
 
+    async def test_three_months_across_sleep_restart_and_daylight_saving(self):
+        from tests.scenarios.personal_runtime import trial
+
+        result = await trial(self.project)
+        self.assertEqual(result["schedule_notices"], 97)
+        self.assertEqual(result["model_requests"], 14)
+        self.assertEqual(result["turns"], 13)
+
     async def test_idle_no_client_sleep_wake_and_stop(self):
         self.assertEqual(api.runtime_status(**self.scope).state, "stopped")
         self.assertFalse(self.scope["home"].exists())
