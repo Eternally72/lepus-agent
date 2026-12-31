@@ -89,7 +89,7 @@ from .skills.releases import preview_release as preview_skill_release
 from .skills.releases import publish_release as publish_skill
 from .skills.reviews import decide as decide_skill_proposal
 from .skills.reviews import pending as pending_skill_reviews
-from .tasks.controls import resolve_task
+from .tasks.controls import record_task_feedback, resolve_task
 from .tasks.history import Checkpoint, Task, ToolReceipt, list_tasks, read_task
 from .tasks.snapshots import TaskPaused, request_pause
 from .tools import Permission, Tool, ToolCall, ToolDefinition, ToolPolicy, ToolResult
@@ -241,6 +241,7 @@ __all__ = [
     "read_schedule_notice",
     "read_task",
     "recall",
+    "record_task_feedback",
     "remove_plugin",
     "request_pause",
     "resolve_task",

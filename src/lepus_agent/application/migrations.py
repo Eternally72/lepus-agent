@@ -122,6 +122,7 @@ MIGRATIONS = (
     schedules.LOCAL_DELIVERY,
     schedules.WATCHES,
     schedules.REVIEWS,
+    tasks.FEEDBACK + lineage.TASK_FEEDBACK,
 )
 
 

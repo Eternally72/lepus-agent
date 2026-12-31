@@ -71,6 +71,8 @@ def task_summary(task: Task) -> str:
     fields = [f"#{task.number}  {date}", status]
     if label := LABELS.get(verification):
         fields.append(label)
+    if task.feedback:
+        fields.append("评价有帮助" if task.feedback == "helpful" else "评价无帮助")
     if task.loop_period:
         fields.append("已停止重复调用" if task.loop_period == 1 else "已停止交替调用")
     if task.step:
@@ -94,6 +96,8 @@ def render_tasks(home: Path, workspace: Path, number: int | None) -> str:
     if task is None:
         return "当前项目没有这条任务记录。"
     lines = [task_summary(task)]
+    if task.status == "completed":
+        lines.append(f"评价结果 · /task feedback {task.number} helpful|unhelpful|clear")
     if task.run_number is not None:
         lines.append(f"运行诊断 · /runs {task.run_number}")
     lines.append("\n检查点")

@@ -109,7 +109,7 @@ class Menu:
                 return
             parts = ["$"]
             prefix = prefix[1:]
-        if len(parts) > 2:
+        if len(parts) > 3:
             return
         if parts:
             parts[0] = canonical_name(parts[0], self.surface)

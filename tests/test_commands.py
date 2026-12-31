@@ -149,6 +149,44 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("暂无", self.cli("/sessions")[1])
         self.complete.assert_not_awaited()
 
+    def test_task_feedback_is_local_and_separate_from_skill_feedback(self):
+        self.assertEqual(self.cli("今天读什么？")[0], 0)
+        self.complete.reset_mock()
+        self.assertIn("无帮助", self.cli("/task feedback 1 unhelpful")[1])
+        self.assertIn("评价无帮助", self.cli("/tasks 1")[1])
+        self.assertEqual(self.cli("/task feedback #1 clear")[0], 0)
+        self.assertNotIn("评价无帮助", self.cli("/tasks")[1])
+        self.assertNotEqual(self.cli("/task feedback 1 ok")[0], 0)
+        self.complete.assert_not_awaited()
+
+    async def test_tui_can_rate_a_completed_task_without_selecting_its_session(self):
+        from lepus_agent import api
+        from lepus_agent.commands.completion import Menu
+        from tests.test_general_tools import Scenario
+
+        await api.run_agent("private", Scenario(), home=self.home, workspace=Path.cwd())
+        menu = Menu("tui", self.home)
+        for prefix, expected in [
+            ("/task feedback ", ["1"]),
+            ("/task feedback #1 ", ["helpful", "unhelpful", "clear"]),
+            ("/task feedback 1 un", ["unhelpful"]),
+        ]:
+            menu.update(prefix, len(prefix))
+            self.assertEqual([c.value for c in menu.items], expected)
+            self.assertNotIn("private", str(menu.items))
+        app = LepusApp(Conversation(None, {}))
+        async with app.run_test() as pilot:
+            app.editor.load_text("/task feedback 1 helpful")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("有帮助", app.screen.text)
+            self.assertEqual(app.chat.history, [])
+        self.assertEqual(
+            api.read_task(number=1, home=self.home, workspace=Path.cwd()).feedback,
+            "helpful",
+        )
+        self.complete.assert_not_awaited()
+
     async def test_tui_runtime_status_is_local(self):
         app = LepusApp(Conversation(None, {}))
         async with app.run_test() as pilot:
@@ -419,7 +457,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(menu.key("space"), ("/task ", 6))
         self.assertEqual(
             [item.value for item in menu.items],
-            ["start", "pause", "resume", "resolve", "discard"],
+            ["start", "feedback", "pause", "resume", "resolve", "discard"],
         )
         menu.update("/task res", 9)
         self.assertEqual(menu.key("tab"), ("/task resume", 12))

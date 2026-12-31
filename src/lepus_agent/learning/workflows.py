@@ -32,6 +32,15 @@ class Example:
 
 def example(db: sqlite3.Connection, project: str, number: int) -> Example:
     """Require an observed task with no correction or negative outcome."""
+    # Do not revive a rejected demonstration via another attempt of the same task.
+    veto = (
+        """ AND NOT EXISTS (
+        SELECT 1 FROM learning_rejected_tasks r
+        WHERE r.task_id=o.task_id AND r.workspace=t.workspace AND r.session_id=o.session_id
+        )"""
+        if schema_version(db) >= 73
+        else ""
+    )
     row = db.execute(
         """SELECT o.task_id, o.turn_id, o.session_id FROM task_checkpoints t
            JOIN skill_observed_turns o USING(workspace,turn_id)
@@ -44,7 +53,8 @@ def example(db: sqlite3.Connection, project: str, number: int) -> Example:
             WHERE r.task_id=o.task_id AND r.workspace=t.workspace AND r.session_id=o.session_id
             AND (f.source='correction' OR f.outcome='reported_fail'))
            AND NOT EXISTS (
-            SELECT 1 FROM skill_usage u WHERE u.turn_id=t.turn_id AND u.feedback='unhelpful')""",
+            SELECT 1 FROM skill_usage u WHERE u.turn_id=t.turn_id AND u.feedback='unhelpful')"""
+        + veto,
         (project, number),
     ).fetchone()
     if row and (source := UserSource.load(db, project, row[1], session_id=row[2])):
@@ -55,10 +65,11 @@ def example(db: sqlite3.Connection, project: str, number: int) -> Example:
 def demonstrated_calls(
     db: sqlite3.Connection, project: str, number: int
 ) -> tuple[ToolCall, ...]:
+    approved = "AND t.feedback IS NOT 'unhelpful'" if schema_version(db) >= 73 else ""
     row = db.execute(
         f"""SELECT t.turn_id FROM task_checkpoints t
         JOIN turns a ON a.turn_id=t.turn_id AND a.workspace=t.workspace
-        WHERE t.number=? AND t.workspace=? AND t.status='completed'
+        WHERE t.number=? AND t.workspace=? AND t.status='completed' {approved}
         AND NOT EXISTS(SELECT 1 FROM run_events e
             WHERE e.turn_id=t.turn_id AND e.kind='turn.completed' AND e.detail='unmet')
         AND NOT EXISTS(SELECT 1 FROM {invalid_skill_turns(db)} i WHERE i.turn_id=t.turn_id)""",

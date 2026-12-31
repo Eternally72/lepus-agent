@@ -172,6 +172,23 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         api.revoke_workflow(item.number, **self.scope)
         self.assertEqual(api.active_workflows(**self.scope), [])
 
+    async def test_live_negative_feedback_blocks_even_explicitly_selected_demonstrations(
+        self,
+    ):
+        item = await self.approved()
+        release = self.publish(await self.evaluate(item))
+        task = item.tasks[0]
+        api.record_task_feedback(task, "unhelpful", **self.scope)
+        self.assertEqual(api.active_workflows(**self.scope), [])
+        self.assertEqual(api.list_workflows(**self.scope)[0].state, "invalid")
+        with self.assertRaises(ValueError):
+            api.propose_workflow("again", item.tasks, authorized=True, **self.scope)
+        api.record_task_feedback(task, None, **self.scope)
+        self.assertEqual(api.active_workflows(**self.scope), [release])
+        api.revoke_workflow(item.number, **self.scope)
+        api.record_task_feedback(task, "helpful", **self.scope)
+        self.assertEqual(api.active_workflows(**self.scope), [])
+
     async def test_deferred_review_rechecks_release_and_never_replaces_it(self):
         from datetime import UTC, datetime
         from unittest.mock import AsyncMock

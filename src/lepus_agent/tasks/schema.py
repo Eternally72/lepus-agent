@@ -26,3 +26,11 @@ SNAPSHOTS = (
     )""",
     "CREATE INDEX snapshots_expiration ON task_snapshots(expires)",
 )
+
+
+# A task rating is independent of the recorded tool results and of skill ratings.
+FEEDBACK = (
+    """ALTER TABLE task_checkpoints ADD COLUMN feedback TEXT
+           CHECK(feedback IN ('helpful','unhelpful'))""",
+    "CREATE INDEX tasks_unhelpful ON task_checkpoints(workspace, turn_id) WHERE feedback='unhelpful'",
+)

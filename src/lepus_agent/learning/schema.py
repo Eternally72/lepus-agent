@@ -119,3 +119,14 @@ SUMMARY_INPUTS = (
               SELECT number FROM task_checkpoints WHERE turn_id=new.turn_id);
        END""",
 )
+
+
+# Retries form one piece of evidence. A task rating never rates a loaded skill
+# or alters its approval, source text, or a separately stored memory.
+TASK_FEEDBACK = (
+    """CREATE VIEW learning_rejected_tasks AS
+       SELECT o.workspace,o.session_id,o.task_id FROM task_checkpoints t
+       JOIN skill_observed_turns o USING(turn_id,workspace)
+       WHERE t.feedback='unhelpful' AND NOT EXISTS (
+         SELECT 1 FROM skill_invalid_turns i WHERE i.turn_id IN (o.turn_id,o.anchor_turn_id))""",
+)
