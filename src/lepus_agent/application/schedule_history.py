@@ -99,6 +99,19 @@ def _run(
     )
 
 
+def belongs_to_plan(number: int, *, home: Path, workspace: Path) -> bool:
+    """Only a schedule's original task should leave the current chat selected."""
+    with open_readonly(home) as db:
+        return bool(
+            db
+            and schema_version(db) >= 34
+            and db.execute(
+                f"SELECT 1 {_JOIN} WHERE t.number=? AND s.workspace=?",
+                (number, str(workspace.resolve())),
+            ).fetchone()
+        )
+
+
 def list_schedule_runs(
     number: int, *, home: Path, workspace: Path, limit: int = 10
 ) -> list[ScheduleRun]:
@@ -137,12 +150,18 @@ def list_schedule_notices(
     home: Path,
     workspace: Path,
     unread_only: bool = True,
+    review_only: bool = False,
     limit: int = 20,
     before: int | None = None,
 ) -> list[ScheduleNotice]:
     """Newest first. A claim becomes visible only after its outcome is known."""
-    if type(unread_only) is not bool or type(limit) is not int or not 1 <= limit <= 100:
-        raise ValueError("通知数量应为 1～100，unread_only 应为布尔值")
+    if (
+        type(unread_only) is not bool
+        or type(review_only) is not bool
+        or type(limit) is not int
+        or not 1 <= limit <= 100
+    ):
+        raise ValueError("通知数量应为 1～100，筛选选项应为布尔值")
     if before is not None:
         validate_number(before)
     validate_home(home)
@@ -150,6 +169,8 @@ def list_schedule_notices(
         if db is None or schema_version(db) < 65:
             return []
         query = _NOTICES + (" AND n.unread=1" if unread_only else "")
+        if review_only:
+            query += " AND r.status='review'"
         args = [str(workspace.resolve())]
         if before is not None:
             query += " AND n.number<?"
@@ -158,7 +179,7 @@ def list_schedule_notices(
         result = []
         for number, unread, _, _, *values in rows:
             run = _run(home, workspace, *values)
-            if run.status != "running":
+            if run.status != "running" and (not review_only or run.status == "review"):
                 result.append(ScheduleNotice(number, run, bool(unread)))
                 if len(result) == limit:
                     break

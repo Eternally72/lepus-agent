@@ -15,6 +15,7 @@ from lepus_agent.application.runtime import open_local_memory, open_registry
 from lepus_agent.application.schedule_history import (
     ScheduleNotice,
     ScheduleRun,
+    belongs_to_plan,
     has_work,
     list_schedule_notices,
 )
@@ -671,6 +672,9 @@ class Conversation:
     ) -> str:
         self.events.clear()
         settings = self._configured()
+        scheduled = resume_number is not None and belongs_to_plan(
+            resume_number, home=self.home, workspace=Path.cwd()
+        )
 
         def receive(event: RunEvent) -> None:
             self.events.append(event)
@@ -687,7 +691,7 @@ class Conversation:
                         )
                         if preview := receipt(messages, self.events):
                             self.receipts[len(self.history) - 1] = preview
-            else:
+            elif not scheduled or self.events[-1].session_id == self.session_id:
                 events = list(self.events)
                 self.select(events[-1].session_id)
                 self.events.extend(events)

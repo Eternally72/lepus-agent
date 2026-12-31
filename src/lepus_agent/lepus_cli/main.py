@@ -359,6 +359,9 @@ def main() -> int:
                 "model",
                 "usage",
                 "runtime",
+                "inbox",
+                "task",
+                "tasks",
                 "remind",
                 "schedule",
             )
@@ -371,6 +374,9 @@ def main() -> int:
                 "/logout",
                 "/model",
                 "/runtime",
+                "/inbox",
+                "/task",
+                "/tasks",
                 "/remind",
                 "/schedule",
             }:

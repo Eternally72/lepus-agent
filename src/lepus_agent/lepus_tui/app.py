@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 from collections.abc import Coroutine
+from pathlib import Path
 from typing import Any, ClassVar
 
 from rich.text import Text
@@ -34,6 +35,7 @@ from lepus_agent.commands.registry import Request, parse
 from lepus_agent.commands.setup import ModelSetup
 from lepus_agent.commands.welcome import WelcomeCard, model_label
 from lepus_agent.events import RunEvent
+from lepus_agent.schedules.commands import open_notice
 from lepus_agent.skills import InstallDeclined, SkillPreview
 from lepus_agent.skills.commands import execute, parse_slash
 from lepus_agent.skills.engine import split_selector
@@ -682,14 +684,28 @@ class LepusApp(App[None]):
         def progress(message: str) -> None:
             self.status.update("Esc 停止调度 · " + message)
 
+        words = line.split()
+        review = None
         try:
-            text = await self.chat.schedule_command(line, progress)
+            if (
+                words[0] == "/inbox"
+                and len(words) == 2
+                and words[1].removeprefix("#").isdecimal()
+            ):
+                notice, text = open_notice(self.chat.home, Path.cwd(), words[1])
+                if notice.run.status == "review":
+                    review = notice.run.task_number
+            else:
+                text = await self.chat.schedule_command(line, progress)
         except TURN_ERRORS as exc:
             text = str(exc)
-        title = {"/inbox": "收件箱", "/runtime": "运行状态"}.get(
-            line.split()[0], "定时计划"
+        title = {"/inbox": "收件箱", "/runtime": "运行状态"}.get(words[0], "定时计划")
+        question = f"继续核对任务 #{review} 的具体操作？" if review else ""
+        confirmed = await self.push_screen_wait(
+            SkillDetails(f"{title} · 当前项目", text, question)
         )
-        await self.push_screen_wait(SkillDetails(f"{title} · 当前项目", text))
+        if review and confirmed:
+            await self._task_command(f"/task resume {review}")
 
     async def _task_command(self, line: str) -> None:
         async def confirm(question: str, preview: str) -> bool:
@@ -839,7 +855,17 @@ class LepusApp(App[None]):
             self._answered = True
             if number is not None:
                 live.discard_draft()
-                self.call_later(self._render_session)
+                if (
+                    self.chat.events
+                    and self.chat.events[-1].session_id != self.chat.session_id
+                ):
+                    self.call_later(
+                        self._append,
+                        "notice",
+                        f"计划任务 #{number} · /inbox all\n{answer}",
+                    )
+                else:
+                    self.call_later(self._render_session)
             else:
                 receipt = self.chat.receipts.get(len(self.chat.history) - 1)
                 self.call_later(self._append, "assistant", answer, live.commit(receipt))

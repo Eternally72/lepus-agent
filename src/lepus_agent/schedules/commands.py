@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from lepus_agent.application.schedule_history import (
+    ScheduleNotice,
     ScheduleRun,
     list_schedule_notices,
     list_schedule_runs,
@@ -39,6 +40,7 @@ HELP = """/schedule at 2030-03-01T08:30+08:00 问题    指定带时区的时间
 /schedule show 编号    查看问题与最近执行记录
 /schedule result 编号 [任务编号]    查看已保存的回答
 /inbox    查看未读结果和失败通知
+/inbox pending    查看仍需核对的任务，包括已读通知
 /schedule pause|resume|cancel 编号    暂停、恢复或取消后续触发
 /schedule run    检查并执行一次到期计划
 /schedule watch    前台持续检查，可能消耗模型额度
@@ -127,37 +129,53 @@ def run_summary(run: ScheduleRun) -> str:
     return f"计划 #{run.schedule_number} · {_stamp(run.due_at)} · {status}{task}"
 
 
-def _inbox(home: Path, workspace: Path, args: list[str]) -> str:
-    if len(args) == 1 and args[0] != "all":
-        notice = read_schedule_notice(
-            _number(args[0]), home=home, workspace=workspace, mark_read=True
+def open_notice(home: Path, workspace: Path, token: str) -> tuple[ScheduleNotice, str]:
+    notice = read_schedule_notice(
+        _number(token), home=home, workspace=workspace, mark_read=True
+    )
+    title = run_summary(notice.run)
+    if notice.answer is None:
+        return (
+            notice,
+            f"{title}\n/schedule show {notice.run.schedule_number} 查看执行记录",
         )
-        title = run_summary(notice.run)
-        if notice.answer is None:
-            return f"{title}\n/schedule show {notice.run.schedule_number} 查看执行记录"
-        answer = "".join(c for c in notice.answer if c.isprintable() or c in "\n\t")
-        return f"{title}\n\n{answer}"
-    all_items = args[:1] == ["all"]
-    rest = args[1:] if all_items else args
+    answer = "".join(c for c in notice.answer if c.isprintable() or c in "\n\t")
+    return notice, f"{title}\n\n{answer}"
+
+
+def _inbox(home: Path, workspace: Path, args: list[str]) -> str:
+    mode = args[0] if args and args[0] in {"all", "pending"} else ""
+    if len(args) == 1 and not mode:
+        return open_notice(home, workspace, args[0])[1]
+    rest = args[1:] if mode else args
     if rest and (len(rest) != 2 or rest[0] != "before"):
-        raise ValueError("用法 /inbox [编号|all] 或 /inbox [all] before 编号")
+        raise ValueError(
+            "用法 /inbox [编号|all|pending] 或 /inbox [all|pending] before 编号"
+        )
     notices = list_schedule_notices(
         home=home,
         workspace=workspace,
-        unread_only=not all_items,
+        unread_only=not mode,
+        review_only=mode == "pending",
         limit=21,
         before=_number(rest[1]) if rest else None,
     )
     if not notices:
-        return "暂无通知" if all_items else "暂无未读通知 · /inbox all 查看历史"
+        if mode == "pending":
+            return "暂无等待确认的计划任务"
+        return (
+            "暂无通知"
+            if mode
+            else "暂无未读通知 · /inbox pending 查看待确认 · /inbox all 查看历史"
+        )
     lines = [
         f"/inbox {n.number} · {'未读' if n.unread else '已读'} · {run_summary(n.run)}"
         for n in notices[:20]
     ]
     if len(notices) > 20:
-        prefix = "/inbox all" if all_items else "/inbox"
+        prefix = f"/inbox {mode}" if mode else "/inbox"
         lines.append(f"下一页 · {prefix} before {notices[19].number}")
-    lines.append("打开通知时标为已读 · /inbox all 查看历史")
+    lines.append("打开通知时标为已读 · /inbox pending 查看待确认 · /inbox all 查看历史")
     return "\n".join(lines)
 
 

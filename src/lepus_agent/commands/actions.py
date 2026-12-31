@@ -52,7 +52,7 @@ _GROUPS = {
         "resolve": "核对操作 编号 done|skip",
         "discard": "放弃暂存 编号",
     },
-    "/inbox": {"all": "包括已读的通知"},
+    "/inbox": {"all": "包括已读的通知", "pending": "仍需本人确认的计划任务"},
     "/runtime": {
         "status": "当前项目的运行状态",
         "start": "在后台处理计划，退出终端后继续",

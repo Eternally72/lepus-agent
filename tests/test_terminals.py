@@ -934,6 +934,56 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(list_sessions(self.home)), 1)
         self.assertIn("已完成", run("/tasks 1"))
 
+    async def test_tui_inbox_inspects_and_resumes_a_schedule_without_hijacking_current_chat(
+        self,
+    ):
+        from datetime import UTC, datetime
+
+        from lepus_agent import api
+        from tests.test_general_tools import Scenario
+
+        scope = {"workspace": Path.cwd(), "home": self.home}
+        grants = api.tool_grants("workspace,web")
+        api.create_schedule(
+            "查日历", at=datetime(2000, 1, 1, tzinfo=UTC), review=True, **scope
+        )
+        model = Scenario(("web_fetch", {"url": "https://example.org/calendar"}))
+        [run] = await api.run_due_schedules(
+            model, **scope, policy=api.ToolPolicy(grants)
+        )
+        self.assertEqual(run.status, "review")
+        self.complete.return_value = AssistantMessage("周四放假")
+        chat = Conversation("current", grants)
+        chat.select("current")
+        app = LepusApp(chat)
+        with patch(
+            "lepus_agent.tools.web._fetch", new=AsyncMock(return_value="Thursday")
+        ) as fetch:
+            async with app.run_test() as pilot:
+                app.editor.load_text("/inbox 1")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn("等待本人确认", app.screen.text)
+                self.assertIn("核对", app.screen.question)
+                await pilot.press("y")
+                for _ in range(40):
+                    if isinstance(app.screen, Approval):
+                        break
+                    await pilot.pause(0.025)
+                self.assertIsInstance(app.screen, Approval)
+                self.complete.assert_not_awaited()
+                fetch.assert_not_awaited()
+                await pilot.press("y")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertEqual(
+                    (app.chat.session_id, app.chat.history), ("current", [])
+                )
+                self.assertEqual(Conversation(None, grants).session_id, "current")
+                self.assertIn("周四放假", api.read_schedule_notice(1, **scope).answer)
+                fetch.assert_awaited_once()
+                self.complete.assert_awaited_once()
+
     async def test_tui_resumes_with_original_session_and_no_commands_in_history(self):
         self.complete.side_effect = [
             ProviderError("temporary"),

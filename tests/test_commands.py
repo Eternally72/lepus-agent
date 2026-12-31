@@ -119,6 +119,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("--review", self.cli("/schedule show 1")[1])
             self.assertIn("等待本人确认", self.cli("/schedule run")[1])
             self.assertIn("/task resume 1", self.cli("/inbox 1")[1])
+            self.assertIn("/task resume 1", self.cli("inbox", "pending")[1])
             confirm.assert_not_awaited()
             fetch.assert_not_awaited()
             status, answer, error = self.cli("/task resume 1")
@@ -126,7 +127,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("今天是空闲日", answer)
             confirm.assert_awaited_once()
             fetch.assert_awaited_once()
-            self.assertIn("今天是空闲日", self.cli("/inbox 1")[1])
+            self.assertIn("今天是空闲日", self.cli("inbox", "1")[1])
+            self.assertNotIn("/task resume", self.cli("inbox", "pending")[1])
         self.assertNotEqual(self.cli("/schedule in 30m --review")[0], 0)
         self.assertNotEqual(self.cli("/remind 5m --review 提醒")[0], 0)
 
