@@ -34,6 +34,8 @@ from lepus_agent.tools.base import ToolResult, ToolResultSink
 from lepus_agent.tools.progress import Progress
 from lepus_agent.tracing import Observer, Trace, trace_for
 
+from .selection import SkillSelection
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -131,43 +133,19 @@ async def run_turn(
     messages: list[Message] = [TextMessage("user", prompt)]
     registry = ToolRegistry(tools)
     context = make_context(registry)
-    active = choices = None
-    if skill is not None:
-        from lepus_agent.skills.engine import ActiveSkill, SkillChoices
-
-        active = skill if isinstance(skill, ActiveSkill) else None
-        choices = skill if isinstance(skill, SkillChoices) else None
-    selector = None
-    loaded = False
-    if active:
-        active.emit(events, "skill.selected", 1)
-        if active.reason == "explicit" or context.fits_skill(active, messages):
-            context = make_context(registry, active)
-        else:
-            logger.info("上下文预算不足，跳过自动匹配的技能")
-            active.emit(events, "skill.skipped", 1, detail="budget")
-            active = None
-    elif choices:
-        from lepus_agent.tools.skills import skill_view_tool
-
-        if max_steps >= 3:
-            selector = skill_view_tool(choices, context, messages)
-        if not selector:
-            choices.skipped(events, "step_limit" if max_steps < 3 else "budget")
-        elif policy and not policy.can_request(selector):
-            choices.skipped(events, "permission_denied")
-            selector = None
-        else:
-            registry = ToolRegistry([*tools, selector])
-            context = make_context(registry)
+    selection = SkillSelection(events)
+    selection.offer(skill, context, messages, policy, max_steps)
+    if selection.selector:
+        registry = ToolRegistry([*tools, selection.selector])
+    if selection.selector or selection.active:
+        context = make_context(registry, selection.active)
     if policy is not None:
         policy.validate(registry)
 
     replayed = journal.replayed if journal else 0
 
     async def request(step: int) -> AssistantMessage:
-        nonlocal loaded, replayed
-        check_active = active.check_active if active else None
+        nonlocal replayed
         if journal:
             journal.boundary()
         logger.debug("请求模型，第 %d/%d 步", step, max_steps)
@@ -183,17 +161,13 @@ async def run_turn(
                     on_injected=on_injected,
                 )
         except ContextBudgetExceeded:
-            if active and not loaded:
-                active.emit(events, "skill.skipped", step, detail="budget")
+            selection.prepared(step, fits=False)
             raise
-        if active and not loaded:
-            active.load(events, step)
-            loaded = True
+        selection.prepared(step, fits=True)
 
-        def start(step=step, check=check_active) -> None:
+        def start() -> None:
             events.emit("model.started", step=step)
-            if check:
-                check()
+            selection.check()
 
         # Each request replays a suffix of complete turns. A later tool result
         # can reduce it, so keep the union of what the model actually saw.
@@ -216,8 +190,7 @@ async def run_turn(
             reply = await dispatch(
                 provider, outbound, tools=context.tools, on_start=start
             )
-        if check_active:
-            check_active()
+        selection.check()
         if (
             journal
             and (reply.tool_calls or reply.content)
@@ -227,8 +200,7 @@ async def run_turn(
         return reply
 
     def before_execution():
-        if active:
-            active.check_active()
+        selection.check()
         if journal:
             journal.boundary()
 
@@ -240,15 +212,7 @@ async def run_turn(
                 if execution and reply.tool_calls:
                     execution.message(step, reply)
             messages.append(reply)
-            if (
-                selector
-                and choices
-                and not any(
-                    call.name == selector.definition.name for call in reply.tool_calls
-                )
-            ):
-                choices.skipped(events, "not_selected")
-                choices = None
+            selection.observe(reply.tool_calls)
             if not reply.tool_calls:
                 if not reply.content:
                     raise ProviderError("模型回复缺少文本或工具调用")
@@ -314,17 +278,10 @@ async def run_turn(
                     step=step,
                     detail="repeat" if stalled == 1 else "alternating",
                 )
-            if selector:
-                # A selection is only available on the first request, even if ignored.
-                selector = None
-                if choices:
-                    active = choices.selected
-                    if active:
-                        active.emit(events, "skill.selected", step)
-                    else:
-                        choices.skipped(events)
+            if selection.selector:
+                selection.resolve(step)
                 registry = ToolRegistry(tools)
-                context = make_context(registry, active)
+                context = make_context(registry, selection.active)
             # No execution slot after the final request. Rebuild so the
             # instructions and the tool budget agree with the wire request.
             if (
@@ -336,7 +293,7 @@ async def run_turn(
                     for call in reply.tool_calls
                 )
             ):
-                context = make_context(registry, active, final=True)
+                context = make_context(registry, selection.active, final=True)
 
     raise StepLimitExceeded(f"达到模型请求上限（{max_steps} 次），模型仍请求调用工具")
 

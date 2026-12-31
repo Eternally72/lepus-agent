@@ -364,6 +364,22 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
                 await self.turn(prompt)
                 self.assertIn("PAPER-BODY", self.messages()[0].content)
 
+    async def test_default_budget_allows_selection_listing_read_and_answer(self):
+        from lepus_agent.api import tool_grants
+
+        self.pair()
+        self.complete.side_effect = [
+            choose(),
+            AssistantMessage(tool_calls=(ToolCall("ls", "list_files", "{}"),)),
+            READ,
+            AssistantMessage("从 README.md 查到启动命令 uv run demo"),
+        ]
+        answer = await self.turn(policy=ToolPolicy(tool_grants("workspace")))
+        self.assertIn("uv run demo", answer)
+        self.assertIn("uv run demo", self.messages(3)[-1].content)
+        self.assertEqual(self.complete.await_count, 4)
+        self.assertIn("PAPER-BODY", self.messages(3)[0].content)
+
     async def test_conflict_resolved_then_actual_file_read_in_three_steps(self):
         self.pair()
         self.complete.side_effect = [
@@ -371,7 +387,7 @@ class AutomaticTests(Library, unittest.IsolatedAsyncioTestCase):
             READ,
             AssistantMessage("README.md:4: uv run demo"),
         ]
-        result = await self.turn()
+        result = await self.turn(max_steps=3)
         self.assertEqual(result, "README.md:4: uv run demo")
         self.assertEqual(self.complete.await_count, 3)
         selector = self.selector(0)
