@@ -112,6 +112,18 @@ def belongs_to_plan(number: int, *, home: Path, workspace: Path) -> bool:
         )
 
 
+def claimed_run(
+    db: sqlite3.Connection, home: Path, workspace: Path, session: str
+) -> ScheduleRun:
+    """Resolve this claim, even if a concurrent local delivery has completed since."""
+    row = db.execute(
+        f"""SELECT s.number,r.due_at,r.status,t.number,t.status,last.detail,checkpoint.expires {_JOIN}
+        WHERE s.workspace=? AND r.session_id=?""",
+        (str(workspace), session),
+    ).fetchone()
+    return _run(home, workspace, *row)
+
+
 def list_schedule_runs(
     number: int, *, home: Path, workspace: Path, limit: int = 10
 ) -> list[ScheduleRun]:
@@ -135,6 +147,7 @@ class ScheduleNotice:
     run: ScheduleRun
     unread: bool
     answer: str | None = field(default=None, repr=False)
+    event_text: str | None = field(default=None, repr=False)
 
 
 # Walk the small, project-local index before resolving individual task receipts.
@@ -215,13 +228,26 @@ def read_schedule_notice(
                 db.execute(
                     "UPDATE schedule_notices SET unread=0 WHERE number=?", (number,)
                 )
-            return ScheduleNotice(number, run, bool(unread) and not mark_read, answer)
+            event = None
+            if schema_version(db) >= 76:
+                event = db.execute(
+                    """SELECT d.body FROM incoming_events i JOIN schedule_deliveries d USING(session_id)
+                   WHERE i.session_id=?""",
+                    (session,),
+                ).fetchone()
+            return ScheduleNotice(
+                number,
+                run,
+                bool(unread) and not mark_read,
+                answer,
+                event[0] if event else None,
+            )
 
 
 def _answer(
     db, workspace: Path, turn: str | None, session: str, status: str
 ) -> str | None:
-    if status in {"reminded", "changed", "inaccessible"}:
+    if status in {"reminded", "changed", "inaccessible", "received"}:
         row = db.execute(
             "SELECT body FROM schedule_deliveries WHERE session_id=?", (session,)
         ).fetchone()
@@ -269,7 +295,7 @@ def has_work(
         eligible = ""
         if local_only:
             eligible = (
-                " AND kind IN ('reminder','file_notice')"
+                " AND kind IN ('reminder','file_notice','event_notice')"
                 if schema_version(db) >= 70
                 else " AND 0"
             )

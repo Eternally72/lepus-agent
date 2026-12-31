@@ -65,6 +65,11 @@ from .schedules.alerts import (
     set_quiet_hours,
 )
 from .schedules.calendar import Daily
+from .schedules.incoming import (
+    EventReceipt,
+    enqueue_event,
+    event_status,
+)
 from .schedules.runtime import (
     RuntimeStatus,
     runtime_status,
@@ -75,6 +80,7 @@ from .schedules.runtime import (
 from .schedules.store import (
     Schedule,
     cancel_schedule,
+    create_event_trigger,
     create_file_watch,
     create_reminder,
     create_schedule,
@@ -146,6 +152,7 @@ __all__ = [
     "Daily",
     "DesktopNotice",
     "Edge",
+    "EventReceipt",
     "ExecutionEntry",
     "ExtractionConfig",
     "HistoryHit",
@@ -213,14 +220,17 @@ __all__ = [
     "assess",
     "cancel_schedule",
     "consolidate_memory",
+    "create_event_trigger",
     "create_file_watch",
     "create_reminder",
     "create_schedule",
     "create_skill_draft",
     "decide_skill_proposal",
     "discard_task",
+    "enqueue_event",
     "evaluate_skill_candidate",
     "evaluate_workflow",
+    "event_status",
     "forget_summary",
     "generate_skill_candidate",
     "install_plugin",

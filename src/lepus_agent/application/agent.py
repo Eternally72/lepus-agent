@@ -101,6 +101,13 @@ async def run_agent(
     policy = tool_policy if tool_policy is not None else policy
     if type(resumable) is not bool:
         raise ValueError("resumable 必须为布尔值")
+    if policy and policy.data_only:
+        if resumable or resume_number is not None or policy.file_scope:
+            raise ValueError("独立资料分析不使用任务暂存或工作区文件")
+        select_session = False
+        memory_policy = replace(memory_policy, read="off", write="off")
+        skill_policy = replace(skill_policy, activation="off", learning="off")
+        max_steps = 1
     if resume_number is not None:
         if prompt:
             raise ValueError("恢复任务使用原问题，不能同时传入新问题")

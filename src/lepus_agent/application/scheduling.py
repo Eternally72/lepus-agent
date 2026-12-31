@@ -26,9 +26,9 @@ from .deferred import ReviewRequired, ceiling
 from .followups import restrict_followup
 from .schedule_history import (
     ScheduleRun,
+    claimed_run,
     dispatch_lock,
     finish,
-    list_schedule_runs,
     recover,
 )
 
@@ -62,7 +62,7 @@ async def run_due_schedules(
     price: ModelPrice | None = None,
     runtime_id: str | None = None,
 ) -> list[ScheduleRun]:
-    """Claim each eligible plan at most once per pass. Never prompt for approval."""
+    """Claim each due task once and local events in small batches. Never prompt."""
     if (
         type(max_steps) is not int
         or max_steps < 1
@@ -118,14 +118,14 @@ async def run_due_schedules(
                 continue
             prompt, session, access = item.prompt, item.session, item.access
             if prompt is None:
-                results.extend(
-                    list_schedule_runs(number, home=home, workspace=workspace, limit=1)
-                )
+                results.append(claimed_run(db, home, workspace, session))
                 continue
             status = "failed"
             try:
                 policies = unattended, memory_policy, skill_policy
-                if item.file:
+                if item.data_only:
+                    policies = ToolPolicy(data_only=True), memory_policy, skill_policy
+                elif item.file:
                     policies = (
                         ToolPolicy(file_scope=item.file),
                         replace(memory_policy, read="off"),
@@ -166,7 +166,5 @@ async def run_due_schedules(
                 status = "completed"
             finally:
                 finish(db, number, session, status)
-            results.extend(
-                list_schedule_runs(number, home=home, workspace=workspace, limit=1)
-            )
+            results.append(claimed_run(db, home, workspace, session))
         return results

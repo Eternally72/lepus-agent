@@ -113,3 +113,23 @@ ALERTS = (
         retry_at REAL, last_result TEXT
     )""",
 )
+
+
+# External programs can submit data for an existing local trigger. They never
+# select a model, create a new schedule or modify an existing instruction.
+EVENTS = (
+    "ALTER TABLE schedules ADD COLUMN topic TEXT",
+    """CREATE UNIQUE INDEX event_topic ON schedules(workspace,topic)
+       WHERE topic IS NOT NULL AND status IN ('active','paused')""",
+    """CREATE TABLE incoming_events(
+         number INTEGER PRIMARY KEY AUTOINCREMENT,
+         schedule_number INTEGER NOT NULL REFERENCES schedules(number),
+         event_key TEXT UNIQUE NOT NULL,
+         digest TEXT NOT NULL,
+         received_at REAL NOT NULL,
+         body TEXT,
+         session_id TEXT UNIQUE REFERENCES schedule_runs(session_id)
+    )""",
+    """CREATE INDEX event_backlog ON incoming_events(schedule_number,number)
+       WHERE body IS NOT NULL""",
+)

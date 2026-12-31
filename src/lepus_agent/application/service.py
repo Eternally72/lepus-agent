@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from lepus_agent.provider.base import ModelProvider, ProviderError
 from lepus_agent.schedules.alerts import Alerts, NotificationSink
-from lepus_agent.schedules.dispatch import deliver_reminders
+from lepus_agent.schedules.dispatch import deliver_local
 from lepus_agent.schedules.runtime import instruction, register, report, worker_lock
 from lepus_agent.storage.database import read_timeout
 from lepus_agent.storage.locks import exclusive_lock
@@ -127,7 +127,7 @@ async def serve(
             try:
                 mark(phase, stamp)
                 if instruction(db, project, instance, stamp)[0] == "run":
-                    deliver_reminders(db, project, instance, stamp)
+                    deliver_local(db, project, instance, stamp)
                     alerts.tick(stamp)
             except sqlite3.Error as exc:
                 # A busy database must not cancel or retry a running agent.

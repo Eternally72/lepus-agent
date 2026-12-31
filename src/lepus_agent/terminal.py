@@ -29,7 +29,7 @@ from lepus_agent.cli import (
     edit_from_model,
     scheduled_turns,
 )
-from lepus_agent.commands import desktop_notifications, notifications, runtime
+from lepus_agent.commands import desktop_notifications, incoming, notifications, runtime
 from lepus_agent.commands.links import Answer
 from lepus_agent.commands.maintenance import MemoryMaintenance
 from lepus_agent.commands.receipts import Receipt, receipt
@@ -381,6 +381,8 @@ class Conversation:
     async def schedule_command(self, line: str, progress: Callable[[str], None]) -> str:
         project = Path.cwd()
         tokens = line.split()
+        if tokens[0] == "/event":
+            return incoming.manage(self.home, project, line)
         if tokens[0] == "/notify":
             return await notifications.manage(self.home, project, tokens[1:])
         if tokens[0] == "/runtime" and tokens[1:] != ["serve"]:

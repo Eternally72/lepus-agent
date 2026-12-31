@@ -113,6 +113,13 @@ def arguments(
         case ("/runs" | "/usage" | "/context",):
             for run in list_runs(home=home, workspace=workspace, limit=40):
                 yield str(run.number), f"运行 #{run.number} · {run.elapsed_ms:.0f} ms"
+        case ("/event", "send"):
+            for plan in list_schedules(home=home, workspace=workspace):
+                if plan.topic and plan.status == "active":
+                    yield (
+                        plan.topic,
+                        "仅本地" if plan.kind == "event_notice" else "发送给模型分析",
+                    )
         case ("/inbox",):
             for notice in list_schedule_notices(home=home, workspace=workspace):
                 yield str(notice.number), "未读 · " + run_summary(notice.run)
@@ -125,7 +132,12 @@ def arguments(
                     continue
                 if path[1] == "cancel" and plan.status not in {"active", "paused"}:
                     continue
-                kind = "周期计划" if plan.interval_seconds else "单次计划"
+                if plan.topic:
+                    kind = f"外部事件 · {plan.topic}"
+                elif plan.interval_seconds or plan.calendar:
+                    kind = "周期计划"
+                else:
+                    kind = "单次计划"
                 yield str(plan.number), f"{kind} · {labels.get(plan.status, '已结束')}"
         case ("/skills",) | ("/learn", "edit" | "rules" | "generate" | "maintain"):
             for ref, version, enabled in list_references(home, workspace):

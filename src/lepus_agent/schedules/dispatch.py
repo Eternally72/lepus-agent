@@ -1,5 +1,6 @@
 """Claim a due slot once, together with its local delivery or pending model work."""
 
+import json
 import sqlite3
 from dataclasses import dataclass, field
 from uuid import uuid4
@@ -7,6 +8,7 @@ from uuid import uuid4
 from lepus_agent.storage.transaction import new_transaction
 from lepus_agent.tools.read_file import FileSnapshot
 
+from . import incoming
 from .calendar import Daily
 from .runtime import may_claim
 from .watch import Change
@@ -18,17 +20,29 @@ class Occurrence:
     prompt: str | None = field(default=None, repr=False)
     access: str | None = field(default=None, repr=False)
     file: FileSnapshot | None = field(default=None, repr=False)
+    data_only: bool = False
 
 
 def due_plans(
     db: sqlite3.Connection, project: str, cutoff: float, *, local_only: bool = False
 ) -> list[tuple[int, str]]:
     """Never leave a cursor open over a model call."""
-    return db.execute(
+    rows = db.execute(
         """SELECT number,kind FROM schedules WHERE workspace=? AND status='active'
-            AND next_at<=? AND (NOT ? OR kind NOT IN ('agent','review')) ORDER BY next_at,number""",
+            AND next_at<=? AND (NOT ? OR kind NOT IN ('agent','review','event_task')) ORDER BY next_at,number""",
         (project, cutoff, local_only),
     ).fetchall()
+    return _expand_events(db, rows)
+
+
+def _expand_events(
+    db: sqlite3.Connection, rows: list[tuple[int, str]]
+) -> list[tuple[int, str]]:
+    due = []
+    for number, kind in rows:
+        count = incoming.batch_size(db, number) if kind == "event_notice" else 1
+        due.extend([(number, kind)] * count)
+    return due
 
 
 def _advance(
@@ -109,11 +123,14 @@ def claim(
         if kind in ("file_task", "file_notice") and change is None:
             return None
         if local_only and (
-            kind in {"agent", "review"}
+            kind in {"agent", "review", "event_task"}
             or (kind == "file_task" and change.state == "changed")
         ):
             return None
-        due = _advance(db, number, due, now, interval, packed)
+        if kind in ("event_notice", "event_task"):
+            event, body, due = incoming.take(db, number, due)
+        else:
+            due = _advance(db, number, due, now, interval, packed)
         if change and change.state == "unchanged":
             return None
         # A slot spends its allowance at claim, even if the provider later fails.
@@ -128,6 +145,24 @@ def claim(
                 (number,),
             )
         session = uuid4().hex
+        if kind in ("event_notice", "event_task"):
+            analyze = kind == "event_task"
+            _record(
+                db,
+                project,
+                number,
+                due,
+                session,
+                "running" if analyze else "received",
+                body,
+            )
+            incoming.acknowledge(db, number, event, session)
+            request = (
+                json.dumps({"question": prompt, "data": body}, ensure_ascii=False)
+                if analyze
+                else None
+            )
+            return Occurrence(session, request, data_only=analyze)
         if kind == "reminder":
             _record(db, project, number, due, session, "reminded", prompt)
             return Occurrence(session)
@@ -184,18 +219,18 @@ def claim(
         return Occurrence(session, prompt, access)
 
 
-def deliver_reminders(
+def deliver_local(
     db: sqlite3.Connection, project: str, instance: str, now: float
 ) -> None:
-    """Only local reminder slots may bypass a worker waiting for a provider.
+    """Only local reminders and event receipts may bypass a worker waiting for a provider.
 
     Never acquire the model dispatch lock, recover its in-flight turns, or
     read files here. claim rechecks sleep, stop and due time in its transaction.
     """
     due = db.execute(
-        """SELECT number FROM schedules WHERE workspace=? AND status='active'
-           AND next_at<=? AND kind='reminder' ORDER BY next_at,number""",
+        """SELECT number,kind FROM schedules WHERE workspace=? AND status='active'
+           AND next_at<=? AND kind IN ('reminder','event_notice') ORDER BY next_at,number""",
         (project, now),
     ).fetchall()
-    for (number,) in due:
+    for number, _ in _expand_events(db, due):
         claim(db, project, number, now, runtime_id=instance, local_only=True)

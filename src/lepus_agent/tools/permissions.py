@@ -88,6 +88,7 @@ class ToolPolicy:
     review_install: ReviewInstall | None = None
     search_url: str | None = field(default=None, repr=False)
     file_scope: FileSnapshot | None = field(default=None, repr=False)
+    data_only: bool = False
 
     def optional_permission(self, name: str) -> Permission | None:
         """Distinguish a disabled optional tool from an unknown tool."""
