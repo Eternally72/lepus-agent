@@ -146,6 +146,8 @@ task = api.read_task(number=1, **scope)  # 不存在或属于其他项目时返�
 
 使用 `api.record_task_feedback(3, "unhelpful", **scope)` 排除本次示范。仅接受当前项目中已保存回答的任务。传入 `"helpful"` 记录正面评价，传入 `None` 清除。重新读取 `task.feedback` 查看当前值。评价不提供写权限，也不会自动发布技能或工作流。
 
+用 `api.task_learning_impact(3, **scope)` 在评价前后检查影响。返回的 `TaskLearningImpact` 只含元数据。可查看 `related_tasks`、当前关联技能的 `(名称, 版本)` 组合 `skills` 和工作流候选编号 `workflows`。`summary_pending` 和 `summary_id` 反映该轮的整理状态，不能用来判定某句话写入了摘要。区分 `held`（学习样本因评价暂停）和 `withdrawn`（来源已撤回）。清除负面评价不会恢复已撤回的内容。详见[评价结果](usage.md#评价结果)。
+
 ### 可恢复任务
 
 `run_agent(..., resumable=True)` 开启[本地暂存](usage.md#暂停和恢复长任务)。由受信宿主在另一进程、界面回调或事件监听中调用 `api.request_pause(number, **scope)`。任务在安全边界抛出 `api.TaskPaused`，异常的 `number` 是原任务编号。强制取消和模型故障仍抛出原异常，检查 `list_tasks` 判断能否继续。
@@ -253,11 +255,53 @@ async def demo():
 asyncio.run(demo())
 ```
 
-- `await api.serve_runtime(provider, **scope)` 持续检查，直至收到停止请求或宿主取消。Provider 和事件循环由宿主管理。省略 Provider 时只投递本地提醒和本地文件通知。测试可传 `now` 和异步的 `wait(seconds)`。
-- `api.runtime_status(**scope)` 只读，返回 `state`、`busy`、`heartbeat`、`wake_at`、`active_plans`、`paused_plans`、`next_at`、`unread`。可从另一协程或进程调用 `api.sleep_runtime(until=..., **scope)`、`api.wake_runtime(**scope)`、`api.stop_runtime(**scope)`。省略 `until` 持续休眠，传入时需带时区。停止和休眠只约束自动领取。
+- `await api.serve_runtime(provider, **scope)` 持续检查，直至收到停止请求或宿主取消。Provider 和事件循环由宿主管理。省略 Provider 时只处理本地提醒、文件通知和本地事件。测试可传 `now` 和异步的 `wait(seconds)`。
+- `api.runtime_status(**scope)` 只读，返回 `state`、`busy`、`heartbeat`、`wake_at`、`active_plans`、`paused_plans`、`next_at`、`unread`、`queued_events`。可从另一协程或进程调用 `api.sleep_runtime(until=..., **scope)`、`api.wake_runtime(**scope)`、`api.stop_runtime(**scope)`。省略 `until` 持续休眠，传入时需带时区。停止和休眠只约束自动领取。
 - `create_reminder(text, at=..., **scope)` 和 `create_schedule(...)` 可传 `calendar=api.Daily("08:30", zone="local", weekdays=False)`，首个触发时间不会早于 `at`。`calendar` 和 `interval_seconds` 二选一。周期计划可传 `max_runs=1` 到 `10000`，用 `Schedule.remaining` 看剩余次数。
 - `api.create_file_watch("进度.md", at=start, interval_seconds=300, **scope)` 记录文件摘要。有变化才通知，未变化不扣次数。传 `question` 后会允许模型在触发时读取该文件快照。传入 `policy` 限制创建时的读取，调度时还会按执行策略复核。读取失败暂停。详见[文件变动](usage.md#文件变动)。
 - `api.create_schedule(..., review=True)` 为允许的网页工具和工作流保留待确认任务。收到 `run.status == "review"` 后在交互环境调用 `api.resume_task(run.task_number, provider, policy=policy, **scope)`。需提供 `policy.confirm`，工具仍受本次执行开始时和当前权限共同限制。忽略或放弃不会代为批准。
+
+### 接入本机事件
+
+下面的生产者将构建结果写入项目队列，消费者只处理本地投递。两者可独立运行，使用相同的 `home` 和 `workspace`。
+
+```python
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from lepus_agent import api
+
+
+async def deliver():
+    with TemporaryDirectory() as folder:
+        scope = {"home": Path(folder) / "profile", "workspace": Path(folder)}
+        api.create_event_trigger("build", **scope)
+        first = api.enqueue_event("build", "run-42", "检查通过", **scope)
+        retry = api.enqueue_event("build", "run-42", "检查通过", **scope)
+        assert retry.duplicate and retry.number == first.number
+        assert api.runtime_status(**scope).queued_events == 1
+        await api.run_due_schedules(**scope)
+        result = api.event_status(first.number, **scope)
+        assert result.status == "received"
+        item = api.read_schedule_notice(result.notice_number, **scope)
+        assert item.answer == "检查通过"
+
+
+asyncio.run(deliver())
+```
+
+- `create_event_trigger(topic, question=None, max_runs=None, **scope)` 每个项目同名来源最多一个活动或暂停的计划。默认只投递原文。传 `question` 授权将事件正文交给后台模型分析，未指定 `max_runs` 时只授权一次。不会给模型提供工具、技能或会话记忆。
+- `enqueue_event(topic, key, body, **scope)` 接收成功后立即返回 `EventReceipt`。相同标识和内容重复提交，`duplicate` 为真。相同标识换成其他正文抛出 `ValueError`。详见[输入和队列限制](usage.md#本机事件)。
+- `event_status(number, **scope)` 只读。用 `schedule_number` 关联计划，`paused` 提示积压是否等待用户恢复。投递后用 `notice_number` 读取通知。分析任务的原文保留在 `item.event_text`，有回答时另存 `item.answer`。将原文按不受信任的文本显示，不要交给命令解释器。
+
+### 接收桌面提示
+
+在宿主中实现异步回调，传给 `await api.serve_runtime(notify=callback, **scope)`。该进程不会替你选择系统通知方式。每次回调只收到一个 `api.DesktopNotice`，其中 `count` 是新增未读数，`reviews` 是其中的待确认数。系统接受后返回 `True`，明确拒绝时返回 `False` 允许有限次重试。异常或超时意味着回执不明，原通知仍可从收件箱取回。
+
+- `api.set_notifications(True, **scope)` 为本项目开启提示。传 `False` 关闭。默认关闭，只提示启用后产生的结果。
+- `api.set_quiet_hours("22:00", "08:00", zone="Asia/Shanghai", **scope)` 设置免打扰。省略 `zone` 使用本机时区。起止都传 `None` 取消免打扰。
+- `api.notification_status(**scope)` 只读。检查 `enabled`、`pending`、`last_result`、`quiet_zone_available` 和 `suspended`，排查提示未送达的原因。
 
 ### 计划和结果查询
 
